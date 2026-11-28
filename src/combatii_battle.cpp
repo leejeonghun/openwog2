@@ -2322,7 +2322,9 @@ int CombatII::battle_terrain_17310(int unit_index) {
     const int old_raw = battle_hp_raw(u);
     int new_raw = old_raw - esi;                                  // [48h] -= esi; may exceed [4Ch]
     if (new_raw <= 0) {
-        u.hp = 0; u.hp_deficit = 0;
+        // sub_17310 keeps the negative [48h] (`mov [ecx+48h],edx` then `cmp [ecx+48h],0; jg`),
+        // so the deficit must preserve it: raw = 0*100 - (-new_raw).
+        u.hp = 0; u.hp_deficit = -new_raw;
     } else {
         const int new_hp = (new_raw + 99) / 100;
         u.hp = new_hp; u.hp_deficit = new_hp * 100 - new_raw;
@@ -3429,6 +3431,11 @@ void CombatII::play_unit_death(int unit_index, int killer_index) {
         if (killer_index >= 0 && (size_t)killer_index < units_.size() && killer_index != unit_index)
             battle_gain_exp(killer_index, unit_index);          // sub_17A20(killer, victim)
         if (should_exit_) return;
+        // loc_1DBD2: `test byte [ecx+1Eh],40h` skips units under the barrier/DNA flag; otherwise
+        // sub_119B6([+60h]). Runs before the [+12h]>=0Ah summon test and before loc_1DD35 clears
+        // [1Eh].
+        if (!(units_[(size_t)unit_index].combat_flags_1e & 0x40))
+            battle_image_slot_release(units_[(size_t)unit_index].slot_hint);
         if (is_summon) {
             // sub_1DB1D loc_1DBE3 -> loc_1DDE8: summons are removed from the army list only.
             // sub_1DAEE: clear [+73h] references before sub_113CC.
@@ -4143,7 +4150,8 @@ int CombatII::battle_status_ailment_1992d(int unit_index, int slot, int* out_dam
 
     const int old_raw = battle_hp_raw(u);
     const int new_raw = old_raw - damage;
-    if (new_raw <= 0) { u.hp = 0; u.hp_deficit = 0; }
+    // sub_1992D does `sub [ecx+48h],esi` and leaves the negative value in place (no clamp).
+    if (new_raw <= 0) { u.hp = 0; u.hp_deficit = -new_raw; }
     else {
         const int new_hp = (new_raw + 99) / 100;
         u.hp = new_hp;
@@ -7653,6 +7661,8 @@ void CombatII::battle_remove_old_summons(int unit_index) {
     const uint8_t tag = (uint8_t)((unsigned)units_[(size_t)unit_index].id + 10u);
     for (auto& o : units_) {
         if (!o.active || o.item_use_12 != tag) continue;
+        // sub_29EE4 -> 1124A -> 197AD -> 463FB -> sub_119B6([+60h]) -> 1DAEE -> 113CC.
+        battle_image_slot_release(o.slot_hint);
         o.hp = 0;
         o.active = false;
     }
@@ -8590,6 +8600,9 @@ int CombatII::battle_item_3c548(int unit_index, int form) {
     if (padded && battle_unit_index_at(nx, ny) >= 0) return 0;             // sub_11DB2 != 0
     if (battle_ai_wc5_diff_read(grid, nx, ny) != -1) return 0;             // sub_13CBD != -1
     auto& u = units_[(size_t)unit_index];
+    // ASM 59300-59316: sub_11EE4 (occupancy) -> sub_119B6([+60h]) -> sub_112FD + copy 0x88.
+    // The stash therefore keeps the released slot value, as the original's record copy does.
+    battle_image_slot_release(u.slot_hint);
     auto stored = std::make_shared<CombatUnitPlacement>(u);                 // sub_112FD + copy 0x88
     stored->list_seq = 0;                                                   // [edx+7Bh]=0
     u.stored_77 = stored;                                                   // [ebp+77h]=node
@@ -8656,6 +8669,18 @@ void CombatII::battle_restore_stored_1808a(int unit_index, bool preserve_facing,
     restored.code_b = 0;                                                    // [5Ch]=0
     restored.stored_77.reset();                                             // release the node (sub_1134A)
     restored.linked_class = -1;                                             // [77h]==0 -> [[77h]+11h] projection released too
+    // sub_1808A also calls sub_119B6([[77h]+60h]) when [5Ch] <= 6. The port keeps that release
+    // out of this shared restore because the stash's slot provenance differs by path:
+    //   - sub_3C548's recall stash holds the slot it already released; recall forms are > 6, so
+    //     the ASM gate skips it anyway.
+    //   - the VM-spawn stash (combatii_script.cpp loc 1422) copies the unit's parse-time slot
+    //     number, so a release here would be indistinguishable from dropping the live unit's
+    //     own reference.
+    //   - the mount/deploy stashes do own a separate sub_11B77 rider slot, so skipping the gate
+    //     leaks that one slot on dismount/death. That leak is bounded (one per mount cycle) and
+    //     safer than a wrong decrement.
+    // The callers that can prove ownership handle it themselves (3C548/3C70C release the
+    // current slot before the restore; battle_item_3b7ce releases the caster's old slot).
     if (preserve_facing) restored.facing = saved_facing;                    // [63h]=var_4
     cur = restored;
     cur.active = was_active;                                                // 1808A never changes CC968 membership
@@ -8676,6 +8701,8 @@ void CombatII::battle_item_3c70c(int unit_index) {
     const int8_t saved_facing = units_[(size_t)unit_index].facing;   // [esp+4+var_4]
     battle_fx_46710(unit_index);                                     // sub_46710
     if (should_exit_ || (size_t)unit_index >= units_.size()) return;
+    // ASM 59408-59413: sub_46710 -> sub_119B6([+60h]) -> sub_1808A -> sub_1198D([+61h]).
+    battle_image_slot_release(units_[(size_t)unit_index].slot_hint);
     units_[(size_t)unit_index].active = true;                        // sub_11E04 (re-occupy)
     units_[(size_t)unit_index].death_dissolve = 0;
     battle_restore_stored_1808a(unit_index, true, true);             // sub_1808A + 12124 + 45559
@@ -8751,6 +8778,9 @@ int CombatII::battle_item_3b7ce(int unit_index, int tx, int ty) {
             return 3;
         }
     }
+    // ASM 58217-58221: the caster hands back its old image slot before the record copy.
+    // sub_11B77 later puts the rider slot into the stash record.
+    battle_image_slot_release(units_[(size_t)unit_index].slot_hint);
     // Copy of the caster (rider). [7Bh] becomes 0 in the new stash record; the merged unit
     // keeps its own value.
     CombatUnitPlacement saved = units_[(size_t)unit_index];
@@ -8882,6 +8912,12 @@ void CombatII::battle_clone_3bc67(int unit_index) {
             nu.list_seq = battle_next_list_seq();                              // sub_1134F tail insert
             nu.battle_gauge = src.battle_gauge;
             nu.active = true;
+            // ASM 58608-58611 calls sub_1198D([61h]) after the list insert but discards the
+            // return value, so the clone keeps the copied [60h]. The port stores the returned
+            // slot instead: in the normal (type-tagged) case it is the same slot, and it keeps
+            // the clone's death release balanced even when the source uses a force-new
+            // soul-recall slot.
+            nu.slot_hint = battle_image_slot((int16_t)(uint16_t)nu.sprite_type);
             units_.push_back(nu);
             const size_t ci = units_.size() - 1;
             battle_wc1_occupancy_preserve_or_close("clone");
@@ -9058,6 +9094,9 @@ void CombatII::battle_item_3c12d(int unit_index) {
     const int ea = battle_effective_army(u);
     if (ea == 1 || ea == 2) morale_lo_ = (int16_t)(morale_lo_ + 10);         // add word F0BA0,0Ah (no cap)
     else if (ea == 3) morale_hi_ = (int16_t)(morale_hi_ + 10);               // add word F0BA0+2,0Ah
+    // loc_3C24F..loc_3C275: sub_11EE4 (occupancy) -> `test byte [esi+1Eh],40h` -> sub_119B6
+    // ([+60h]), all before loc_3C29B clears [1Eh].
+    if (!(u.combat_flags_1e & 0x40)) battle_image_slot_release(u.slot_hint);
     u.combat_flags_1e = 0;                               // mov byte [esi+1Eh],0
     u.combat_flags_15 = 0;                               // mov [esi+15h],al(=0)
     for (auto& o : units_) if (o.ai_target_unit == unit_index) o.ai_target_unit = -1; // sub_1DAEE: drop [+73h] references
@@ -10003,6 +10042,8 @@ int CombatII::battle_spell_2c468(int unit_index, int k, int tx, int ty) {
     if (o.sprite_type >= 0 && o.sprite_type < 0x12C &&
         !(o.combat_flags_1e & 0x20) && !(o.combat_flags_1e & 0x40)) {
         o.combat_flags_1e = (uint8_t)(o.combat_flags_1e | 0x40);
+        // ASM 39170-39181: `or [1Eh],40h` then sub_119B6([+60h]) then `[60h] = 64h`.
+        battle_image_slot_release(o.slot_hint);
         o.slot_hint = 0x64;                                      // [60h]=64h
         const int di = (k + 2 > 4) ? 4 : (k + 2);
         o.ail_25 = kAilDuration[di];                             // [25h] = word_7448C[k]
@@ -11950,15 +11991,13 @@ int CombatII::battle_weapon_f1474(int unit_index, int idx, int dx) {
             // 454B3 falls through 454D5 (dim -> 44DCC -> 13546 -> HUD), so the trail
             // silhouettes and the body pose go on top of the dim/HUD, not under them.
             battle_fx_454b3();                                    // sub_454B3 + sub_454D5
-            // The draw loop reads x[si-1]/y[si-1] (`[esp+2si+16h]`/`[esp+2si-2]`) while
-            // the colour index is si/3, so f=11 stamps x[0..9] only; x[10]/x[11] stay
-            // unused (ASM 0x2E60A-0x2E642). si=0 reads a word outside both arrays (y) and
-            // the last y word (x), which the port cannot reproduce and skips.
-            for (int s = 1; s < f; ++s) {
+            // The draw loop reads the high word of the dword at `[esp+2si+16h]` (= x[si] at
+            // esp+2si+18h) and at `[esp+2si-2]` (= y[si] at esp+2si), so si = 0..f-1 maps
+            // straight onto trail_x/trail_y (ASM 0x2E60A-0x2E642). The colour index is si/3.
+            for (int s = 0; s < f; ++s) {
                 if (!poses[4]) break;
-                const int i = s - 1;
-                blit_nc2_frame_solid(trail_x[i] + poses[4]->x_off,
-                                     trail_y[i] + poses[4]->y_off,
+                blit_nc2_frame_solid(trail_x[s] + poses[4]->x_off,
+                                     trail_y[s] + poses[4]->y_off,
                                      *poses[4], kHonTrailColor[s / 3]); // sub_5F517
             }
             const NC2Frame* mainf = (f == 11) ? poses[4] : poses[1]; // var_38[4] then var_38[1]
@@ -14025,9 +14064,11 @@ int CombatII::battle_use_item(int unit_index, int dx, int tx, int ty) {
         case 1: { // sub_3B5B4 (jump table index 1): toggles [14h]&1 - sprite type +/-1 plus
                    //   image slot reallocation. Costs 40, returns -2.
             //   Both branches release the old [60h] (sub_119B6), inc/dec [61h], then take the
-            //   slot of the new type (sub_1198D) into [60h] (ASM 57928-57963). The port does
-            //   not refcount slots (its NC2 cache is keyed by type), but [60h] itself is part
-            //   of the saved 0x88 record, so it must follow the new type.
+            //   slot of the new type (sub_1198D) into [60h] (ASM 57928-57963). [60h] itself is
+            //   part of the saved 0x88 record, so it must follow the new type.
+            // ASM 57928-57934 / 57946-57952: sub_119B6([+60h]) before the [+61h] step and the
+            // sub_1198D allocation for the new type.
+            battle_image_slot_release(u.slot_hint);
             if (u.combat_flags_14 & 1) {
                 u.sprite_type = (int)(uint16_t)(u.sprite_type - 1);   // dec word [+61h]
                 u.combat_flags_14 = (uint8_t)(u.combat_flags_14 & 0xFE);

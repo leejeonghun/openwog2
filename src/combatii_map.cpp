@@ -174,7 +174,12 @@ bool CombatII::battle_d66a8_footprint(int type_code, int dir, int* w, int* h) co
 // than the low byte of the type code.
 int CombatII::battle_image_slot(int type_code) {
     const auto it = battle_image_slots_.find(type_code);
-    if (it != battle_image_slots_.end()) return it->second;  // sub_114EF negative -> existing
+    if (it != battle_image_slots_.end()) {
+        // sub_114EF existing-slot path: `inc dl` on unk_E4FC8[slot] before returning the
+        // negative encoding. The count is per allocation, so sub_119B6 can drop one per unit.
+        battle_image_slot_ref_[it->second] = (uint8_t)(battle_image_slot_ref_[it->second] + 1);
+        return it->second;
+    }
     for (int slot = 0; slot < 100; ++slot) {
         if (battle_image_slot_ref_[slot] == 0) {
             battle_image_slot_ref_[slot] = 1;
@@ -203,6 +208,26 @@ int CombatII::battle_image_slot_force_new() {
     // Returning the same 0x64 keeps sub_100F2's slot loop out of range and lets every render
     // path fall back to the unrecoloured frame instead of recolouring slot 0.
     return 0x64;
+}
+
+// sub_119B6: release an image slot. `dec unk_E4FC8[slot]`; while the count stays non-zero
+// nothing else happens. When it reaches zero the original frees the slot's 0x2C frames
+// (dword_D66B1) and clears every type tag that held the slot (unk_E502D / unk_E510E /
+// unk_D65D8 -> FFh), so the next allocation can claim it. The port frees the type -> slot
+// mapping and the recolour mark; the NC2 cache is keyed by type and stays.
+void CombatII::battle_image_slot_release(int slot) {
+    if (slot < 0 || slot >= 100) return;
+    if (battle_image_slot_ref_[slot] == 0) {
+        // The original would wrap 0 to 0FFh and take its fatal "Character Image Slot Used
+        // Fail!" path (sub_55EBC + sub_61CFF(1)); the port keeps the slot untouched.
+        return;
+    }
+    if (--battle_image_slot_ref_[slot] != 0) return;
+    for (auto it = battle_image_slots_.begin(); it != battle_image_slots_.end();) {
+        if (it->second == slot) it = battle_image_slots_.erase(it);
+        else ++it;
+    }
+    battle_slot_recolored_[slot] = false;
 }
 
 // sub_60DDE(palette 0Eh) + sub_60EE5(entry) + sub_610B6(2, 0Eh): LUT page 2. sub_60DDE
@@ -1176,6 +1201,12 @@ void CombatII::init_dummy_units(bool parse_sce_snapshot) {
     battle_spawn_queue_count_ = 0;                    // byte_110694: fresh process/battle starts at 0
     battle_sce_snapshot_complete_ = false;
     battle_wc1_occupancy_state_known_ = false;
+    // A battle starts with an empty image-slot table: sub_11BB8 resets the type tags at battle
+    // start, and the refcounts are per live allocation. These are CombatII members, so clear
+    // them with units_ instead of carrying refs over from a failed SCE parse or a reload.
+    battle_image_slots_.clear();
+    for (uint8_t& r : battle_image_slot_ref_) r = 0;
+    for (bool& c : battle_slot_recolored_) c = false;
     if (parse_sce_snapshot && !sce_raw_.empty() && sce_raw_.size() > 0x19A) {
         // Var10/varC are at file offsets 0x196/0x198 (mirrors MAP W/H)
         if (sce_raw_.size() >= 0x19A) {
@@ -1462,6 +1493,10 @@ void CombatII::init_dummy_units(bool parse_sce_snapshot) {
         int x = cx + e.dx, y = cy + e.dy;
         if (x<0||x>=(int)map_w_||y<0||y>=(int)map_h_) continue;
         CombatUnitPlacement u; u.x=x; u.y=y; u.team=e.tm; u.sprite_id=(e.tm==0? 4: 8);
+        // The fallback units never pass through sub_1198D, but sub_1DB1D releases their [+60h]
+        // on death. Claim the slot here so the refcount model does not decrement slot 0 (which
+        // may belong to a restored party unit).
+        u.slot_hint = battle_image_slot(u.sprite_type);
         units_.push_back(u);
     }
 }

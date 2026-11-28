@@ -1084,14 +1084,18 @@ private:
     //   (slot = per-type block, minus the [9..12] sprite pointer).
     mutable std::unordered_map<int, std::unique_ptr<NC2Parser>> nc2_chars_;
     // sub_114EF / sub_1198D image-slot table (unk_E4FC8 refcounts + type -> slot bytes). A
-    // type's first use claims the lowest free slot of 100; later uses return the same slot.
-    // Unit [+0x60] stores this value, not the type code.
+    // type's first use claims the lowest free slot of 100; later uses return the same slot and
+    // raise its refcount (`inc dl`, ASM 0x11516-0x1152C). Unit [+0x60] stores this value, not
+    // the type code.
     std::unordered_map<int, int> battle_image_slots_;
     uint8_t battle_image_slot_ref_[100] = {};
     int battle_image_slot(int type_code);
     // sub_114EF with unk_E502D[type] == FFh: claim a fresh slot without touching the type map
     // (sub_2B5C4 restores the type's tag afterwards, so other units keep the old slot).
     int battle_image_slot_force_new();
+    // sub_119B6: drop one reference to an image slot. Only the last release (refcount 0) frees
+    // the slot and clears the type -> slot tags that pointed at it.
+    void battle_image_slot_release(int slot);
     // sub_6102C(4) row 2 / sub_610B6(2, 0Eh): palette-14 recolor page. Built from the
     // weather-adjusted snapshot after sub_4ED18 and rebuilt when that snapshot is retaken
     // (once per scenario load), as sub_55B59 does at each battle start.

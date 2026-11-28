@@ -4112,8 +4112,9 @@ void CombatII::play_vm_events(const std::vector<VmEvent>& events) {
                 //   action 2: 1 byte -> [+61h] only (the high [62h] is kept)
                 //   action 4: 2 bytes -> all of [+61h]/[62h]
                 // sub_119B6 then releases the old image slot and sub_1198D([61h]) takes a new one
-                // into [60h]. The port keys its NC2 cache by type, so updating slot_hint and
-                // sprite_id is enough for rendering to pick the new type.
+                // into [60h]. The release happens before sub_500C9 writes the new type, and it
+                // always targets the unit's own [60h] (even when a link record is present).
+                battle_image_slot_release(unit.slot_hint);
                 if (ev.value == 2) {
                     unit.sprite_type = (unit.sprite_type & 0xFF00) | (int)rec[0];
                 } else {
