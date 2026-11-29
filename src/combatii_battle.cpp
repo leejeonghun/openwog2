@@ -504,8 +504,8 @@ void CombatII::play_weapon_class5_projectile(CombatUnitPlacement& attacker,
 // sub_499BD(n): random value in 0..n-1. The original uses the C runtime rand, whose sequence
 // cannot be reproduced, so the port uses a deterministic LCG.
 int CombatII::combat_rand(int n) {
+    if (n <= 0) return 0;              // sub_499BD: test ax,ax / jz -> no rand_ call
     combat_rng_ = combat_rng_ * 1103515245u + 12345u;
-    if (n <= 0) return 0;
     return (int)((combat_rng_ >> 16) % (uint32_t)n);
 }
 
@@ -1978,8 +1978,8 @@ void CombatII::battle_queue_spell_hit(int target_index, int dmg) {
 // 45BFB/45ED2 at the 28728 timing (after the handler's NSP driver): the coordinates use the
 // current camera, the walk offset is cleared on the target, and the knockback direction is
 // the target's own facing (`[esi+60h]>>24` in sub_28728), not the caster's. sub_287AF walks
-// every F0648 slot, so this also builds an empty-buffer state for heal/status-only members;
-// 45CCB renders that state through its "miss" branch instead of skipping the unit.
+// every F0648 slot; a heal/status-only member keeps its old 45BFB buffer and y (2ACCB never
+// called 45BFB for it), and 45CCB draws that state or its "miss" branch.
 void CombatII::battle_prepare_spell_hits() {
     if (!small_font_tried_) load_small_font();
     const size_t n = battle_target_list_.size();
@@ -2008,17 +2008,27 @@ void CombatII::battle_prepare_spell_hits() {
         auto& p = by_slot[slot];
         auto& U = units_[(size_t)ti];
         if (!has_hit[slot]) {
+            // 45BFB was not called for this slot in this cast (2ACCB calls it only for
+            // [0Dh]==2 targets). unk_F9488/word_F9708 keep the previous contents of the
+            // slot; 45CCB still draws them (stale digits, or "miss" for an empty buffer).
+            if (slot < battle_spell_slot_state_.size()) {
+                const auto& prev = battle_spell_slot_state_[slot];
+                std::memcpy(p.digits, prev.digits, sizeof(p.digits));
+                p.ndig = prev.ndig;
+                p.small_font = prev.small_font;
+                std::memcpy(p.digit_y, prev.digit_y, sizeof(p.digit_y));
+            }
             p.target = ti;
             p.tidx = (int)slot;
-            p.ndig = 0;                                        // empty 45BFB buffer -> "miss"
-            const int dmg_idx = std::min(std::max(battle_effective_army(U), 0), 7);
-            p.color = kDmgColor[(size_t)dmg_idx];
-            p.small_font = small_font_loaded_;
         }
+        // 45CCB reads unk_70A5F[[+0Bh]] again every frame, so the colour follows the
+        // unit's current army for hit and stale slots alike.
+        const int dmg_idx = std::min(std::max(battle_effective_army(U), 0), 7);
+        p.color = kDmgColor[(size_t)dmg_idx];
         p.sx0 = (U.x - cam_tile_x_) * TOWN_TILE_W + cam_fine_x_ + TILE_ANCHOR_X;
-        const int sy0 = (U.y - cam_tile_y_) * TOWN_TILE_H + cam_fine_y_ + TILE_ANCHOR_Y;
-        for (int k = 0; k < 5; k++) p.digit_y[k] = sy0 + 10;   // word_F9708[i*10+k*2]
         if (has_hit[slot]) {
+            const int sy0 = (U.y - cam_tile_y_) * TOWN_TILE_H + cam_fine_y_ + TILE_ANCHOR_Y;
+            for (int k = 0; k < 5; k++) p.digit_y[k] = sy0 + 10;   // word_F9708[i*10+k*2]
             U.walk_off_x = U.walk_off_y = 0;                   // sub_45BFB prologue: [65h] = [66h] = 0
             setup_knockback_hit(U, U.facing);                  // sub_45ED2
         } else {
@@ -2026,6 +2036,17 @@ void CombatII::battle_prepare_spell_hits() {
             // buffer from moving the unit; 45F29 still applies the hit pose on even frames.
             U.knock_dx = U.knock_dy = 0;
         }
+    }
+    // Refresh the persistent 45BFB slot state for the target the cast actually touched.
+    for (size_t slot = 0; slot < n && slot < battle_spell_slot_state_.size(); ++slot) {
+        const auto& src = by_slot[slot];
+        if (src.target < 0) continue;
+        auto& dst = battle_spell_slot_state_[slot];
+        std::memcpy(dst.digits, src.digits, sizeof(dst.digits));
+        dst.ndig = src.ndig;
+        dst.color = src.color;
+        dst.small_font = src.small_font;
+        std::memcpy(dst.digit_y, src.digit_y, sizeof(dst.digit_y));
     }
     battle_spell_hits_ = std::move(by_slot);
 }
@@ -8001,7 +8022,9 @@ void CombatII::battle_thunder_sweep_2a5be(int caster_index, int status, int chan
         list.reserve(units_.size());
         for (size_t i = 0; i < units_.size(); ++i) {
             const auto& u = units_[i];
-            if (!u.active || u.hp <= 0) continue;
+            // ASM sub_2A5BE walks the CC960 chain with no HP test; a unit that died earlier in
+            // the same cast stays in the list until sub_1ED90 settles and still calls 499BD.
+            if (!u.active) continue;
             if (battle_effective_army(u) != pass) continue;
             list.push_back((int)i);
         }
@@ -8011,7 +8034,7 @@ void CombatII::battle_thunder_sweep_2a5be(int caster_index, int status, int chan
         });
         for (int i : list) {
             auto& tgt = units_[(size_t)i];
-            if (!tgt.active || tgt.hp <= 0) continue;
+            if (!tgt.active) continue;                 // no HP test in the original
             bool listed = false;
             for (int v : battle_target_list_) if (v == i) { listed = true; break; }
             if (listed) continue;                 // F0648 members are handled by 29437
@@ -8240,7 +8263,8 @@ void CombatII::battle_spell_1ed45_targets(int caster_index) {
         if (!units_[(size_t)ti].active) continue;
         if (units_[(size_t)ti].hp <= 0) {
             play_unit_death(ti, caster_index);                          // sub_1DB1D
-            battle_target_list_[slot] = -1;                              // dword_F0648[slot] = 0
+            // The death's morale/region/wiped triggers can shrink or rebuild F0648.
+            if (slot < battle_target_list_.size()) battle_target_list_[slot] = -1; // dword_F0648[slot] = 0
             if (slot == 0) battle_f0648_slot0_ = -1;
         } else {
             run_unit_hp_trigger(ti, caster_index, 1);                   // sub_53797
@@ -8354,13 +8378,24 @@ void CombatII::battle_item_2a75a(int unit_index, int kind, int sub) {
     if (should_exit_ || (size_t)unit_index >= units_.size()) return;
     auto heal_own_side = [&](int base, int p1) {
         battle_target_list_.clear();                       // loc_2AC03: dword_F0B9C+2 = 0
-        for (size_t i = 0; i < units_.size(); ++i) {
-            const auto& o = units_[i];
-            if (!o.active || o.hp <= 0 || o.unit_kind_0d == 2) continue; // live army-list members only
-            const int ea = battle_effective_army(o);
-            const bool member = caster_army < 3 ? (ea == 1 || ea == 2) : (ea == caster_army);
-            if (member) battle_spell_add_target((int)i);   // sub_28596
-        }
+        // loc_2AC19/loc_2AC41 walk the CC968/CC960 army chains in chain order, not units_
+        // index order. list_seq is the port's saved chain order.
+        auto add_army = [&](int army) {
+            std::vector<int> bucket;
+            for (size_t i = 0; i < units_.size(); ++i) {
+                const auto& o = units_[i];
+                if (!o.active || o.hp <= 0 || o.unit_kind_0d == 2) continue; // live army-list members only
+                if (battle_effective_army(o) != army) continue;
+                bucket.push_back((int)i);
+            }
+            std::sort(bucket.begin(), bucket.end(), [&](int a, int b) {
+                const uint32_t sa = units_[(size_t)a].list_seq, sb = units_[(size_t)b].list_seq;
+                return sa != sb ? sa < sb : a < b;
+            });
+            for (int i : bucket) battle_spell_add_target(i);   // sub_28596
+        };
+        if (caster_army < 3) { add_army(1); add_army(2); }
+        else                 { add_army(caster_army); }
         // 2A75A loc_2AC03..2AC64: 2ACCB(base, 0x32) without 197AD, then 12124(caster).
         battle_spell_heal_2accb(unit_index, base, p1);
         if (!should_exit_ && (size_t)unit_index < units_.size())
@@ -9404,13 +9439,14 @@ int CombatII::battle_spell_ai_pick_42743(int unit_index, int bit, int k, int& ox
         if (score > best) { best = score; bx = tx; by = ty; }
     } while (r.cone_next(tx, ty));
     // 49ADF rejects a positive score farther than 16 tiles; loc_42A15 then returns 0 without
-    // clearing dword_F0B9C+2. Every other exit reaches loc_42A08, which clears the list (the
-    // port's list is local to this Range, so only the control flow is mirrored here).
+    // clearing dword_F0B9C+2. Every other exit reaches loc_42A08, which clears the global
+    // F0648 count while leaving dword_F0648[0] (the port's slot0 scalar) untouched.
     if (best > 0) {
         const int dist = std::abs((int)(int8_t)u.x - bx) + std::abs((int)(int8_t)u.y - by);
         if (dist > 0x10) return 0;
     }
     r.list.clear();                                                     // loc_42A08
+    battle_target_list_.clear();                                        // dword_F0B9C+2 = 0
     ox = bx;
     oy = by;
     return best;
@@ -9640,7 +9676,9 @@ int CombatII::battle_spell_2a1c6(int unit_index, int kind, int k) {
         case 2: battle_apply_spell_hit(unit_index, 24000 + 2000 * k, 50, 2, true, true); break;
         case 3: {                                                // Turn Undead
             const int caster_eff = battle_effective_army(u);
-            for (int ti : battle_target_list_) {
+            // sub_1DB1D's triggers can change F0648, so re-read its size every iteration.
+            for (size_t slot = 0; slot < battle_target_list_.size(); ++slot) {
+                const int ti = battle_target_list_[slot];
                 if (ti < 0 || (size_t)ti >= units_.size()) continue;
                 auto& o = units_[(size_t)ti];
                 if (!o.active || o.hp <= 0 || o.unit_kind_0d != 2) continue;
@@ -9649,7 +9687,7 @@ int CombatII::battle_spell_2a1c6(int unit_index, int kind, int k) {
                 play_unit_death(ti, unit_index);                 // sub_1DB1D
                 if (should_exit_) return 0;
             }
-            if ((size_t)unit_index < units_.size()) reset_unit_pose(units_[(size_t)unit_index]);
+            // loc_2A3BF/loc_2A4F5: kind 3 returns without 12124(caster).
             return 0;
         }
         case 4: {                                                // Barrier
@@ -9817,9 +9855,8 @@ int CombatII::battle_spell_2b9c8(int unit_index, int k, int tx, int ty) {
     if (target < 0) return 3;
     battle_spell_announce(unit_index, battle_spell_name_);
     if (should_exit_) return 0;
+    reset_unit_pose(units_[(size_t)unit_index]);                 // sub_12124 before 2ACCB
     battle_spell_heal_2accb(unit_index, (k + 1) * 5000, 0x1E);
-    if (!should_exit_ && (size_t)unit_index < units_.size())
-        reset_unit_pose(units_[(size_t)unit_index]);
     return 0;
 }
 
@@ -10179,16 +10216,19 @@ int CombatII::battle_spell_2c566(int unit_index, int k, int tx, int ty) {
     if (battle_spell_diamond(unit_index, tx, ty, k + 3, 1) <= 0) return 3;
     battle_spell_announce(unit_index, battle_spell_name_);
     if (should_exit_) return 0;
-    for (int ti : battle_target_list_) {
+    reset_unit_pose(units_[(size_t)unit_index]);                 // sub_12124 before the loop
+    for (size_t slot = 0; slot < battle_target_list_.size(); ++slot) {
+        const int ti = battle_target_list_[slot];
+        // ASM loc_2C5E5: 499BD(8>>k) is called for EVERY slot before the [61h]/[43h]
+        // checks, and neither live HP nor [active] is tested.
+        if (combat_rand(8 >> k) != 0) continue;
         if (ti < 0 || (size_t)ti >= units_.size()) continue;
         const auto& o = units_[(size_t)ti];
-        if (!o.active || o.hp <= 0 || o.sprite_type < 0 || o.sprite_type >= 0x12C) continue;
+        if (o.sprite_type < 0 || o.sprite_type >= 0x12C) continue;
         if ((int)o.combat_value_43 >= 0x32) continue;
-        if (combat_rand(8 >> k) != 0) continue;
         play_unit_death(ti, unit_index);                         // sub_1DB1D
         if (should_exit_) return 0;
     }
-    if ((size_t)unit_index < units_.size()) reset_unit_pose(units_[(size_t)unit_index]);
     return 0;
 }
 
@@ -10590,6 +10630,14 @@ void CombatII::battle_spell_pace_287af() {
     for (int ti : battle_target_list_) {                  // F0648 12124 loop
         if (ti < 0 || (size_t)ti >= units_.size()) continue;
         reset_unit_pose(units_[(size_t)ti]);
+    }
+    // 45CCB moved word_F9708 in place; keep the end-of-animation y for the next 2ACCB
+    // heal-only member that reuses this slot without a 45BFB call.
+    for (size_t slot = 0; slot < battle_spell_hits_.size() &&
+                          slot < battle_spell_slot_state_.size(); ++slot) {
+        const auto& p = battle_spell_hits_[slot];
+        if (p.target < 0) continue;
+        std::memcpy(battle_spell_slot_state_[slot].digit_y, p.digit_y, sizeof(p.digit_y));
     }
     battle_spell_hits_.clear();
     game_timer_set(0x24);                                 // sub_499DA(0x24)

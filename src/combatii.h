@@ -2061,6 +2061,11 @@ private:
     // dword_F0648[0] as it survives a zero count: sub_1D124 resets only dword_F0B9C+2, so the
     // array keeps its old first pointer while the count is 0 (read by sub_1F738 loc_1F9B7).
     int battle_f0648_slot0_ = -1;
+    // sub_4FFEF/sub_5001F: the original keeps ONE global buffer (dword_10019C + word_110578),
+    // so a nested save overwrites the outer one. A single member reproduces that.
+    std::vector<int> battle_f0648_saved_;
+    void battle_f0648_save();                                 // sub_4FFEF
+    void battle_f0648_restore();                              // sub_5001F
     // word ptr dword_F0B8A+2: attack presentation kind read by sub_1E61D. Written by sub_1DDF0
     // with the raw sub_1D6B1 hit_kind (0/1/2, ASM 20328) and by sub_51C74 only when the scripted
     // attacker mode is 1 (89092/89111). A mode-0 0x07 command leaves the previous value in place.
@@ -2263,6 +2268,11 @@ private:
     void battle_prepare_spell_hits();                                         // 45BFB/45ED2, one state per F0648 slot
     void battle_draw_hp_digits(const SpellHitPending& p);                     // 45CCB digits
     std::vector<SpellHitPending> battle_spell_hits_; // F0648 slot order while 287AF runs
+    // unk_F9488 / word_F9708: 128 global per-slot digit buffers and y coordinates. They are
+    // NOT cleared between casts; 2ACCB calls 45BFB only for [0Dh]==2 targets, so heal-only
+    // F0648 members display the state left by the last call on the same slot.
+    std::vector<SpellHitPending> battle_spell_slot_state_ =
+        std::vector<SpellHitPending>(128);
     // sub_2A75A clamps the 2A6C0 centre to the map and hands it to the effect driver; the
     // port keeps it here so battle_item_2a75a_fx can receive the same tile.
     int battle_2a75a_fx_x_ = -1, battle_2a75a_fx_y_ = -1;

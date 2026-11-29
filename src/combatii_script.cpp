@@ -2024,6 +2024,18 @@ void CombatII::dump_script_tables() const {
     }
 }
 
+// sub_4FFEF: copy dword_F0648[0..count-1] and the count into the single global save buffer.
+// sub_5001F: restore that count and those slots. The restore loop is bounded by the saved
+// count, so a count of 0 leaves dword_F0648[0] holding whatever the nested VM left there.
+void CombatII::battle_f0648_save() {
+    battle_f0648_saved_ = battle_target_list_;
+}
+
+void CombatII::battle_f0648_restore() {
+    battle_target_list_ = battle_f0648_saved_;
+    if (!battle_f0648_saved_.empty()) battle_f0648_slot0_ = battle_f0648_saved_.front();
+}
+
 // sub_53797(eax=victim, edx=other, ebx=mode): unit HP event.
 //   mode 0 -> table 3 (unk_110514): from the attack declaration (sub_1DDF0 dx=1), keyed on the
 //            attacker with other = first target
@@ -2087,8 +2099,10 @@ bool CombatII::run_unit_hp_trigger(int victim_index, int other_index, int mode) 
             fprintf(stderr, "COMBAT: hp trigger mode=%d rec=%d cond=%u unit=%d other=%d\n",
                     mode, rec, (unsigned)cond, units_[(size_t)victim_index].id,
                     other_index >= 0 ? units_[(size_t)other_index].id : -1);
-        VmResult r = run_vm(vm_offset);                        // sub_4FFEF; sub_52E55; sub_5001F
+        battle_f0648_save();                                   // sub_4FFEF
+        VmResult r = run_vm(vm_offset);                        // sub_52E55
         play_vm_result(r);
+        battle_f0648_restore();                                // sub_5001F
         ran = true;
         break;
     }
@@ -2108,9 +2122,8 @@ bool CombatII::run_unit_hp_trigger(int victim_index, int other_index, int mode) 
 //   their [+0Eh] army, [+0Fh] id and [+87h] owner bytes, not by array index.
 //   On fire the other unit's facing is turned to (unit facing + 2) % 4, that record's fire
 //   flag (unk_110384[rec] / unk_1103E8[rec], 100 bytes per table) is incremented, the
-//   sub_530F1 condition is evaluated and sub_52E55 runs.
-// Deviation: the original's mode 0 saves and restores the F0648 list through
-//   sub_4FFEF/sub_5001F, but the port VM does not use that list.
+//   sub_530F1 condition is evaluated and sub_52E55 runs. Mode 0 wraps the VM in
+//   sub_4FFEF/sub_5001F (the VM can clear and rebuild battle_target_list_); mode 1 does not.
 bool CombatII::run_contact_trigger(int unit_index, int target_index, int mode) {
     if (!script_loaded_ || unit_index < 0 || (size_t)unit_index >= units_.size()) return false;
     if (target_index < 0 || (size_t)target_index >= units_.size()) return false;
@@ -2191,8 +2204,10 @@ bool CombatII::run_contact_trigger(int unit_index, int target_index, int mode) {
         if (battle_trace_)
             fprintf(stderr, "COMBAT: contact trigger table=%d mode=%d unit=%d target=%d\n",
                     table, mode, units_[(size_t)unit_index].id, units_[(size_t)target_index].id);
-        VmResult r = run_vm(vm_offset);                        // sub_52E55 (+4FFEF/5001F)
+        if (mode == 0) battle_f0648_save();                    // sub_4FFEF (mode 0 only)
+        VmResult r = run_vm(vm_offset);                        // sub_52E55
         play_vm_result(r);
+        if (mode == 0) battle_f0648_restore();                 // sub_5001F (mode 0 only)
         ran = true;
         break;
     }
