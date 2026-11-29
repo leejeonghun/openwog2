@@ -1,4 +1,5 @@
 #pragma once
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -19,6 +20,7 @@ public:
     ~CHPParser();
 
     bool load(const std::string& filepath);
+    bool load_memory(const uint8_t* data, size_t size);
     bool load_palette_file(const std::string& filepath);
 
     const uint8_t* get_map_data() const { return map_data_.data(); }
@@ -28,8 +30,8 @@ public:
     const std::string& get_error() const { return error_; }
 
 private:
-    bool decompress_rle(FILE* fp, std::vector<uint8_t>& output, int max_size);
-    bool read_palette(FILE* fp);
+    bool decompress_rle(const uint8_t* data, size_t size, std::vector<uint8_t>& output, int max_size);
+    bool read_palette(const uint8_t* data, size_t size);
 
     std::vector<uint8_t> map_data_;
     uint8_t palette_[256][3] = {};

@@ -390,6 +390,7 @@ private:
     std::string game_path(const char* filename);
     std::string cstldata_path(const char* filename);
     std::string chapdata_path(const char* filename);
+    bool cdfs_tried_ = false;
 
     int chapter_num_ = 1;
     bool in_tool_mode_ = false;

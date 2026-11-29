@@ -8,26 +8,24 @@ CHPParser::CHPParser() = default;
 CHPParser::~CHPParser() = default;
 
 // sub_2DE6F: RLE decompression matching CHP.ASM.
-bool CHPParser::decompress_rle(FILE* fp, std::vector<uint8_t>& output, int max_size) {
+bool CHPParser::decompress_rle(const uint8_t* data, size_t size,
+                               std::vector<uint8_t>& output, int max_size) {
     output.assign(max_size, 0);
 
-    if (fseek(fp, CHP_HEADER_SIZE, SEEK_SET) != 0) {
+    if (!data || size < (size_t)CHP_HEADER_SIZE) {
         error_ = "Failed to seek to RLE offset";
         return false;
     }
 
+    size_t pos = CHP_HEADER_SIZE;
     int esi = 0;
-    while (esi < max_size) {
-        int byte_val = fgetc(fp);
-        if (byte_val == EOF) break;
-
-        uint8_t b = (uint8_t)byte_val;
+    while (esi < max_size && pos < size) {
+        uint8_t b = data[pos++];
 
         if ((b & 0xC0) == CHP_RLE_MARKER) {
             int count = b & CHP_RLE_COUNT_MASK;
-            int val = fgetc(fp);
-            if (val == EOF) break;
-            uint8_t value = (uint8_t)val;
+            if (pos >= size) break;
+            uint8_t value = data[pos++];
 
             for (int i = 0; i < count && esi < max_size; i++) {
                 output[esi++] = value;
@@ -43,18 +41,13 @@ bool CHPParser::decompress_rle(FILE* fp, std::vector<uint8_t>& output, int max_s
 
 // Reads the 768-byte RGB palette stored in the last 768 bytes of the file and scales
 // each component to the 6-bit DAC range the renderer expects.
-bool CHPParser::read_palette(FILE* fp) {
-    if (fseek(fp, -CHP_PALETTE_SIZE, SEEK_END) != 0) {
+bool CHPParser::read_palette(const uint8_t* data, size_t size) {
+    if (!data || size < (size_t)CHP_PALETTE_SIZE) {
         error_ = "Failed to seek to palette";
         return false;
     }
 
-    uint8_t rgb[768];
-    if (fread(rgb, 1, 768, fp) != 768) {
-        error_ = "Failed to read palette";
-        return false;
-    }
-
+    const uint8_t* rgb = data + (size - CHP_PALETTE_SIZE);
     for (int i = 0; i < 256; i++) {
         palette_[i][0] = rgb[i * 3 + 0] >> 2;
         palette_[i][1] = rgb[i * 3 + 1] >> 2;
@@ -64,6 +57,22 @@ bool CHPParser::read_palette(FILE* fp) {
     return true;
 }
 
+bool CHPParser::load_memory(const uint8_t* data, size_t size) {
+    memset(palette_, 0, sizeof(palette_));
+    if (!data || size < (size_t)CHP_HEADER_SIZE) {
+        error_ = "File too small";
+        return false;
+    }
+
+    if (size >= (size_t)(CHP_HEADER_SIZE + CHP_PALETTE_SIZE)) {
+        read_palette(data, size);
+    }
+
+    // Map buffer: 960 * 700 = 672000 bytes; sub_2DE6F allocates 0xA6040 = 680000.
+    constexpr int MAX_MAP_SIZE = 680000;
+    return decompress_rle(data, size, map_data_, MAX_MAP_SIZE);
+}
+
 bool CHPParser::load(const std::string& filepath) {
     FILE* fp = fopen(filepath.c_str(), "rb");
     if (!fp) {
@@ -71,9 +80,17 @@ bool CHPParser::load(const std::string& filepath) {
         return false;
     }
 
-    fseek(fp, 0, SEEK_END);
+    if (fseek(fp, 0, SEEK_END) != 0) {
+        error_ = "Seek failed: " + filepath;
+        fclose(fp);
+        return false;
+    }
     long file_size = ftell(fp);
-    fseek(fp, 0, SEEK_SET);
+    if (file_size < 0 || fseek(fp, 0, SEEK_SET) != 0) {
+        error_ = "Seek failed: " + filepath;
+        fclose(fp);
+        return false;
+    }
 
     if (file_size < CHP_HEADER_SIZE) {
         error_ = "File too small";
@@ -81,19 +98,15 @@ bool CHPParser::load(const std::string& filepath) {
         return false;
     }
 
-    if (file_size >= CHP_HEADER_SIZE + CHP_PALETTE_SIZE) {
-        read_palette(fp);
-    }
-
-    // Map buffer: 960 * 700 = 672000 bytes; sub_2DE6F allocates 0xA6040 = 680000.
-    constexpr int MAX_MAP_SIZE = 680000;
-    if (!decompress_rle(fp, map_data_, MAX_MAP_SIZE)) {
-        fclose(fp);
+    std::vector<uint8_t> raw((size_t)file_size);
+    bool read_ok = fread(raw.data(), 1, raw.size(), fp) == raw.size();
+    fclose(fp);
+    if (!read_ok) {
+        error_ = "Read failed: " + filepath;
         return false;
     }
 
-    fclose(fp);
-    return true;
+    return load_memory(raw.data(), raw.size());
 }
 
 bool CHPParser::load_palette_file(const std::string& filepath) {

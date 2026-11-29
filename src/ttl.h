@@ -88,4 +88,5 @@ private:
     std::string game_path(const char* filename);
     std::string cstldata_path(const char* filename);
     std::string chapdata_path(const char* filename);
+    bool cdfs_tried_ = false;
 };

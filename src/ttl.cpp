@@ -2,6 +2,7 @@
 #include "pcx.h"
 #include "fli.h"
 #include "audio.h"
+#include "cdfs.h"
 #include "fileutil.h"
 #include "exe_resource.h"
 #include "game_timer.h"
@@ -45,7 +46,9 @@ const char kDateMin[]   = " \xA6\x85";    // minute suffix
 }  // namespace
 
 TTL::TTL(Video& video, Input& input) : video_(video), input_(input) {}
-TTL::~TTL() = default;
+TTL::~TTL() {
+    Cdfs::shutdown();
+}
 
 std::string TTL::game_path(const char* filename) {
     return file_find_case_insensitive(GAME_DATA_DIR, filename);
@@ -132,21 +135,39 @@ bool TTL::copy_or_die(const std::string& src, const std::string& dst) {
 }
 
 // ---- sub_1948B: play FLI intro with VOC audio ----
+// main_ tries CWD "<name>" first, and falls back to "<CD>:\\GENESIS2\\<name>" on failure.
 bool TTL::play_fli_with_audio(const std::string& fli_name, const std::string& voc_name) {
     std::string fli_path = game_path(fli_name.c_str());
     std::string voc_path = game_path(voc_name.c_str());
 
-    if (!file_exists(fli_path.c_str())) {
-        fprintf(stderr, "TTL: warning: Intro %s not found, skipping.\n", fli_name.c_str());
-        return false;
+    if (file_exists(fli_path.c_str()) && file_get_size(fli_path.c_str()) >= 0) {
+        fprintf(stderr, "TTL: Playing intro: %s with audio: %s\n", fli_path.c_str(), voc_path.c_str());
+        palette_set_all_black();
+        video_.clear();
+        video_.present();
+        return FLIPlayer::play(fli_path, voc_path, video_, input_);
     }
 
-    fprintf(stderr, "TTL: Playing intro: %s with audio: %s\n", fli_path.c_str(), voc_path.c_str());
-    palette_set_all_black();
-    video_.clear();
-    video_.present();
+    if (!Cdfs::is_open() && !cdfs_tried_) {
+        cdfs_tried_ = true;
+        Cdfs::init();
+    }
+    if (Cdfs::is_open()) {
+        const std::string cd_path = "GENESIS2/" + fli_name;
+        if (SDL_RWops* rw = Cdfs::rw_from_file(cd_path.c_str())) {
+            fprintf(stderr, "TTL: Playing intro from CD: %s with audio: %s\n",
+                    cd_path.c_str(), voc_path.c_str());
+            palette_set_all_black();
+            video_.clear();
+            video_.present();
+            const bool ok = FLIPlayer::play_rw(rw, voc_path, video_, input_);
+            SDL_RWclose(rw);
+            return ok;
+        }
+    }
 
-    return FLIPlayer::play(fli_path, voc_path, video_, input_);
+    fprintf(stderr, "TTL: warning: Intro %s not found, skipping.\n", fli_name.c_str());
+    return false;
 }
 
 // ---- main_ (loc_13E39 / loc_13F01): intro ----
@@ -499,6 +520,9 @@ int TTL::run() {
     font_.load_hangul(game_path("NEWHAN.FNT").c_str());
     font_.load_ascii(game_path("NEWASCII.FNT").c_str());
     font_.set_text_mode(4, 0x1000, 0xFF);
+
+    cdfs_tried_ = true;
+    Cdfs::init();
 
     load_config();
     ipc_flag_ = check_ipc_flags();

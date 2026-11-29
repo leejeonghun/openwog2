@@ -130,21 +130,28 @@ void FLIPlayer::decode_copy(const uint8_t* data, uint8_t* buffer) {
 // ==== sub_1948B / sub_1882C: full FLI video + VOC audio player ====
 bool FLIPlayer::play(const std::string& fli_path, const std::string& voc_path,
                      Video& video, Input& input) {
-    FILE* fp = fopen(fli_path.c_str(), "rb");
-    if (!fp) {
+    SDL_RWops* rw = SDL_RWFromFile(fli_path.c_str(), "rb");
+    if (!rw) {
         fprintf(stderr, "FLI: warning: Cannot open %s\n", fli_path.c_str());
         return false;
     }
+    const bool ok = play_rw(rw, voc_path, video, input);
+    SDL_RWclose(rw);
+    return ok;
+}
+
+bool FLIPlayer::play_rw(SDL_RWops* fli_rw, const std::string& voc_path,
+                        Video& video, Input& input) {
+    if (!fli_rw) return false;
+    if (SDL_RWseek(fli_rw, 0, RW_SEEK_SET) != 0) return false;
 
     FLIHeader header;
-    if (fread(&header, sizeof(header), 1, fp) != 1) {
-        fclose(fp);
+    if (SDL_RWread(fli_rw, &header, sizeof(header), 1) != 1) {
         return false;
     }
 
     if (header.type != 0xAF11 && header.type != 0xAF12) {
-        fprintf(stderr, "FLI: warning: Invalid magic 0x%04X in %s\n", header.type, fli_path.c_str());
-        fclose(fp);
+        fprintf(stderr, "FLI: warning: Invalid magic 0x%04X\n", header.type);
         return false;
     }
 
@@ -156,23 +163,23 @@ bool FLIPlayer::play(const std::string& fli_path, const std::string& voc_path,
     }
     if (frame_us < 10000.0) frame_us = kDefaultFrameUs;
 
+    // Read full remaining file content for fast decoding
+    const Sint64 total_size = SDL_RWsize(fli_rw);
+    if (total_size <= 128) {
+        return false;
+    }
+    std::vector<uint8_t> file_data((size_t)(total_size - 128));
+    if (SDL_RWseek(fli_rw, 128, RW_SEEK_SET) != 128 ||
+        SDL_RWread(fli_rw, file_data.data(), 1, file_data.size()) != file_data.size()) {
+        return false;
+    }
+
     // Start VOC audio playback if file exists
     if (!voc_path.empty() && file_exists(voc_path.c_str())) {
         Audio::play_voc(voc_path);
     }
 
     uint8_t* backbuf = video.get_backbuffer();
-
-    // Read full remaining file content for fast decoding
-    fseek(fp, 128, SEEK_SET);
-    std::vector<uint8_t> file_data;
-    fseek(fp, 0, SEEK_END);
-    long total_size = ftell(fp);
-    fseek(fp, 128, SEEK_SET);
-
-    file_data.resize(total_size - 128);
-    fread(file_data.data(), 1, file_data.size(), fp);
-    fclose(fp);
 
     const uint8_t* ptr = file_data.data();
     const uint8_t* end_ptr = file_data.data() + file_data.size();

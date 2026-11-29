@@ -3,6 +3,7 @@
 #include "pcx.h"
 #include "audio.h"
 #include "cdda.h"
+#include "cdfs.h"
 #include "fileutil.h"
 #include "exe_resource.h"
 #include "game_timer.h"
@@ -346,6 +347,7 @@ CHP::CHP(Video& video, Input& input) : video_(video), input_(input) { init_proje
 CHP::~CHP() {
     // sub_204A7+1D3 / main_ exit: sub_35BE1 -> sub_3615B stops the CD with the module.
     Cdda::shutdown();
+    Cdfs::shutdown();
     shutdown_mouse();
     delete[] g_map_buffer;
     g_map_buffer = nullptr;
@@ -595,34 +597,73 @@ void CHP::load_chapter_data(int chapter_id) {
     // path but never reads it. Neither is applied while loading a chapter.
 
     // Map: CHAPTER.N RLE decompression plus the palette at the end of the file.
-    std::vector<std::string> cands = {
-        chapdata_path(("chapter." + std::to_string(chapter_id)).c_str()),
-        chapdata_path(("CHAPTER." + std::to_string(chapter_id)).c_str()),
-        game_path(("chapter." + std::to_string(chapter_id)).c_str()),
-        game_path(("CHAPTER." + std::to_string(chapter_id)).c_str())
+    // sub_1EAA1 tries ".\chapdata\chapter.<N>" first, then "<CD>:\genesis2\chapdata\chapter.<N>".
+    CHPParser parser;
+    bool loaded = false;
+    bool from_cd = false;
+
+    const std::string ch_lower = "chapter." + std::to_string(chapter_id);
+    const std::string ch_upper = "CHAPTER." + std::to_string(chapter_id);
+    const std::string chap_cands[] = {
+        chapdata_path(ch_lower.c_str()),
+        chapdata_path(ch_upper.c_str()),
     };
+    for (const auto& p : chap_cands) {
+        if (!p.empty() && file_exists(p.c_str()) && file_get_size(p.c_str()) >= 0) {
+            if (parser.load(p)) {
+                loaded = true;
+                break;
+            }
+        }
+    }
 
-    for (auto& p : cands) {
-        if (file_exists(p.c_str())) {
-            CHPParser parser;
-            if (parser.load(p) && parser.get_map_data() && parser.get_map_size() > 0) {
-                int sz = std::min(parser.get_map_size(), MAP_BUFFER_SIZE);
-                memcpy(g_map_buffer, parser.get_map_data(), sz);
-                g_map_height = 700;
+    if (!loaded) {
+        if (!Cdfs::is_open() && !cdfs_tried_) {
+            cdfs_tried_ = true;
+            Cdfs::init();
+        }
+        if (Cdfs::is_open()) {
+            std::vector<uint8_t> cd_bytes;
+            const std::string cd_path = "GENESIS2/CHAPDATA/" + ch_lower;
+            if (Cdfs::read_file(cd_path.c_str(), cd_bytes) &&
+                parser.load_memory(cd_bytes.data(), cd_bytes.size())) {
+                loaded = true;
+                from_cd = true;
+            }
+        }
+    }
 
-                const auto (*pal)[3] = parser.get_palette();
-                bool has = false;
-                for (int i = 0; i < 256; i++) {
-                    if (pal[i][0] || pal[i][1] || pal[i][2]) { has = true; break; }
-                }
-                if (has) {
-                    for (int i = 0; i < 256; i++) {
-                        palette_set_entry(i, pal[i][0], pal[i][1], pal[i][2]);
-                    }
+    if (!loaded) {
+        const std::string root_cands[] = {
+            game_path(ch_lower.c_str()),
+            game_path(ch_upper.c_str()),
+        };
+        for (const auto& p : root_cands) {
+            if (!p.empty() && file_exists(p.c_str()) && file_get_size(p.c_str()) >= 0) {
+                if (parser.load(p)) {
+                    loaded = true;
+                    break;
                 }
             }
-            break;
         }
+    }
+
+    if (loaded && parser.get_map_data() && parser.get_map_size() > 0) {
+        int sz = std::min(parser.get_map_size(), MAP_BUFFER_SIZE);
+        memcpy(g_map_buffer, parser.get_map_data(), sz);
+        g_map_height = 700;
+
+        const auto (*pal)[3] = parser.get_palette();
+        bool has = false;
+        for (int i = 0; i < 256; i++) {
+            if (pal[i][0] || pal[i][1] || pal[i][2]) { has = true; break; }
+        }
+        if (has) {
+            for (int i = 0; i < 256; i++) {
+                palette_set_entry(i, pal[i][0], pal[i][1], pal[i][2]);
+            }
+        }
+        fprintf(stderr, "CHP: Loaded %s (%s)\n", ch_upper.c_str(), from_cd ? "CD" : "HDD");
     }
 
     // Copy the chapter's points into the live array.
@@ -3888,11 +3929,38 @@ static constexpr uint32_t kEndHeights   = 0x5AE28;  // dword_5AE24+4: row height
 
 // Common part of sub_2DE6F, sub_2DD68 and sub_2DF77: decode a PCX at w x h.
 // with_palette false leaves the palette alone, like sub_2DF77.
+// sub_33C99 tries ".\chapdata\<name>" first, then "<CD>:\genesis2\chapdata\<name>" for space*.xcp.
 bool CHP::load_xcp_into(const char* name, int w, int h, std::vector<uint8_t>& dst, bool with_palette) {
     dst.assign((size_t)w * h, 0);
     std::string path = chapdata_path(name);
-    if (path.empty() || !file_exists(path.c_str())) path = game_path(name);
-    if (path.empty() || !file_exists(path.c_str())) {
+    if (!path.empty() && file_exists(path.c_str()) && file_get_size(path.c_str()) >= 0) {
+        uint8_t keep[256][3];
+        if (!with_palette) palette_get_range(0, 255, keep);
+        const bool ok = pcx_load_to_buffer(path, dst.data(), w, h);
+        if (!with_palette) palette_set_range(0, 255, keep);
+        if (!ok) fprintf(stderr, "CHP: warning: %s decode failed\n", name);
+        return ok;
+    }
+
+    if (!Cdfs::is_open() && !cdfs_tried_) {
+        cdfs_tried_ = true;
+        Cdfs::init();
+    }
+    if (Cdfs::is_open()) {
+        std::vector<uint8_t> cd_bytes;
+        const std::string cd_path = std::string("GENESIS2/CHAPDATA/") + name;
+        if (Cdfs::read_file(cd_path.c_str(), cd_bytes)) {
+            uint8_t keep[256][3];
+            if (!with_palette) palette_get_range(0, 255, keep);
+            const bool ok = pcx_load_memory(cd_bytes.data(), cd_bytes.size(), dst.data(), w, h);
+            if (!with_palette) palette_set_range(0, 255, keep);
+            if (!ok) fprintf(stderr, "CHP: warning: %s (CD) decode failed\n", name);
+            return ok;
+        }
+    }
+
+    path = game_path(name);
+    if (path.empty() || !file_exists(path.c_str()) || file_get_size(path.c_str()) < 0) {
         fprintf(stderr, "CHP: error: cannot read %s\n", name);
         return false;
     }
@@ -4782,6 +4850,8 @@ int CHP::run(const char* argv1, const char* argv2) {
     // any current track. sub_1EAA1 later restarts track 0x0B when a chapter is loaded.
     Cdda::init();
     Cdda::stop();
+    cdfs_tried_ = true;
+    Cdfs::init();
     load_fonts();
     load_all_system_sprites();
 
