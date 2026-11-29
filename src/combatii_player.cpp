@@ -404,10 +404,13 @@ int CombatII::battle_attack_execute(int unit_index) {
         // loc_1F96A: sub_1ED45 runs once more on the final sub_1D124 target list after the loop.
         if ((size_t)ui < units_.size() && units_[(size_t)ui].active) {
             const std::vector<int> final_targets = battle_target_list_;
-            for (int t : final_targets) {
+            for (size_t k = 0; k < final_targets.size(); ++k) {
+                const int t = final_targets[k];
                 if (t < 0 || (size_t)t >= units_.size() || !units_[(size_t)t].active) continue;
                 if (units_[(size_t)t].hp <= 0) {
                     play_unit_death(t, ui);
+                    if (k < battle_target_list_.size()) battle_target_list_[k] = -1;
+                    if (k == 0) battle_f0648_slot0_ = -1;
                 } else if (units_[(size_t)ui].active && units_[(size_t)ui].hp > 0) {
                     run_unit_hp_trigger(t, ui, 1);
                 }
@@ -549,6 +552,7 @@ int CombatII::battle_resolve_list(int attacker_index, bool declare,
         if (units_[(size_t)t].hp <= 0) {
             play_unit_death(t, attacker_index);
             if (k < battle_target_list_.size()) battle_target_list_[k] = -1;
+            if (k == 0) battle_f0648_slot0_ = -1;
         } else {
             run_unit_hp_trigger(t, attacker_index, 1);
         }

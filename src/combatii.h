@@ -2257,9 +2257,8 @@ private:
         int digit_y[5] = {};
         bool small_font = false;
     };
-    void battle_apply_spell_hit(int caster_index, const std::vector<int>& targets,
-                                int base, int p1, int p2, bool defer = false,
-                                bool defer_hp = false); // sub_28728
+    void battle_apply_spell_hit(int caster_index, int base, int p1, int p2,
+                                bool defer = false, bool defer_hp = false); // sub_28728 (walks F0648)
     void battle_queue_spell_hit(int target_index, int dmg);                   // 45BFB/45ED2 prep
     void battle_prepare_spell_hits();                                         // 45BFB/45ED2 at 28728 time
     void battle_draw_hp_digits(const SpellHitPending& p);                     // 45CCB digits
@@ -2269,26 +2268,23 @@ private:
     int battle_2a75a_fx_x_ = -1, battle_2a75a_fx_y_ = -1;
     // 4F460 sample slots (index = 4F460 id + 1); 4F4CD starts the loaded path.
     std::vector<std::string> battle_ssp_slot_path_ = std::vector<std::string>(0x50);
-    void battle_spell_status_29437(int caster_index, const std::vector<int>& targets,
-                                    int status, int chance, int edi);               // sub_29437
+    void battle_spell_status_29437(int caster_index, int status, int chance, int edi); // sub_29437 (walks F0648)
     void battle_heal_462a7(int unit_index, int amount_raw);                          // sub_462A7
-    void battle_spell_heal_2accb(int caster_index, const std::vector<int>& targets, int base, int p1); // sub_2ACCB
+    void battle_spell_heal_2accb(int caster_index, int base, int p1); // sub_2ACCB (walks F0648)
     void battle_item_2a75a(int unit_index, int kind, int sub);                       // sub_2A75A kind 3/4
     // sub_2A75A off_2A746 dispatch: per kind, a 4F460 (SSP) plus NSP driver (Meteor, Star Tearer,
     // Mega Thunder, Heal Wind, Sun Light). Shared by battle_fx_driver and the 3BDC7 item path.
     bool battle_item_2a75a_fx(int unit_index, int kind, int k, int tx, int ty);
-    std::vector<int> battle_spell_2a500_extras(int caster_index, const std::vector<int>& listed,
-                                               int base, int p1, int p2);            // sub_2A500
-    void battle_spell_1ed45_targets(int caster_index, const std::vector<int>& targets); // sub_1ED45 loop
+    std::vector<int> battle_spell_2a500_extras(int caster_index, int base, int p1, int p2); // sub_2A500
+    void battle_spell_1ed45_targets(int caster_index); // sub_1ED45 loop over F0648
     void battle_spell_1ed90_settle(int caster_index); // sub_1ED90 (caster -1 = ASM eax 0: all four chains)
     // Handlers whose NSP driver and 287AF run in battle_magic_fx queue their post-287AF work
     // here: 12124(caster) before 287AF, then 29437 and 1ED45 after it, in ASM order.
-    void battle_spell_defer_settle(int caster_index, const std::vector<int>& targets);
-    void battle_spell_defer_status(const std::vector<int>& targets, int status, int chance, int edi);
+    void battle_spell_defer_settle(int caster_index);
+    void battle_spell_defer_status(int status, int chance, int edi);
     void battle_spell_finish_pending();
     void battle_spell_clear_pending();
-    std::vector<int> battle_spell_settle_targets_;
-    std::vector<int> battle_spell_status_targets_;
+    bool battle_spell_pending_settle_ = false;
     struct SpellHpPending { int target = -1; int hp = 0; int deficit = 0; };
     std::vector<SpellHpPending> battle_spell_hp_pending_;
     int battle_spell_pending_caster_ = -1;
@@ -2312,8 +2308,7 @@ private:
     int  battle_item_3b614(int unit_index, int tx, int ty);                          // sub_3B614 (dismount: 1 = success, 0 = none, 3 = reselect)
     uint16_t battle_fd8bc_ = 0, battle_fd8be_ = 0, battle_fd8c0_ = 0;                // word_FD8BC/BE/C0 (one-shot flags for dx 16)
     void battle_item_3bdc7(int unit_index);                                          // sub_3BDC7 (dx 8)
-    void battle_thunder_sweep_2a5be(int caster_index, const std::vector<int>& victims,
-                                    int status, int chance, int edi);               // sub_2A5BE
+    void battle_thunder_sweep_2a5be(int caster_index, int status, int chance, int edi);               // sub_2A5BE
     // Ring display (sub_4B767/4B8EB). first_entry=true is the first entry of sub_4D674 (after
     // 4B0F5/4BD26/4AD69 and including the sub_1A0F0(2) clock-to-TP transition before 4B767).
     // The 4D7EA redisplay loop does not call 1A0F0.
@@ -2348,10 +2343,13 @@ private:
     void battle_apply_1ebfe(int attacker_index, int target_index, int hit_kind, int result); // sub_1EBFE (physical-hit ailment)
     int battle_summon_djinni(int caster_index); // sub_2B97F -> sub_29F4D/299DA/29C5A (Djinni summon)
     // ---- F13B0 spell handlers (dword_F13B0[49], q1 = g*7+d) ----
-    bool battle_spell_can_target(const CombatUnitPlacement& o) const;            // sub_28596
+    bool battle_spell_can_target(const CombatUnitPlacement& o) const;            // live + sub_28596 gate
+    // sub_28596: append the unit to F0648 (battle_target_list_) when it passes the gate and
+    // is not already listed. Returns true when appended.
+    bool battle_spell_add_target(int unit_index);
     int  battle_spell_pick_single(int unit_index, int tx, int ty, int range_add, int mode); // 28982/2AE44
-    std::vector<int> battle_spell_diamond(int unit_index, int cx, int cy, int radius,
-                                          int mode, bool undead_only = false);    // 28A97/2AF53/2AFE0
+    int battle_spell_diamond(int unit_index, int cx, int cy, int radius, int mode,
+                             bool undead_only = false, bool exclude_undead = false); // 28A97/2AF53/2AFE0
     // AI target-tile collectors: sub_4258C (Cure) and sub_42743 (buff/status/DNA Change).
     // Both paint the 1B7FA cone, score the sub_1AC08 diamond around every cone tile and return
     // the best tile and score (0 when nothing was found or sub_49ADF rejects the distance).
@@ -2432,7 +2430,7 @@ private:
     void battle_sfx_preload_55b59(int first_id, int last_id); // sub_55B59's 34 VSP loads (id 1..0x22)
     void battle_spell_load_ssps(int r_code);          // all 4F460 loads of the handler
     const char* battle_spell_nsp(int r_code) const;   // NSP that handler's driver loads through 1FEA4
-    void battle_spell_pace_287af(const std::vector<int>* pose_targets = nullptr); // sub_287AF (24-frame hit, pose reset, cadence restore)
+    void battle_spell_pace_287af(); // sub_287AF (24-frame hit, pose reset, cadence restore)
     void battle_spell_2c8a4(int effect);        // sub_2C8A4 (VM spell >= 0x64 screen damage)
     void battle_magic_fx(int r_code, int unit_index, int tx, int ty); // SSP + NSP playback + 287AF
     bool battle_fx_projectile_2016a(int unit_index, int tx, int ty, int subframe); // sub_2016A (f_arrow)

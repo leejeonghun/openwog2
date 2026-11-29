@@ -1278,6 +1278,7 @@ bool CombatII::battle_resolve_attack(int attacker_index, int target_index, bool 
         if (units_[(size_t)ti].hp <= 0) {
             play_unit_death(ti, attacker_index);
             if (k < battle_target_list_.size()) battle_target_list_[k] = -1;
+            if (k == 0) battle_f0648_slot0_ = -1;
         } else {
             run_unit_hp_trigger(ti, attacker_index, 1);
         }
@@ -3928,6 +3929,8 @@ void CombatII::play_unit_death_anim(int unit_index) {
 void CombatII::battle_reset() {
     battle_load_item_table();   // sub_18115 (once before battle entry)
     battle_ready_queue_.clear();
+    // sub_19652 leaves dword_F0648 and dword_F0B8A+2 untouched; the port therefore keeps the
+    // last battle's values too (F0648[0] survives a zero count, loc_1F9B7).
     battle_attack_cancel();
     battle_move_cancel();
     battle_magic_select_ = false;
@@ -7668,9 +7671,11 @@ void CombatII::battle_battle_cleanup_4ec51() {
 // sub_29EE4: drops existing summons with [12h] == id+10 (army list, occupancy, queue).
 void CombatII::battle_remove_old_summons(int unit_index) {
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return;
+    const int caster_army = battle_effective_army(units_[(size_t)unit_index]);
     const uint8_t tag = (uint8_t)((unsigned)units_[(size_t)unit_index].id + 10u);
     for (auto& o : units_) {
         if (!o.active || o.item_use_12 != tag) continue;
+        if (battle_effective_army(o) != caster_army) continue; // sub_29EE4 walks dword_CC968[army*8]
         // sub_29EE4 -> 1124A -> 197AD -> 463FB -> sub_119B6([+60h]) -> 1DAEE -> 113CC.
         battle_image_slot_release(o.slot_hint);
         o.hp = 0;
@@ -7905,12 +7910,12 @@ int CombatII::battle_spell_damage(const CombatUnitPlacement& caster, const Comba
 //   applies the `[61h]>=12Ch` sprite gate, so a large sprite still consumes a roll. (The
 //   F0648 list is not cleared after 28728 damage, so dead or inactive targets are rolled and
 //   written too.)
-void CombatII::battle_spell_status_29437(int caster_index, const std::vector<int>& targets, int status, int chance,
-                                         int edi) {
+void CombatII::battle_spell_status_29437(int caster_index, int status, int chance, int edi) {
     if (caster_index < 0 || (size_t)caster_index >= units_.size()) return;
     const auto& caster = units_[(size_t)caster_index];
     if (status == 2) chance -= 20; // `cmp dx,2; jnz; sub ebx,14h`
-    for (int ti : targets) {
+    for (size_t slot = 0; slot < battle_target_list_.size(); ++slot) {
+        const int ti = battle_target_list_[slot];
         if (ti < 0 || (size_t)ti >= units_.size()) continue;
         auto& tgt = units_[(size_t)ti];
         const int roll_base = chance + ((int)caster.combat_level_2b - (int)tgt.combat_level_2b);
@@ -7943,8 +7948,7 @@ void CombatII::battle_spell_status_29437(int caster_index, const std::vector<int
 // `[0Bh]>>24`, which overlaps the effective army byte at [+0Eh], so it is effective-based.
 // Duration: status 1/4 -> word_7448C[edi] (= kAilDuration[edi+2]); status 2 ->
 // word_7448A[edi] (= kAilDuration[edi+1]) plus 197AD.
-void CombatII::battle_thunder_sweep_2a5be(int caster_index, const std::vector<int>& victims,
-                                          int status, int chance, int edi) {
+void CombatII::battle_thunder_sweep_2a5be(int caster_index, int status, int chance, int edi) {
     if (caster_index < 0 || (size_t)caster_index >= units_.size()) return;
     if (!units_[(size_t)caster_index].active || units_[(size_t)caster_index].hp <= 0) return;
     const int caster_eff = battle_effective_army(units_[(size_t)caster_index]);
@@ -7969,7 +7973,7 @@ void CombatII::battle_thunder_sweep_2a5be(int caster_index, const std::vector<in
             auto& tgt = units_[(size_t)i];
             if (!tgt.active || tgt.hp <= 0) continue;
             bool listed = false;
-            for (int v : victims) if (v == i) { listed = true; break; }
+            for (int v : battle_target_list_) if (v == i) { listed = true; break; }
             if (listed) continue;                 // F0648 members are handled by 29437
             if (tgt.combat_flags_15 & 0x80) continue;
             if (tgt.sprite_type >= 0x12C) continue;
@@ -8001,11 +8005,12 @@ void CombatII::battle_thunder_sweep_2a5be(int caster_index, const std::vector<in
 // tail). No animation and no death handling happen here; the handler runs 12124/287AF and
 // then 1ED45/1ED90. defer=true reproduces that split, non-defer keeps the scripted-event path
 // where the port used play_hp_change as the whole presentation.
-void CombatII::battle_apply_spell_hit(int caster_index, const std::vector<int>& targets,
-                                      int base, int p1, int p2, bool defer, bool defer_hp) {
+void CombatII::battle_apply_spell_hit(int caster_index, int base, int p1, int p2,
+                                      bool defer, bool defer_hp) {
     if (caster_index < 0 || (size_t)caster_index >= units_.size()) return;
     const auto& caster = units_[(size_t)caster_index];
-    for (int ti : targets) {
+    for (size_t slot = 0; slot < battle_target_list_.size(); ++slot) {
+        const int ti = battle_target_list_[slot];
         if (ti < 0 || (size_t)ti >= units_.size()) continue;
         auto& tgt = units_[(size_t)ti];
         if (!tgt.active || tgt.hp <= 0) continue;
@@ -8029,6 +8034,7 @@ void CombatII::battle_apply_spell_hit(int caster_index, const std::vector<int>& 
             // 28728 calls 45BFB for every F0648 target; raw <= 0 leaves the buffer empty
             // and 45CCB draws its "miss" branch. The HP update above is unchanged.
             battle_queue_spell_hit(ti, dmg);
+            if (!battle_spell_hits_.empty()) battle_spell_hits_.back().tidx = (int)slot;
         } else if (delta != 0) {
             VmEvent hp; hp.type = VmEventType::Hp; hp.hp_unit = ti;
             hp.hp_delta = delta;
@@ -8039,7 +8045,7 @@ void CombatII::battle_apply_spell_hit(int caster_index, const std::vector<int>& 
         if (should_exit_) return;
     }
     if (defer) return;
-    for (int ti : targets) {
+    for (int ti : battle_target_list_) {
         if (ti < 0 || (size_t)ti >= units_.size()) continue;
         if (units_[(size_t)ti].active && units_[(size_t)ti].hp > 0)
             run_unit_hp_trigger(ti, caster_index, 1); // the sub_1ED45 else branch
@@ -8102,13 +8108,13 @@ void CombatII::battle_heal_462a7(int unit_index, int amount_raw) {
 // healed by the 184A4(0x37) bonus percentage, clamped to max HP, through 462A7 when inside
 // the 12x12 viewport and added directly when outside. When killflag==1, runs 287AF + 1ED45
 // over the entire list (ASM 36987-37118).
-void CombatII::battle_spell_heal_2accb(int caster_index, const std::vector<int>& targets, int base, int p1) {
+void CombatII::battle_spell_heal_2accb(int caster_index, int base, int p1) {
     if (caster_index < 0 || (size_t)caster_index >= units_.size()) return;
     battle_spell_hits_.clear();
     game_timer_set(0x1E);                                // mov eax,1Eh; call sub_1033B
     bool killflag = false;
-    for (size_t slot = 0; slot < targets.size(); ++slot) {
-        const int ti = targets[slot];
+    for (size_t slot = 0; slot < battle_target_list_.size(); ++slot) {
+        const int ti = battle_target_list_[slot];
         if (ti < 0 || (size_t)ti >= units_.size()) continue;
         auto& t = units_[(size_t)ti];
         const auto& caster = units_[(size_t)caster_index];
@@ -8151,12 +8157,12 @@ void CombatII::battle_spell_heal_2accb(int caster_index, const std::vector<int>&
         }
     }
     if (killflag) {                                      // sub_287AF + sub_1ED45
-        battle_spell_pace_287af(&targets);               // 12124 over every F0648 member
+        battle_spell_pace_287af();                       // 12124 over every F0648 member
         if (should_exit_) {
             battle_spell_hits_.clear();
             return;
         }
-        battle_spell_1ed45_targets(caster_index, targets);
+        battle_spell_1ed45_targets(caster_index);
     }
 }
 
@@ -8164,8 +8170,7 @@ void CombatII::battle_spell_heal_2accb(int caster_index, const std::vector<int>&
 // (1201D) in the N=1..4 chains, and for those not in the F0648 list that pass the sub_28596
 // gate ([15h]&80 == 0 and [5Ch] < 7) subtracts sub_285E4 damage from [48h]. No presentation
 // or death handling here - the later sub_1ED90 settles deaths. Returns the damaged units.
-std::vector<int> CombatII::battle_spell_2a500_extras(int caster_index, const std::vector<int>& listed,
-                                                      int base, int p1, int p2) {
+std::vector<int> CombatII::battle_spell_2a500_extras(int caster_index, int base, int p1, int p2) {
     std::vector<int> extra;
     if (caster_index < 0 || (size_t)caster_index >= units_.size()) return extra;
     const int caster_army = battle_effective_army(units_[(size_t)caster_index]);
@@ -8174,7 +8179,8 @@ std::vector<int> CombatII::battle_spell_2a500_extras(int caster_index, const std
         if ((int)i == caster_index || !o.active || o.hp <= 0) continue;
         if ((o.combat_flags_15 & 0x80) || o.code_b >= 7) continue;                 // sub_28596 gate
         if (!battle_armies_hostile(caster_army, battle_effective_army(o))) continue;   // sub_1201D (raw army, N)
-        if (std::find(listed.begin(), listed.end(), (int)i) != listed.end()) continue; // list members are handled by 28728
+        if (std::find(battle_target_list_.begin(), battle_target_list_.end(), (int)i) !=
+            battle_target_list_.end()) continue; // list members are handled by 28728
         const int dmg = battle_spell_damage(units_[(size_t)caster_index], o, base, p1, p2);
         const int new_raw = battle_hp_raw(o) - dmg;
         const int new_hp = new_raw <= 0 ? 0 : (new_raw + 99) / 100;
@@ -8187,23 +8193,28 @@ std::vector<int> CombatII::battle_spell_2a500_extras(int caster_index, const std
 
 // sub_1ED45: walks the prepared F0648 list; HP <= 0 runs sub_1DB1D (death) and removes the
 // unit from the list, a survivor gets sub_53797(victim, caster, 1). Called after 287AF.
-void CombatII::battle_spell_1ed45_targets(int caster_index, const std::vector<int>& targets) {
-    for (int ti : targets) {
+void CombatII::battle_spell_1ed45_targets(int caster_index) {
+    for (size_t slot = 0; slot < battle_target_list_.size(); ++slot) {
+        const int ti = battle_target_list_[slot];
         if (ti < 0 || (size_t)ti >= units_.size()) continue;
         if (!units_[(size_t)ti].active) continue;
-        if (units_[(size_t)ti].hp <= 0) play_unit_death(ti, caster_index);   // sub_1DB1D
-        else run_unit_hp_trigger(ti, caster_index, 1);                      // sub_53797
+        if (units_[(size_t)ti].hp <= 0) {
+            play_unit_death(ti, caster_index);                          // sub_1DB1D
+            battle_target_list_[slot] = -1;                              // dword_F0648[slot] = 0
+            if (slot == 0) battle_f0648_slot0_ = -1;
+        } else {
+            run_unit_hp_trigger(ti, caster_index, 1);                   // sub_53797
+        }
         if (should_exit_) return;
     }
 }
 
-void CombatII::battle_spell_defer_settle(int caster_index, const std::vector<int>& targets) {
+void CombatII::battle_spell_defer_settle(int caster_index) {
     battle_spell_pending_caster_ = caster_index;
-    battle_spell_settle_targets_ = targets;
+    battle_spell_pending_settle_ = true;
 }
 
-void CombatII::battle_spell_defer_status(const std::vector<int>& targets, int status, int chance, int edi) {
-    battle_spell_status_targets_ = targets;
+void CombatII::battle_spell_defer_status(int status, int chance, int edi) {
     battle_spell_pending_status_ = status;
     battle_spell_pending_chance_ = chance;
     battle_spell_pending_edi_ = edi;
@@ -8212,8 +8223,7 @@ void CombatII::battle_spell_defer_status(const std::vector<int>& targets, int st
 void CombatII::battle_spell_clear_pending() {
     battle_spell_pending_caster_ = -1;
     battle_spell_pending_status_ = -1;
-    battle_spell_settle_targets_.clear();
-    battle_spell_status_targets_.clear();
+    battle_spell_pending_settle_ = false;
     battle_spell_hp_pending_.clear();
     battle_spell_hits_.clear();
 }
@@ -8223,7 +8233,7 @@ void CombatII::battle_spell_clear_pending() {
 void CombatII::battle_spell_finish_pending() {
     const int caster = battle_spell_pending_caster_;
     const bool has_caster = caster >= 0 && (size_t)caster < units_.size();
-    const bool has_settle = has_caster && !battle_spell_settle_targets_.empty();
+    const bool has_settle = has_caster && battle_spell_pending_settle_;
     const bool has_status = has_caster && battle_spell_pending_status_ >= 0;
     if (should_exit_) {
         battle_spell_clear_pending();
@@ -8240,15 +8250,14 @@ void CombatII::battle_spell_finish_pending() {
     if (has_caster) reset_unit_pose(units_[(size_t)caster]);  // sub_12124 before 287AF
     battle_spell_pace_287af();                               // sub_287AF
     if (!should_exit_ && has_status)
-        battle_spell_status_29437(caster, battle_spell_status_targets_,
-                                  battle_spell_pending_status_, battle_spell_pending_chance_,
+        battle_spell_status_29437(caster, battle_spell_pending_status_,
+                                  battle_spell_pending_chance_,
                                   battle_spell_pending_edi_); // sub_29437 after 287AF
     if (!should_exit_ && has_settle)
-        battle_spell_1ed45_targets(caster, battle_spell_settle_targets_); // sub_1ED45 after 287AF
+        battle_spell_1ed45_targets(caster); // sub_1ED45 after 287AF
     battle_spell_pending_caster_ = -1;
     battle_spell_pending_status_ = -1;
-    battle_spell_settle_targets_.clear();
-    battle_spell_status_targets_.clear();
+    battle_spell_pending_settle_ = false;
 }
 
 // sub_1ED90: walk the four army chains (the caster's own side is skipped exactly like
@@ -8301,22 +8310,21 @@ void CombatII::battle_item_2a75a(int unit_index, int kind, int sub) {
     static constexpr int kSpellBase[3] = {2000, 4000, 7000};               // dword_283FE
     const int k = (sub < 0) ? 0 : (sub > 2 ? 2 : sub);
     const int caster_army = battle_effective_army(units_[(size_t)unit_index]);
-    auto addable = [&](const CombatUnitPlacement& o) { // sub_28596 gate
-        return o.active && !(o.combat_flags_15 & 0x80) && o.code_b < 7;
-    };
     battle_spell_announce(unit_index, battle_spell_name_);                 // sub_28889
     if (should_exit_ || (size_t)unit_index >= units_.size()) return;
     auto heal_own_side = [&](int base, int p1) {
-        std::vector<int> list;
+        battle_target_list_.clear();                       // loc_2AC03: dword_F0B9C+2 = 0
         for (size_t i = 0; i < units_.size(); ++i) {
             const auto& o = units_[i];
-            if (!addable(o) || o.unit_kind_0d == 2) continue;
+            if (!o.active || o.hp <= 0 || o.unit_kind_0d == 2) continue; // live army-list members only
             const int ea = battle_effective_army(o);
             const bool member = caster_army < 3 ? (ea == 1 || ea == 2) : (ea == caster_army);
-            if (member) list.push_back((int)i);
+            if (member) battle_spell_add_target((int)i);   // sub_28596
         }
-        // 2A75A loc_2AC03..2AC64: 2ACCB(base, 0x32) without 197AD.
-        battle_spell_heal_2accb(unit_index, list, base, p1);
+        // 2A75A loc_2AC03..2AC64: 2ACCB(base, 0x32) without 197AD, then 12124(caster).
+        battle_spell_heal_2accb(unit_index, base, p1);
+        if (!should_exit_ && (size_t)unit_index < units_.size())
+            reset_unit_pose(units_[(size_t)unit_index]);   // loc_2AC64
     };
     if (kind == 3) {
         // loc_2AB7A: 25DFE presentation -> 12124 -> 2ACCB(dword_283FE[k], 0x32).
@@ -8337,7 +8345,7 @@ void CombatII::battle_item_2a75a(int unit_index, int kind, int sub) {
         if (y0 > (int)map_h_ - 12) y0 = (int)map_h_ - 12;
         if (x0 < 0) x0 = 0;
         if (y0 < 0) y0 = 0;
-        std::vector<int> victims;
+        battle_target_list_.clear();                       // loc_2A89F: dword_F0B9C+2 = 0
         for (int y = y0; y < y0 + 12; ++y) {
             for (int x = x0; x < x0 + 12; ++x) {
                 if (x >= (int)map_w_ || y >= (int)map_h_) continue;
@@ -8346,19 +8354,18 @@ void CombatII::battle_item_2a75a(int unit_index, int kind, int sub) {
                 const auto& o = units_[(size_t)oi];
                 if (!battle_armies_hostile(caster_army, battle_effective_army(o), battle_hostility_inverted_))
                     continue;
-                if (!addable(o)) continue;
-                if (std::find(victims.begin(), victims.end(), oi) == victims.end()) victims.push_back(oi);
+                battle_spell_add_target(oi);                   // sub_28596
             }
         }
         // loc_2AB8E: 5A267/5A566 -> 12124 -> 28728 -> 287AF -> 2A500 -> 1ED90.
         battle_item_2a75a_fx(unit_index, 4, k, x0 + 6, y0 + 6);
         if (should_exit_) return;
-        battle_apply_spell_hit(unit_index, victims, 9000, 70, -1, true);   // sub_28728 (deferred)
+        battle_apply_spell_hit(unit_index, 9000, 70, -1, true); // sub_28728 (deferred)
         if (should_exit_) return;
         reset_unit_pose(units_[(size_t)unit_index]);                       // sub_12124
         battle_spell_pace_287af();                                         // sub_287AF
         if (should_exit_) return;
-        battle_spell_2a500_extras(unit_index, victims, 9000, 70, -1);       // sub_2A500
+        battle_spell_2a500_extras(unit_index, 9000, 70, -1);               // sub_2A500
         battle_spell_1ed90_settle(unit_index);                              // sub_1ED90
         if (should_exit_) return;
         if (k >= 1) heal_own_side(kSpellBase[k - 1], 0x32);                // 2ACCB(dword_283FE[k-1])
@@ -8413,34 +8420,33 @@ void CombatII::battle_item_2a75a(int unit_index, int kind, int sub) {
     if (y0 < 0) y0 = 0;
     const int fx_cx = x0 + 6, fx_cy = y0 + 6;                              // loc_2A89F add 6
     battle_2a75a_fx_x_ = fx_cx; battle_2a75a_fx_y_ = fx_cy;
-    std::vector<int> victims;
+    battle_target_list_.clear();                                           // loc_2A89F: dword_F0B9C+2 = 0
     for (int y = y0; y < y0 + 12; ++y) {
         for (int x = x0; x < x0 + 12; ++x) {
             if (x < 0 || y < 0 || x >= (int)map_w_ || y >= (int)map_h_) continue;
             const int oi = battle_unit_index_at(x, y);
             if (oi < 0 || (size_t)oi >= units_.size()) continue;
             const auto& o = units_[(size_t)oi];
-            if (!addable(o)) continue;
             if (!battle_armies_hostile(caster_army, battle_effective_army(o), battle_hostility_inverted_))
                 continue;
-            if (std::find(victims.begin(), victims.end(), oi) == victims.end()) victims.push_back(oi);
+            battle_spell_add_target(oi);                                   // sub_28596
         }
     }
     const int base = kSpellBase[k];                                        // dword_283FE[k]
     // loc_2A938/2A9C1/2AAC8: 4F460 + the NSP driver -> 28728 -> 12124 -> 287AF.
     battle_item_2a75a_fx(unit_index, kind, k, fx_cx, fx_cy);
     if (should_exit_) return;
-    battle_apply_spell_hit(unit_index, victims, base, 70, kind, true);     // sub_28728 (deferred)
+    battle_apply_spell_hit(unit_index, base, 70, kind, true);              // sub_28728 (deferred)
     if (should_exit_) return;
     reset_unit_pose(units_[(size_t)unit_index]);                           // sub_12124
     battle_spell_pace_287af();                                             // sub_287AF
     if (should_exit_) return;
     // 29437 + 2A5BE: status 1<<kind, chance 30, duration index = k.
-    battle_spell_status_29437(unit_index, victims, 1 << kind, 30, k);
-    battle_thunder_sweep_2a5be(unit_index, victims, 1 << kind, 30, k);
+    battle_spell_status_29437(unit_index, 1 << kind, 30, k);
+    battle_thunder_sweep_2a5be(unit_index, 1 << kind, 30, k);
     if (should_exit_) return;
     // 2A500: the same damage to every off-list hostile unit, then 1ED90 settles.
-    battle_spell_2a500_extras(unit_index, victims, base, 70, kind);         // sub_2A500
+    battle_spell_2a500_extras(unit_index, base, 70, kind);                  // sub_2A500
     battle_spell_1ed90_settle(unit_index);                                  // sub_1ED90
 }
 // sub_3BDC7 (dx 8): heal / Sun Light / MP +20. Pose 8, delay 0x5A, then it fires when
@@ -8972,7 +8978,7 @@ void CombatII::battle_item_3c09f(int unit_index) {
 void CombatII::battle_item_3c3a5(int unit_index) {
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return;
     auto& u = units_[(size_t)unit_index];
-        std::vector<int> victims;
+        battle_target_list_.clear();                       // sub_3C3A5 clears F0648 first
         for (int r = 0; r < 12; ++r) {
             for (int c = 0; c < 13; ++c) {
                 const int vx = cam_tile_x_ + c, vy = cam_tile_y_ + r;
@@ -8980,13 +8986,8 @@ void CombatII::battle_item_3c3a5(int unit_index) {
                 const int oi = battle_unit_index_at(vx, vy);
                 if (oi < 0 || (size_t)oi >= units_.size()) continue;
                 const auto& other = units_[(size_t)oi];
-                if (!other.active || other.hp <= 0) continue;
-                if (other.combat_flags_15 & 0x80) continue;
-                if (other.code_b >= 7) continue;
                 if (!battle_armies_hostile(battle_effective_army(u), battle_effective_army(other))) continue;
-                bool dup = false;
-                for (int v : victims) if (v == oi) dup = true;
-                if (!dup) victims.push_back(oi);
+                battle_spell_add_target(oi);               // sub_28596
             }
         }
         battle_unit_label(unit_index, "Ice Dragon!");  // sub_48612(unit, "Ice Dragon!", 0x11), 36 frames
@@ -8995,16 +8996,18 @@ void CombatII::battle_item_3c3a5(int unit_index) {
         // none of the three arguments).
         battle_fx_22d18(unit_index, 0, 0, 0);
         if (should_exit_) return;
-        battle_apply_spell_hit(unit_index, victims, 6000, 50, 1, true); // sub_28728 (deferred)
+        battle_apply_spell_hit(unit_index, 6000, 50, 1, true); // sub_28728 (deferred)
+        if (should_exit_) return;
+        // sub_2A500(ecx=1, ebx=0x32, edx=0x1770): the same damage to every off-list hostile
+        // unit, walking the N=1..4 army chains. sub_3C3A5 calls it immediately after 28728,
+        // before 12124/287AF, so its kills are already visible to 2A5BE below.
+        battle_spell_2a500_extras(unit_index, 6000, 50, 1);                 // sub_2A500
         if (should_exit_) return;
         reset_unit_pose(units_[(size_t)unit_index]);                        // sub_12124 before 287AF
         battle_spell_pace_287af();                                          // sub_287AF
         if (should_exit_) return;
-        battle_spell_status_29437(unit_index, victims, 2, 30, 2);           // sub_29437(edx=2, ebx=0x1E, ecx=2): freeze
-        battle_thunder_sweep_2a5be(unit_index, victims, 2, 30, 2);          // sub_2A5BE(edx=2, ebx=0x1E, ecx=2)
-        // sub_2A500(ecx=1, ebx=0x32, edx=0x1770): the same damage to every off-list hostile
-        // unit, walking the N=1..4 army chains. ASM runs it after 2A5BE, then 1ED90.
-        battle_spell_2a500_extras(unit_index, victims, 6000, 50, 1);        // sub_2A500
+        battle_spell_status_29437(unit_index, 2, 30, 2);                    // sub_29437(edx=2, ebx=0x1E, ecx=2): freeze
+        battle_thunder_sweep_2a5be(unit_index, 2, 30, 2);                   // sub_2A5BE(edx=2, ebx=0x1E, ecx=2)
         battle_spell_1ed90_settle(unit_index);                              // sub_1ED90
 }
 
@@ -9067,7 +9070,7 @@ void CombatII::battle_item_3c12d(int unit_index) {
     // sub_28A97(x, y, army, radius=5, ecx=0): adds the non-hostile units (1201D == 0) in the
     // diamond that pass the sub_28596 gate to the list.
     {
-        std::vector<int> list;
+        battle_target_list_.clear();                       // sub_28A97 clears F0648 first
         const int cx = (int)(int8_t)units_[(size_t)unit_index].x, cy = (int)(int8_t)units_[(size_t)unit_index].y;
         const int army = battle_effective_army(units_[(size_t)unit_index]);
         for (int y = cy - 5; y <= cy + 5; ++y) {
@@ -9078,13 +9081,12 @@ void CombatII::battle_item_3c12d(int unit_index) {
                 if (oi < 0 || (size_t)oi >= units_.size()) continue;
                 const auto& o = units_[(size_t)oi];
                 if (battle_armies_hostile(army, battle_effective_army(o))) continue;
-                if (!o.active || (o.combat_flags_15 & 0x80) || o.code_b >= 7) continue;
-                if (std::find(list.begin(), list.end(), oi) == list.end()) list.push_back(oi);
+                battle_spell_add_target(oi);               // sub_28596
             }
         }
         if (battle_trace_) fprintf(stderr, "COMBAT: wish-to-win unit=%d di=%d targets=%zu\n",
-                                   units_[(size_t)unit_index].id, di, list.size());
-        battle_spell_heal_2accb(unit_index, list, 10000, 0x1E);              // sub_2ACCB(0x2710)
+                                   units_[(size_t)unit_index].id, di, battle_target_list_.size());
+        battle_spell_heal_2accb(unit_index, 10000, 0x1E);                    // sub_2ACCB(0x2710)
     }
     if (should_exit_) { battle_spell_auto_ = auto_saved; return; }
     if (di > 0) {
@@ -9129,9 +9131,25 @@ void CombatII::battle_item_3c12d(int unit_index) {
 // ported. SSP/NSP/camera/wait presentation is skipped as elsewhere, and the gameplay
 // (targets, damage, healing, status, summon, death) matches the original.
 
-// sub_28596 gate: [15h]&0x80 (barrier/exit) and [5Ch] >= 7 (transformed) never enter the list.
+// Combined live-unit + sub_28596 gate for collectors that iterate units_ directly.
+// sub_28596 itself checks only [15h]&0x80, [5Ch]>=7 and duplicates (battle_spell_add_target).
 bool CombatII::battle_spell_can_target(const CombatUnitPlacement& o) const {
     return o.active && o.hp > 0 && !(o.combat_flags_15 & 0x80) && o.code_b < 7;
+}
+
+// sub_28596: append the unit to F0648. The original gates only on [15h]&80h and [5Ch]>=7
+// and rejects duplicates; it does not inspect active/HP. Collectors that walk the CC998
+// occupancy map already exclude dead units, and heal_own_side checks alive explicitly.
+// F0648[0] is mirrored for the count==0 stale read (sub_1F738 loc_1F9B7).
+bool CombatII::battle_spell_add_target(int unit_index) {
+    if (unit_index < 0 || (size_t)unit_index >= units_.size()) return false;
+    const auto& o = units_[(size_t)unit_index];
+    if ((o.combat_flags_15 & 0x80) || o.code_b >= 7) return false;
+    if (std::find(battle_target_list_.begin(), battle_target_list_.end(), unit_index) !=
+        battle_target_list_.end()) return false;
+    if (battle_target_list_.empty()) battle_f0648_slot0_ = unit_index;
+    battle_target_list_.push_back(unit_index);
+    return true;
 }
 
 // sub_28982 / sub_2AE44 manual path: one unit on the clicked tile.
@@ -9139,6 +9157,7 @@ bool CombatII::battle_spell_can_target(const CombatUnitPlacement& o) const {
 //   (2AE44).
 int CombatII::battle_spell_pick_single(int unit_index, int tx, int ty, int range_add, int mode) {
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return -1;
+    battle_target_list_.clear();             // 28982/2AE44: mov word ptr dword_F0B9C+2, 0
     if (map_w_ == 0 || map_h_ == 0) return -1;
     if (tx < 0 || ty < 0 || tx >= (int)map_w_ || ty >= (int)map_h_) return -1;
     const auto& u = units_[(size_t)unit_index];
@@ -9165,17 +9184,17 @@ int CombatII::battle_spell_pick_single(int unit_index, int tx, int ty, int range
         if (mode == 1 && !hostile) continue;
         if (mode == 0 && hostile) continue;
         if (mode == 2 && hostile && o.unit_kind_0d != 2) continue;
-        return (int)i;
+        return battle_spell_add_target((int)i) ? (int)i : -1;  // sub_28596
     }
     return -1;
 }
 
 // sub_28A97 / sub_2AF53 / sub_2AFE0: units inside the Manhattan diamond of radius around
 // (cx,cy). mode 1 = hostile, 0 = ally, -1 = no hostility filter; undead_only keeps [0Dh]==2.
-std::vector<int> CombatII::battle_spell_diamond(int unit_index, int cx, int cy, int radius,
-                                                int mode, bool undead_only) {
-    std::vector<int> out;
-    if (unit_index < 0 || (size_t)unit_index >= units_.size()) return out;
+int CombatII::battle_spell_diamond(int unit_index, int cx, int cy, int radius, int mode,
+                                   bool undead_only, bool exclude_undead) {
+    battle_target_list_.clear();              // 28A97/2AF53/2AFE0: dword_F0B9C+2 = 0
+    if (unit_index < 0 || (size_t)unit_index >= units_.size()) return 0;
     const int caster_eff = battle_effective_army(units_[(size_t)unit_index]);
     if (radius < 0) radius = 0;
     for (int dy = -radius; dy <= radius; ++dy) {
@@ -9189,16 +9208,19 @@ std::vector<int> CombatII::battle_spell_diamond(int unit_index, int cx, int cy, 
             if (!battle_spell_can_target(o)) continue;
             if (undead_only) {
                 if (o.unit_kind_0d != 2) continue;                 // 2AFE0
-            } else if (mode >= 0) {
-                const bool hostile = battle_armies_hostile(caster_eff, battle_effective_army(o),
-                                                           battle_hostility_inverted_);
-                if (mode == 1 && !hostile) continue;
-                if (mode == 0 && hostile) continue;
+            } else {
+                if (exclude_undead && o.unit_kind_0d == 2) continue; // 2AF53
+                if (mode >= 0) {
+                    const bool hostile = battle_armies_hostile(caster_eff, battle_effective_army(o),
+                                                               battle_hostility_inverted_);
+                    if (mode == 1 && !hostile) continue;
+                    if (mode == 0 && hostile) continue;
+                }
             }
-            if (std::find(out.begin(), out.end(), oi) == out.end()) out.push_back(oi);
+            battle_spell_add_target(oi);                           // sub_28596
         }
     }
-    return out;
+    return (int)battle_target_list_.size();
 }
 
 // sub_4258C (Cure AI): paint the 1B7FA reach cone from the caster's front tile with the
@@ -9481,11 +9503,11 @@ int CombatII::battle_spell_28ed6(int unit_index, int row, int k, int tx, int ty)
     }
     battle_spell_announce(unit_index, battle_spell_name_);       // 28982 -> 28889
     if (should_exit_) return 0;
-    battle_apply_spell_hit(unit_index, std::vector<int>{target}, 3000 + 1500 * k, 20,
+    battle_apply_spell_hit(unit_index, 3000 + 1500 * k, 20,
                            (row == 2) ? 2 : 0, true, true);      // sub_28728 (deferred until driver)
     if (should_exit_) return 0;
     // 12124 + 287AF + 1ED45 run in battle_magic_fx after the driver's NSP playback.
-    battle_spell_defer_settle(unit_index, std::vector<int>{target}); // sub_1ED45 after 287AF
+    battle_spell_defer_settle(unit_index);                       // sub_1ED45 after 287AF
     return 0;
 }
 
@@ -9558,20 +9580,20 @@ int CombatII::battle_spell_2a1c6(int unit_index, int kind, int k) {
     int radius = battle_lookup_184a4(u.combat_type_5b, 0x36) + (2 * k + 3); // 28465 + 2*k+3
     if (kind == 4) radius -= 2;
     const int mode = (kind == 4) ? 0 : 1;                        // 28A97 filter (1201D result)
-    std::vector<int> targets = battle_spell_diamond(unit_index, cx, cy, radius, mode);
+    const int target_count = battle_spell_diamond(unit_index, cx, cy, radius, mode);
     // Manual 2A1C6 still runs 4A815, announces and returns 1 even when the
     // diamond is empty (4C605 then spends MP/TP). Only the AI target collector
     // fails early with -1 when it has no target.
-    if (targets.empty() && battle_spell_auto_) return 3;
+    if (target_count <= 0 && battle_spell_auto_) return 3;
     battle_spell_announce(unit_index, battle_spell_name_);       // sub_28889
     if (should_exit_) return 0;
     switch (kind) {
-        case 0: battle_apply_spell_hit(unit_index, targets, 25000, 50, 0, true, true); break;
-        case 1: battle_apply_spell_hit(unit_index, targets, 20000, 50, 1, true, true); break;
-        case 2: battle_apply_spell_hit(unit_index, targets, 24000 + 2000 * k, 50, 2, true, true); break;
+        case 0: battle_apply_spell_hit(unit_index, 25000, 50, 0, true, true); break;
+        case 1: battle_apply_spell_hit(unit_index, 20000, 50, 1, true, true); break;
+        case 2: battle_apply_spell_hit(unit_index, 24000 + 2000 * k, 50, 2, true, true); break;
         case 3: {                                                // Turn Undead
             const int caster_eff = battle_effective_army(u);
-            for (int ti : targets) {
+            for (int ti : battle_target_list_) {
                 if (ti < 0 || (size_t)ti >= units_.size()) continue;
                 auto& o = units_[(size_t)ti];
                 if (!o.active || o.hp <= 0 || o.unit_kind_0d != 2) continue;
@@ -9584,7 +9606,7 @@ int CombatII::battle_spell_2a1c6(int unit_index, int kind, int k) {
             return 0;
         }
         case 4: {                                                // Barrier
-            for (int ti : targets) {
+            for (int ti : battle_target_list_) {
                 if (ti < 0 || (size_t)ti >= units_.size()) continue;
                 auto& o = units_[(size_t)ti];
                 if (!o.active || o.hp <= 0 || o.sprite_type >= 0x12C) continue;
@@ -9596,14 +9618,14 @@ int CombatII::battle_spell_2a1c6(int unit_index, int kind, int k) {
             if ((size_t)unit_index < units_.size()) reset_unit_pose(units_[(size_t)unit_index]);
             return 0;
         }
-        default: battle_apply_spell_hit(unit_index, targets, 30000, 70, 3, true, true); break;
+        default: battle_apply_spell_hit(unit_index, 30000, 70, 3, true, true); break;
     }
     if (should_exit_) return 0;
     // 12124 + 287AF + 29437 + 1ED45 run in battle_magic_fx after the driver's NSP playback.
-    battle_spell_defer_settle(unit_index, targets);              // sub_1ED45 after 287AF
+    battle_spell_defer_settle(unit_index);                       // sub_1ED45 after 287AF
     if (kind < 3) {
         const int status = (kind == 2) ? 4 : (kind + 1);
-        battle_spell_defer_status(targets, status, 30, k);       // sub_29437 after 287AF
+        battle_spell_defer_status(status, 30, k);                // sub_29437 after 287AF
     }
     return 0;
 }
@@ -9634,12 +9656,11 @@ int CombatII::battle_spell_2b1d0(int unit_index, int kind, int k, int tx, int ty
             : battle_spell_ai_pick_42743(unit_index, 0x1000, k, cx, cy);
         if (best <= 0) return 3;
     }
-    std::vector<int> targets = battle_spell_diamond(unit_index, cx, cy, k, kind == 0 ? 0 : 1);
-    if (targets.empty()) return 3;                                      // 28B24 -> eax=-1
+    if (battle_spell_diamond(unit_index, cx, cy, k, kind == 0 ? 0 : 1) <= 0) return 3; // 28B24 -> eax=-1
     battle_spell_announce(unit_index, battle_spell_name_);
     if (should_exit_) return 0;
     const int caster_level = (int)c.combat_level_2b;
-    for (int target : targets) {
+    for (int target : battle_target_list_) {
         auto& t = units_[(size_t)target];
         if (t.sprite_type >= 0x12C) continue;
         // sub_25C88: 50-frame cure.nsp particle. The original calls it before applying the
@@ -9701,14 +9722,12 @@ int CombatII::battle_spell_2b391(int unit_index, int bit, int k, int tx, int ty)
         if (battle_spell_ai_pick_42743(unit_index, bit, k, cx, cy) <= 0) return 3;
     }
     const int radius = (k < 0) ? 0 : k;
-    std::vector<int> targets = battle_spell_diamond(unit_index, cx, cy, radius,
-                                                     on_hostiles ? 1 : 0);
-    if (targets.empty()) return 3;
+    if (battle_spell_diamond(unit_index, cx, cy, radius, on_hostiles ? 1 : 0) <= 0) return 3;
     battle_spell_announce(unit_index, battle_spell_name_);
     if (should_exit_) return 0;
     const int di = (k < 0) ? 0 : (k > 4 ? 4 : k);
     const int di_a = (di + 1 > 4) ? 4 : di + 1;              // word_7448A[i] = T[i+1]
-    for (int ti : targets) {
+    for (int ti : battle_target_list_) {
         if (ti < 0 || (size_t)ti >= units_.size()) continue;
         auto& o = units_[(size_t)ti];
         if (!o.active || o.hp <= 0 || o.sprite_type >= 0x12C) continue;
@@ -9751,7 +9770,7 @@ int CombatII::battle_spell_2b9c8(int unit_index, int k, int tx, int ty) {
     if (target < 0) return 3;
     battle_spell_announce(unit_index, battle_spell_name_);
     if (should_exit_) return 0;
-    battle_spell_heal_2accb(unit_index, std::vector<int>{target}, (k + 1) * 5000, 0x1E);
+    battle_spell_heal_2accb(unit_index, (k + 1) * 5000, 0x1E);
     if (!should_exit_ && (size_t)unit_index < units_.size())
         reset_unit_pose(units_[(size_t)unit_index]);
     return 0;
@@ -9781,21 +9800,29 @@ int CombatII::battle_spell_2ba8e(int unit_index, int k, int tx, int ty) {
     // 2AF53/2AFE0 is its pushed arg0 (k+2), not the reach. 2BA8E's later 2AFE0
     // pass also adds 2 to the saved k, so the area never includes 184A4.
     const int radius = wk + 2;
-    std::vector<int> friends = battle_spell_diamond(unit_index, tx, ty, radius, 0);
-    friends.erase(std::remove_if(friends.begin(), friends.end(), [&](int i) {
-        return units_[(size_t)i].unit_kind_0d == 2;              // 2AF53: skip undead
-    }), friends.end());
-    std::vector<int> undead = battle_spell_diamond(unit_index, tx, ty, radius, -1, true);
-    if (friends.empty() && undead.empty()) return 3;
+    // 2B031/2BA8E use two separate F0648 passes: 2AF53 (non-hostile, non-undead) first,
+    // then 2BA8E clears the count and runs 2AFE0 (all undead). 2ACCB consumes the
+    // current F0648 list, so each pass is healed before the next collection.
+    const int friends = battle_spell_diamond(unit_index, tx, ty, radius, 0, false, true);
+    int undead = 0;
+    if (friends == 0) {
+        // 2B031 checks the undead pass when no ally was found; 2BA8E reuses that list.
+        undead = battle_spell_diamond(unit_index, tx, ty, radius, -1, true);
+        if (undead == 0) return 3;
+    }
     battle_spell_announce(unit_index, battle_spell_name_);
     if (should_exit_) return 0;
     // ASM 38222..38233: only 3 dwords of dword_2840A are copied, and both the ally heal
     // and the undead damage use arr[k] (the original has no upper 3 values).
-    if (!friends.empty()) battle_spell_heal_2accb(unit_index, friends, kWide[wk], 0x1E);
-    if (should_exit_) return 0;
-    if (!undead.empty()) battle_spell_heal_2accb(unit_index, undead, kWide[wk], 0x1E);
-    if (!should_exit_ && (size_t)unit_index < units_.size())
-        reset_unit_pose(units_[(size_t)unit_index]);
+    reset_unit_pose(units_[(size_t)unit_index]);   // 2BA8E calls 12124 before either 2ACCB
+    if (friends > 0) {
+        battle_spell_heal_2accb(unit_index, kWide[wk], 0x1E);
+        if (should_exit_) return 0;
+        // 2BA8E clears the count before its own 2AFE0 pass, exactly as 38276.
+        battle_target_list_.clear();
+        undead = battle_spell_diamond(unit_index, tx, ty, radius, -1, true);
+    }
+    if (undead > 0) battle_spell_heal_2accb(unit_index, kWide[wk], 0x1E);
     return 0;
 }
 
@@ -9949,14 +9976,36 @@ int CombatII::battle_spell_2c36a(int unit_index, int k) {
     }
     const int count = std::min(std::max(k + 1, 1), 3);           // 29C5A count = edx+1
     const int facing = (int)units_[(size_t)unit_index].facing & 3;
-    // sub_29C5A (ASM 35546-35570) always writes dirs[0], writes dirs[1] only when count > 1 and
-    // dirs[2] only when count > 2. sub_2C36A's raise loop nevertheless always runs si = 0..2
-    // (ASM 39060-39105), so for k = 0/1 the original's extra attempts read two stack bytes it
-    // never initialized. The port keeps the facing-derived values above as the deterministic
-    // stand-in for those bytes and mirrors the fixed three attempts.
+    const int ux0 = (int)(int8_t)units_[(size_t)unit_index].x;
+    const int uy0 = (int)(int8_t)units_[(size_t)unit_index].y;
+    // sub_29C5A (ASM 35546-35623): writes dirs[0..count-1] only, marks those valid direction
+    // tiles in E8F46 with 0x3E8, then scans the radius-3 diamond (sub_1AC08/sub_1AC59) and
+    // converts 0x3E8 -> 1 and every other cell -> -1. Because all non-selected adjacent tiles
+    // become -1 in E8F46, sub_2C36A's 3-iteration loop only raises at most `count` corpses.
     int dirs[3] = {facing, (facing + 1) & 3, (facing + 3) & 3};  // 29C5A var_C[0..2]
     // sub_29C5A: sub_14300(0x0C) -> sub_14032 -> sub_143F3 diffusion (budget 12).
-    const std::vector<int> grid = battle_ai_build_diffusion(unit_index, 0x0C);
+    std::vector<int> grid = battle_ai_build_diffusion(unit_index, 0x0C);
+    for (int i = 0; i < count; ++i) {
+        int tx = ux0, ty = uy0;
+        switch (dirs[i]) {                                       // sub_49ABC
+            case 0: ++ty; break;
+            case 1: --tx; break;
+            case 2: --ty; break;
+            default: ++tx; break;
+        }
+        if (battle_ai_wc5_diff_read(grid, tx, ty) >= 0)
+            battle_ai_wc5_diff_write(grid, tx, ty, 0x3E8);
+    }
+    {
+        const g2range::Env env = battle_range_env_make();
+        g2range::Range rg(env);
+        rg.dia_init(ux0, uy0, 3);                                // sub_1AC08(cx, cy, 3)
+        int rx = 0, ry = 0;
+        for (int guard = 0; guard < 0x10000 && rg.dia_next(rx, ry); ++guard) {
+            const int v = (battle_ai_wc5_diff_read(grid, rx, ry) == 0x3E8) ? 1 : -1;
+            battle_ai_wc5_diff_write(grid, rx, ry, v);
+        }
+    }
     battle_spell_announce(unit_index, battle_spell_name_);
     if (should_exit_) return 0;
     battle_remove_old_summons(unit_index);                       // sub_29EE4
@@ -9964,7 +10013,7 @@ int CombatII::battle_spell_2c36a(int unit_index, int k) {
     const int ux = (int)(int8_t)units_[(size_t)unit_index].x;
     const int uy = (int)(int8_t)units_[(size_t)unit_index].y;
     int raised = 0;
-    for (int i = 0; i < 3 && !should_exit_; ++i) {              // inc esi; cmp si,3; jl1
+    for (int i = 0; i < count && !should_exit_; ++i) {          // 29C5A sets other r<=3 tiles to -1
         int nx = ux, ny = uy;
         switch (dirs[i]) {                                       // sub_49ABC
             case 0: ++ny; break;
@@ -10042,6 +10091,7 @@ int CombatII::battle_spell_2c468(int unit_index, int k, int tx, int ty) {
         int cx = 0, cy = 0;
         if (battle_spell_ai_pick_42743(unit_index, 0x4000, 0, cx, cy) <= 0) return 3;
         target = battle_unit_index_at(cx, cy);
+        if (target >= 0) battle_spell_add_target(target);      // sub_28596 in the AI branch too
     } else {
         target = battle_spell_pick_single(unit_index, tx, ty, 5, 1);
     }
@@ -10079,11 +10129,10 @@ int CombatII::battle_spell_2c566(int unit_index, int k, int tx, int ty) {
         return 3;
     }
     // 2C566: 28B24 push radius = k+3 (unlike 2k+3 in 2A1C6).
-    std::vector<int> victims = battle_spell_diamond(unit_index, tx, ty, k + 3, 1);
-    if (victims.empty()) return 3;
+    if (battle_spell_diamond(unit_index, tx, ty, k + 3, 1) <= 0) return 3;
     battle_spell_announce(unit_index, battle_spell_name_);
     if (should_exit_) return 0;
-    for (int ti : victims) {
+    for (int ti : battle_target_list_) {
         if (ti < 0 || (size_t)ti >= units_.size()) continue;
         const auto& o = units_[(size_t)ti];
         if (!o.active || o.hp <= 0 || o.sprite_type < 0 || o.sprite_type >= 0x12C) continue;
@@ -10125,17 +10174,15 @@ int CombatII::battle_spell_field(int unit_index, int g, int k, int tx, int ty) {
         if (battle_trace_) fprintf(stderr, "COMBAT: field epicenter rejected unit=%d tile=(%d,%d)\n", u.id, tx, ty);
         return 3;
     }
-    std::vector<int> victims;
+    battle_target_list_.clear();                                 // 28C8A/28A97 clear F0648
     auto add_victim = [&](int vx, int vy) {
         if (vx < 0 || vy < 0 || vx >= (int)map_w_ || vy >= (int)map_h_) return;
         const int oi = battle_unit_index_at(vx, vy);
         if (oi < 0 || (size_t)oi >= units_.size()) return;
         const auto& other = units_[(size_t)oi];
-        if (!battle_spell_can_target(other)) return;              // sub_28596 gate
         if (!battle_armies_hostile(battle_effective_army(u), battle_effective_army(other),
                                    battle_hostility_inverted_)) return;
-        for (int v : victims) if (v == oi) return;
-        victims.push_back(oi);
+        battle_spell_add_target(oi);                              // sub_28596
     };
     if (k == 1) {
         // sub_29514 local 2953E -> sub_28C8A: build a 3-row x 9-column slab around the
@@ -10154,7 +10201,7 @@ int CombatII::battle_spell_field(int unit_index, int g, int k, int tx, int ty) {
             const int cx = tx + fx * row, cy = ty + fy * row;
             for (int w = -4; w <= 4; ++w) add_victim(cx + px * w, cy + py * w);
         }
-        if (victims.empty()) {
+        if (battle_target_list_.empty()) {
             if (battle_trace_) fprintf(stderr, "COMBAT: field slab empty unit=%d tile=(%d,%d)\n", u.id, tx, ty);
             return 3;                                        // 28C8A -> eax=-1
         }
@@ -10165,19 +10212,19 @@ int CombatII::battle_spell_field(int unit_index, int g, int k, int tx, int ty) {
             const int half = rad - (dy < 0 ? -dy : dy);
             for (int dx = -half; dx <= half; ++dx) add_victim(tx + dx, ty + dy);
         }
-        if (victims.empty()) {
+        if (battle_target_list_.empty()) {
             if (battle_trace_) fprintf(stderr, "COMBAT: field diamond empty unit=%d tile=(%d,%d)\n", u.id, tx, ty);
             return 3;                                        // 28B24 loops back to 4A483
         }
     }
     battle_spell_announce(unit_index, battle_spell_name_);        // 29514 -> sub_28889
     // loc_2963E(7D0h) / loc_296A1(3E8h) - only Ice Fog (bx == 1) uses 1000.
-    battle_apply_spell_hit(unit_index, victims, bx == 1 ? 1000 : 2000, 0x1E, bx, true, true);
+    battle_apply_spell_hit(unit_index, bx == 1 ? 1000 : 2000, 0x1E, bx, true, true);
     // 12124 + 287AF + 29437 + 1ED45 run in battle_magic_fx after the driver's NSP playback.
-    battle_spell_defer_settle(unit_index, victims);              // sub_1ED45 after 287AF
-    battle_spell_defer_status(victims, sel, 0x32, k);            // sub_29437 after 287AF
+    battle_spell_defer_settle(unit_index);                       // sub_1ED45 after 287AF
+    battle_spell_defer_status(sel, 0x32, k);                     // sub_29437 after 287AF
     if (battle_trace_) fprintf(stderr, "COMBAT: field done unit=%d victims=%zu\n",
-                                units_[(size_t)unit_index].id, victims.size());
+                                units_[(size_t)unit_index].id, battle_target_list_.size());
     return 0;
 }
 
@@ -10193,7 +10240,7 @@ int CombatII::battle_spell_wave(int unit_index, int g, int k, int tx, int ty,
     auto& u = units_[(size_t)unit_index];
     const int bx = g;
     const int sel = (bx == 2) ? 4 : bx + 1;             // loc_29968/loc_299AE
-    std::vector<int> victims;
+    battle_target_list_.clear();                        // 29722: dword_F0B9C+2 = 0
     {
         int fx = 0, fy = 0;
         switch (u.facing & 3) {
@@ -10222,17 +10269,14 @@ int CombatII::battle_spell_wave(int unit_index, int g, int k, int tx, int ty,
                 const auto& other = units_[(size_t)oi];
                 // 29722 loc_29844: after 11DB2/1201D, append when sub_28596 passes
                 // (active + [15h]&80h + [5Ch]<7 + no duplicate).
-                if (!battle_spell_can_target(other)) continue;
                 if (!battle_armies_hostile(battle_effective_army(u), battle_effective_army(other),
                                            battle_hostility_inverted_)) continue;
-                bool dup = false;
-                for (int v : victims) if (v == oi) dup = true;
-                if (!dup) victims.push_back(oi);
+                battle_spell_add_target(oi);
             }
         }
     }
-    if (out_had_targets) *out_had_targets = !victims.empty();
-    if (victims.empty()) return 4;                                // 29722 loc_2976F -> -1
+    if (out_had_targets) *out_had_targets = !battle_target_list_.empty();
+    if (battle_target_list_.empty()) return 4;                    // 29722 loc_2976F -> -1
     battle_spell_announce(unit_index, battle_spell_name_);       // 29722 -> sub_28889
     if (should_exit_) return 0;
     if (play_visual) {
@@ -10244,16 +10288,16 @@ int CombatII::battle_spell_wave(int unit_index, int g, int k, int tx, int ty,
         if (should_exit_) return 0;
     }
     static constexpr int kWaveDamage[3] = { 15000, 10000, 12000 };
-    battle_apply_spell_hit(unit_index, victims, kWaveDamage[bx < 0 ? 0 : (bx > 2 ? 2 : bx)], 0x1E, bx,
+    battle_apply_spell_hit(unit_index, kWaveDamage[bx < 0 ? 0 : (bx > 2 ? 2 : bx)], 0x1E, bx,
                            play_visual);
     if (should_exit_) return 0;
     if ((size_t)unit_index < units_.size())
         reset_unit_pose(units_[(size_t)unit_index]);             // sub_12124 before 287AF
     if (play_visual) battle_spell_pace_287af();                  // 287AF before 29437
-    battle_spell_status_29437(unit_index, victims, sel, 0x1E, k);
-    battle_spell_1ed45_targets(unit_index, victims);             // sub_1ED45
+    battle_spell_status_29437(unit_index, sel, 0x1E, k);
+    battle_spell_1ed45_targets(unit_index);                      // sub_1ED45
     if (battle_trace_) fprintf(stderr, "COMBAT: wave done unit=%d victims=%zu\n",
-                                units_[(size_t)unit_index].id, victims.size());
+                                units_[(size_t)unit_index].id, battle_target_list_.size());
     return 0;
 }
 
@@ -10464,7 +10508,7 @@ const char* CombatII::battle_spell_nsp(int r_code) const {
 //   1033B(3,1); 24 times { 454B3 -> for every F0648 member 45F29(45ccb) -> 5E9E8 -> 499E4 };
 //   then 12124 on every member and 499DA(0x24). The numbers therefore animate at the same
 //   time for every target instead of one target at a time.
-void CombatII::battle_spell_pace_287af(const std::vector<int>* pose_targets) {
+void CombatII::battle_spell_pace_287af() {
     battle_prepare_spell_hits();                          // 45BFB + 45ED2 at the 28728 timing
     game_timer_set(3);                                    // sub_1033B(3, 1)
     for (int f = 1; f <= 0x18 && !should_exit_; ++f) {
@@ -10490,15 +10534,9 @@ void CombatII::battle_spell_pace_287af(const std::vector<int>* pose_targets) {
         video_.present();                                 // sub_5E9E8
         wait_game_tick();                                 // sub_499E4
     }
-    if (pose_targets) {
-        for (int ti : *pose_targets) {                    // F0648 members of the caller
-            if (ti < 0 || (size_t)ti >= units_.size()) continue;
-            reset_unit_pose(units_[(size_t)ti]);          // 12124 loop
-        }
-    } else {
-        for (const auto& p : battle_spell_hits_)
-            if (p.target >= 0 && (size_t)p.target < units_.size())
-                reset_unit_pose(units_[(size_t)p.target]); // 12124 loop
+    for (int ti : battle_target_list_) {                  // F0648 12124 loop
+        if (ti < 0 || (size_t)ti >= units_.size()) continue;
+        reset_unit_pose(units_[(size_t)ti]);
     }
     battle_spell_hits_.clear();
     game_timer_set(0x24);                                 // sub_499DA(0x24)
@@ -10851,6 +10889,7 @@ void CombatII::battle_spell_2c8a4(int effect) {
         battle_damage_fx_prepare(ti, ti, (int)fx.size(), dmg, fx);
         if (fx.size() == before) continue;
         targets.push_back(ti);
+        if (battle_target_list_.empty()) battle_f0648_slot0_ = ti;
         battle_target_list_.push_back(ti);            // in-box unit enters F0648 (45BFB block)
         if (battle_trace_)
             fprintf(stderr, "COMBAT: 2C8A4 meteor unit=%d def=%d dmg=%d hp=%d (%d,%d)\n",
@@ -13364,6 +13403,7 @@ void CombatII::battle_damage_fx_triggers(const std::vector<int>& targets, int ca
             play_unit_death(ti, caster_index);                 // sub_1DB1D
             if (should_exit_) break;
             if (slot < battle_target_list_.size()) battle_target_list_[slot] = -1;
+            if (slot == 0) battle_f0648_slot0_ = -1;
         } else {
             run_unit_hp_trigger(ti, caster_index, 1);          // sub_53797
             if (should_exit_) break;

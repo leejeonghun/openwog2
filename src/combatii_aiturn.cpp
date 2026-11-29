@@ -58,15 +58,14 @@ int CombatII::battle_ai_3b9e1(int unit_index) {
     // frame i%3) -> 1FFCD.
     battle_fx_3b9e1(unit_index, actor.x, actor.y, 0);
     if (should_exit_) return 1;
-    const std::vector<int> victims = battle_target_list_;
     // sub_28728 only applies damage and queues 45BFB/45ED2 (knockback direction is the
     // target's own [63h]); the shared 287AF driver animates every target at once, then
     // sub_1ED45 settles deaths/HP triggers (ASM 58307-58410, 33675-33812, 21642-21683).
-    battle_apply_spell_hit(unit_index, victims, 0x1770, 0x14, 1, /*defer=*/true);
+    battle_apply_spell_hit(unit_index, 0x1770, 0x14, 1, /*defer=*/true);
     if (should_exit_) return 1;
     battle_spell_pace_287af();                                      // sub_287AF
     if (should_exit_) return 1;
-    battle_spell_1ed45_targets(unit_index, victims);                // sub_1ED45
+    battle_spell_1ed45_targets(unit_index);                          // sub_1ED45
     battle_target_list_.clear();
     return 1;
 }
