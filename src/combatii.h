@@ -519,6 +519,11 @@ private:
     std::string game_path(const char* filename) const;
     std::string scenario_path(const char* filename);
     std::string cstldata_path(const char* filename);
+    // sub_4981D("SCENARIO\\", filename): check GAME_DATA_DIR/SCENARIO/<filename> first,
+    // and fall back to GENESIS2/SCENARIO/<filename> on the CD image (Cdfs) when absent.
+    bool read_scenario_file_4981d(const std::string& filename, std::vector<uint8_t>& out,
+                                  bool* out_from_cd = nullptr);
+    bool cdfs_tried_ = false;
 
     // ---- Scenario loading ----
     bool load_scenario(const std::string& sce_filename);

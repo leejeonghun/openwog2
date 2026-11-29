@@ -937,38 +937,58 @@ void CombatII::free_battle_map() {
 
 bool CombatII::load_battle_map(const std::string& map_filename, bool use_sce_unit_records) {
     free_battle_map();
-    std::string cand_paths[] = {
-        scenario_path(map_filename.c_str()),
-        cstldata_path(map_filename.c_str()),
-        game_path(map_filename.c_str())
-    };
-    std::string path;
-    for (auto& c : cand_paths) if (file_exists(c.c_str())) { path = c; break; }
-    if (path.empty()) {
-        std::string alt = file_find_case_insensitive(std::string(GAME_DATA_DIR)+"/SCENARIO", map_filename);
-        if (!alt.empty() && file_exists(alt.c_str())) path = alt;
-        else {
-            fprintf(stderr, "COMBAT: warning: MAP not found: %s\n", map_filename.c_str());
-            return false;
-        }
+    // sub_105AD calls sub_4981D("SCENARIO\\", map_filename, 0x200): HDD SCENARIO\ first,
+    // then CD \GENESIS2\SCENARIO\. (Do not fall back to CSTLDATA\, which holds town maps
+    // sharing names like THUND.MAP / DAGAL.MAP / CYRUPS.MAP.)
+    std::vector<uint8_t> file_bytes;
+    bool from_cd = false;
+    if (!read_scenario_file_4981d(map_filename, file_bytes, &from_cd)) {
+        fprintf(stderr, "COMBAT: warning: MAP not found: %s\n", map_filename.c_str());
+        return false;
     }
-    FILE* fp = fopen(path.c_str(), "rb");
-    if (!fp) return false;
+    struct ByteReader {
+        const uint8_t* data = nullptr;
+        size_t size = 0;
+        size_t pos = 0;
+        size_t read(void* dst, size_t elem_size, size_t count) {
+            if (!dst || elem_size == 0 || count == 0 || pos >= size) return 0;
+            const size_t avail = (size - pos) / elem_size;
+            const size_t n = std::min(count, avail);
+            if (n > 0) {
+                std::memcpy(dst, data + pos, n * elem_size);
+                pos += n * elem_size;
+            }
+            return n;
+        }
+        int seek(long offset, int whence) {
+            long long base = 0;
+            if (whence == SEEK_SET) base = 0;
+            else if (whence == SEEK_CUR) base = static_cast<long long>(pos);
+            else if (whence == SEEK_END) base = static_cast<long long>(size);
+            else return -1;
+            const long long np = base + offset;
+            if (np < 0) return -1;
+            pos = static_cast<size_t>(std::min<long long>(np, static_cast<long long>(size)));
+            return 0;
+        }
+        long tell() const { return static_cast<long>(pos); }
+    } fp{file_bytes.data(), file_bytes.size(), 0};
+
     uint16_t base_tile_count = 0;
-    if (fread(&base_tile_count, 2, 1, fp) != 1) { fclose(fp); return false; }
-    fseek(fp, 4, SEEK_CUR);
+    if (fp.read(&base_tile_count, 2, 1) != 1) return false;
+    fp.seek(4, SEEK_CUR);
     base_tiles_data_.resize(base_tile_count);
     for (int i=0;i<base_tile_count;i++){
         base_tiles_data_[i].resize(TOWN_TILE_BYTES);
-        if (fread(base_tiles_data_[i].data(),1,TOWN_TILE_BYTES,fp)!=TOWN_TILE_BYTES){ fclose(fp); return false; }
+        if (fp.read(base_tiles_data_[i].data(),1,TOWN_TILE_BYTES)!=TOWN_TILE_BYTES) return false;
     }
     uint16_t top_tile_count=0;
-    if (fread(&top_tile_count,2,1,fp)!=1){ fclose(fp); return false; }
+    if (fp.read(&top_tile_count,2,1)!=1) return false;
     top_tile_sprites_.resize(top_tile_count);
     for (int i=0;i<top_tile_count;i++){
         uint32_t dsize=0; uint16_t w=0,h=0;
-        if (fread(&dsize,4,1,fp)!=1) break;
-        fread(&w,2,1,fp); fread(&h,2,1,fp);
+        if (fp.read(&dsize,4,1)!=1) break;
+        fp.read(&w,2,1); fp.read(&h,2,1);
         int16_t yoff=0;
         if (h <= 0x10) yoff=0;
         else if (h==0x20) yoff=-16;
@@ -981,18 +1001,18 @@ bool CombatII::load_battle_map(const std::string& map_filename, bool use_sce_uni
         top_tile_sprites_[i].foot=(uint16_t)(h + yoff -10);
         top_tile_sprites_[i].dsize=dsize;
         top_tile_sprites_[i].data.resize(dsize);
-        if (dsize) fread(top_tile_sprites_[i].data.data(),1,dsize,fp);
+        if (dsize) fp.read(top_tile_sprites_[i].data.data(),1,dsize);
     }
     uint16_t mw=0,mh=0;
-    if (fread(&mw,2,1,fp)!=1){ fclose(fp); return false; }
-    if (fread(&mh,2,1,fp)!=1){ fclose(fp); return false; }
+    if (fp.read(&mw,2,1)!=1) return false;
+    if (fp.read(&mh,2,1)!=1) return false;
     map_w_=mw; map_h_=mh; tile_count_= (uint32_t)map_w_*map_h_;
-    if (tile_count_==0 || tile_count_> 300000){ fclose(fp); return false; }
+    if (tile_count_==0 || tile_count_> 300000) return false;
     layer_base_tiles_ = new uint16_t[tile_count_]();
     layer_top_tiles_ = new uint16_t[map_w_ * (map_h_ + 6)]();
     std::fill_n(layer_top_tiles_, map_w_*(map_h_+6), 0xFFFF);
-    if (fread(layer_base_tiles_,2,tile_count_,fp)!=tile_count_){ fclose(fp); return false; }
-    if (fread(layer_top_tiles_,2,tile_count_,fp)!=tile_count_){ fclose(fp); return false; }
+    if (fp.read(layer_base_tiles_,2,tile_count_)!=tile_count_) return false;
+    if (fp.read(layer_top_tiles_,2,tile_count_)!=tile_count_) return false;
     for (uint32_t i=0;i<tile_count_;i++){
         uint16_t top = layer_top_tiles_[i] & 0x7FFF;
         layer_top_tiles_[i] = (top>0? top-1: 0xFFFF);
@@ -1002,9 +1022,9 @@ bool CombatII::load_battle_map(const std::string& map_filename, bool use_sce_uni
     // foot-sinking test (`cmp al,64h; jbe`).
     // 0..100 = normal terrain, 101+ = sunken terrain ((attr-0x65)&0xF indexes unk_70A58).
     tile_attr_.assign(tile_count_, 0);
-    if (fread(tile_attr_.data(), 1, tile_count_, fp) != tile_count_) { fclose(fp); return false; }
+    if (fp.read(tile_attr_.data(), 1, tile_count_) != tile_count_) return false;
     uint8_t pal_raw[768]={0};
-    if (fread(pal_raw,1,768,fp)==768){
+    if (fp.read(pal_raw,1,768)==768){
         for(int i=0;i<256;i++){ battle_palette_[i][0]=pal_raw[i*3]; battle_palette_[i][1]=pal_raw[i*3+1]; battle_palette_[i][2]=pal_raw[i*3+2]; }
     }
     // ---- Trailer (sub_105AD continues past the palette) ----
@@ -1022,13 +1042,13 @@ bool CombatII::load_battle_map(const std::string& map_filename, bool use_sce_uni
     map_base_anim_frame_.clear();
     map_top_anim_frame_.clear();
     {
-        const long stat_start = ftell(fp);
+        const long stat_start = fp.tell();
         bool stat_ok = true;
         if (base_tile_count > 0) {
             map_base_anim_.resize((size_t)base_tile_count * 10);
             for (int i = 0; i < base_tile_count; ++i) {
                 uint8_t raw[20];
-                if (fread(raw, 1, 20, fp) != 20) { stat_ok = false; break; }
+                if (fp.read(raw, 1, 20) != 20) { stat_ok = false; break; }
                 // loc_10783 (ASM 10783-107B5): the destination is the record's first word, not the
                 // file index (`mov ebx,[esp-2]; sar ebx,10h; imul ebx,14h`), and only words 0..8
                 // are copied into unk_7EBAC[word0*20]. The counters stay file-indexed (sub_10A30).
@@ -1045,7 +1065,7 @@ bool CombatII::load_battle_map(const std::string& map_filename, bool use_sce_uni
             map_top_anim_.resize((size_t)top_tile_count * 10);
             for (int i = 0; i < top_tile_count; ++i) {
                 uint8_t raw[20];
-                if (fread(raw, 1, 20, fp) != 20) { stat_ok = false; break; }
+                if (fp.read(raw, 1, 20) != 20) { stat_ok = false; break; }
                 // loc_107D6 (ASM 107D6-10808): same word0 destination rule for unk_7D824.
                 int16_t rec[10];
                 for (int k = 0; k < 10; ++k)
@@ -1066,30 +1086,30 @@ bool CombatII::load_battle_map(const std::string& map_filename, bool use_sce_uni
             map_base_anim_.clear();
             map_top_anim_.clear();
             if (stat_start >= 0)
-                fseek(fp, stat_start + (long)base_tile_count * 20 + (long)top_tile_count * 20, SEEK_SET);
+                fp.seek(stat_start + (long)base_tile_count * 20 + (long)top_tile_count * 20, SEEK_SET);
         }
     }
     {
         uint8_t w9[9] = {};
-        if (fread(w9, 1, 9, fp) == 9) {
+        if (fp.read(w9, 1, 9) == 9) {
             for (int i = 0; i < 3; i++)
                 for (int j = 0; j < 3; j++)
                     map_trailer_.weather_slots[i][j] = w9[i*3+j];
             // sub_105AD loc_1082B registers the slots right after reading these 9 bytes;
             // loc_1089B reads the selectors afterwards, so EOF here must not discard the slots.
             map_trailer_.slots_valid = true;
-            if (fread(map_trailer_.mapeffc, 1, 11, fp) == 11) {
+            if (fp.read(map_trailer_.mapeffc, 1, 11) == 11) {
                 // sub_105AD loc_1089B: `call eof_; cmp eax,1; jz loc_10922`. The 11 selector
                 // bytes are mandatory; the FPM name (16B) and bias (2B) are optional and skipped at
                 // EOF (IM01.MAP ends right after the selectors).
                 map_trailer_.valid = true;
                 char namebuf[16] = {};
-                if (fread(namebuf, 1, 16, fp) == 16) {
+                if (fp.read(namebuf, 1, 16) == 16) {
                     std::string nm(namebuf, strnlen(namebuf, 16));
                     auto dot = nm.find('.');
                     map_trailer_.fpm_base_name = (dot != std::string::npos) ? nm.substr(0, dot) : nm;
                     int16_t bias = -1;
-                    if (fread(&bias, 2, 1, fp) == 1) map_trailer_.fpm_bias = bias;
+                    if (fp.read(&bias, 2, 1) == 1) map_trailer_.fpm_bias = bias;
                 }
             }
         }
@@ -1103,7 +1123,6 @@ bool CombatII::load_battle_map(const std::string& map_filename, bool use_sce_uni
     } else {
         fprintf(stderr, "COMBAT: trailer not parsed for %s (short file or unexpected layout)\n", map_filename.c_str());
     }
-    fclose(fp);
     wait_retrace(1);                                               // sub_105AD -> sub_5F9AE waits before DAC write
     for(int i=0;i<256;i++) palette_set_entry(i,battle_palette_[i][0],battle_palette_[i][1],battle_palette_[i][2]);
     // Overlay genesis.pal first 104 entries as PACK does
@@ -1161,7 +1180,9 @@ bool CombatII::load_battle_map(const std::string& map_filename, bool use_sce_uni
         if(cam_tile_x_ > max_x) cam_tile_x_=max_x;
         if(cam_tile_y_ > max_y) cam_tile_y_=max_y;
     }
-    fprintf(stderr, "COMBAT: Loaded MAP %s %ux%u base=%u top=%zu\n", map_filename.c_str(), map_w_, map_h_, base_tile_count, top_tile_sprites_.size());
+    fprintf(stderr, "COMBAT: Loaded MAP %s %ux%u base=%u top=%zu (%s)\n",
+            map_filename.c_str(), map_w_, map_h_, base_tile_count, top_tile_sprites_.size(),
+            from_cd ? "CD" : "HDD");
     return true;
 }
 
@@ -1576,24 +1597,25 @@ bool CombatII::decode_fpm_sub10500(const std::vector<uint8_t>& file_data, std::v
 }
 
 bool CombatII::load_fpm(const std::string& fpm_filename) {
-    std::string path = scenario_path(fpm_filename.c_str());
-    if (!file_exists(path.c_str())) path = game_path(fpm_filename.c_str());
-    if (!file_exists(path.c_str())) return false;
-    FILE* fp=fopen(path.c_str(),"rb");
-    if(!fp) return false;
-    fseek(fp,0,SEEK_END); long sz=ftell(fp); fseek(fp,0,SEEK_SET);
-    fpm_data_.resize(sz);
-    fread(fpm_data_.data(),1,sz,fp); fclose(fp);
+    // sub_10500 calls sub_4981D("SCENARIO\\", fpm_filename, 0x200): HDD SCENARIO\ first,
+    // then CD \GENESIS2\SCENARIO\.
+    fpm_data_.clear();
+    fpm_decoded_.clear();
+    bool from_cd = false;
+    if (!read_scenario_file_4981d(fpm_filename, fpm_data_, &from_cd)) return false;
+    const size_t sz = fpm_data_.size();
     // Try exact sub_10500 decode; if succeeds, keep both raw and decoded for render_fpm priority.
     // Some FPMs are small (<64K) and may be raw; decoder requires filelen>0x33C and decodes to
     // >=64K.
     std::vector<uint8_t> decoded;
     if (decode_fpm_sub10500(fpm_data_, decoded)) {
         fpm_decoded_ = std::move(decoded);
-        fprintf(stderr, "COMBAT: Loaded FPM %s %ld (decoded %zu via sub_10500, raw %ld kept)\n", fpm_filename.c_str(), sz, fpm_decoded_.size(), sz);
+        fprintf(stderr, "COMBAT: Loaded FPM %s %zu (%s, decoded %zu via sub_10500, raw %zu kept)\n",
+                fpm_filename.c_str(), sz, from_cd ? "CD" : "HDD", fpm_decoded_.size(), sz);
     } else {
         fpm_decoded_.clear();
-        fprintf(stderr, "COMBAT: Loaded FPM %s %ld (raw, no decode)\n", fpm_filename.c_str(), sz);
+        fprintf(stderr, "COMBAT: Loaded FPM %s %zu (%s, raw, no decode)\n",
+                fpm_filename.c_str(), sz, from_cd ? "CD" : "HDD");
     }
     return true;
 }

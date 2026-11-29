@@ -3,12 +3,14 @@
 #include "combatii_internal.h"
 #include "audio.h"
 #include "cdda.h"
+#include "cdfs.h"
 #include "game_timer.h"
 
 // Video/Input are the single instances owned by gene2.cpp, so the window survives module switches.
 CombatII::CombatII(Video& video, Input& input) : video_(video), input_(input) {}
 CombatII::~CombatII() {
     Cdda::shutdown();   // sub_55EBC's sub_5AF1B: the CD stops with the module
+    Cdfs::shutdown();
     shutdown_mouse();
     free_battle_map();
 }
@@ -82,6 +84,53 @@ std::string CombatII::cstldata_path(const char* filename) {
 
 std::string CombatII::characte_path(const char* filename) const {
     return file_find_case_insensitive(std::string(GAME_DATA_DIR) + "/CHARACTE", filename);
+}
+
+// sub_4981D("SCENARIO\\", filename, 0x200):
+//   1) Try unk_FB2D1 + "SCENARIO\\" + filename (GAME_DATA_DIR/SCENARIO/<filename>).
+//   2) If open_ returns -1, fall back to byte_FB1D2 + "SCENARIO\\" + filename
+//      ("<CD_DRIVE>:\\GENESIS2\\SCENARIO\\" + filename -> Cdfs "GENESIS2/SCENARIO/<filename>").
+bool CombatII::read_scenario_file_4981d(const std::string& filename, std::vector<uint8_t>& out,
+                                          bool* out_from_cd) {
+    out.clear();
+    if (out_from_cd) *out_from_cd = false;
+    if (filename.empty()) return false;
+
+    std::string disk_path = scenario_path(filename.c_str());
+    if (!disk_path.empty() && file_exists(disk_path.c_str()) &&
+        file_get_size(disk_path.c_str()) >= 0) {
+        if (FILE* fp = std::fopen(disk_path.c_str(), "rb")) {
+            if (std::fseek(fp, 0, SEEK_END) == 0) {
+                const long sz = std::ftell(fp);
+                if (sz >= 0 && std::fseek(fp, 0, SEEK_SET) == 0) {
+                    out.resize(static_cast<size_t>(sz));
+                    const bool ok = (sz == 0) ||
+                                    (std::fread(out.data(), 1, static_cast<size_t>(sz), fp) ==
+                                     static_cast<size_t>(sz));
+                    std::fclose(fp);
+                    if (ok) return true;
+                    out.clear();
+                } else {
+                    std::fclose(fp);
+                }
+            } else {
+                std::fclose(fp);
+            }
+        }
+    }
+
+    if (!Cdfs::is_open() && !cdfs_tried_) {
+        cdfs_tried_ = true;
+        Cdfs::init();
+    }
+    if (Cdfs::is_open()) {
+        const std::string cd_path = "GENESIS2/SCENARIO/" + filename;
+        if (Cdfs::read_file(cd_path.c_str(), out)) {
+            if (out_from_cd) *out_from_cd = true;
+            return true;
+        }
+    }
+    return false;
 }
 
 // sub_1124A: centre the camera on tile (tx,ty) so the tile's top-left lands on screen centre
@@ -1283,9 +1332,13 @@ int CombatII::run(const std::string& scenario_param){
             kTimerHz, auto_advance_ ? 1 : 0);
 
     // sub_55B59: `call sub_5A8C3` initialises the MSCDEX CD layer and builds the audio-track
-    // table before sub_4ED18 loads the SCE. The port opens the BIN/CUE image from the working
-    // directory; a missing image leaves every CD call a no-op and the battle still runs.
+    // table before `call sub_49703` records the HDD CWD (unk_FB2D1) and CD GENESIS2 path
+    // (byte_FB1D2), ahead of sub_4ED18 loading the SCE/MAP/FPM. The port opens the BIN/CUE
+    // image from the working directory; a missing image leaves CD audio a no-op and CD file
+    // fallback unavailable.
     Cdda::init();
+    cdfs_tried_ = true;
+    Cdfs::init();
 
     std::string param = effective_param;
     std::string sce_name=param;
