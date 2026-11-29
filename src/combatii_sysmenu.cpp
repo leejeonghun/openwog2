@@ -16,8 +16,8 @@
 //
 // Deviation: uses the SDL hardware cursor, so the software cursor (sub_5D41E/5D570) is not drawn.
 // Music/SFX toggles: cases 3/4 call the sub_4F369/4F3AE/4F427/4F450 equivalents after
-// flipping the flag, as the original does. The CD/SB layer behind them is state-only in this
-// port (there is no CD audio engine).
+// flipping the flag, as the original does. Music goes through Cdda (sub_5AEB5/sub_5AF1B);
+// SFX go through Audio.
 // Deviation: cases 7 (restart battle) and 8 (to TITLE) end the process in the original
 //   (sub_61CFF/sub_4FE28), so the port returns 7/8 for the caller to handle.
 #include "combatii.h"

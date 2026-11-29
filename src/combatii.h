@@ -2765,12 +2765,12 @@ private:
     int  battle_bgm_id_ = 0;              // byte_FF0B7 (VM 0x13); sub_4F369 skips values >= 0x12
     int  battle_sfx_id_ = 0;              // byte_FF0B8 (VM 0x77); sub_4F427/4F450 gate on > 0
     std::string battle_sfx_sample_path_;  // slot 0 loaded by sub_4F3BD (sub_5CA62); 4F427 starts it
-    bool battle_bgm_active_ = false;      // port state for sub_5AEB5/sub_5AF1B (CD layer is state-only)
+    bool battle_bgm_active_ = false;      // dword_70014: sub_5AEB5 started a CD track
     int  battle_bgm_current_track_ = 0;   // track selected by sub_4F369 (byte_FF0B7 + 2)
     int  battle_scroll_speed_ = 4;        // word_FDAEA: 0 -> 4, 1 -> 8
     int  battle_turn_interval_ = 10;      // sub_4DE0A TURN interval (2..30); byte_74138 initial value is 0x0A
     int  battle_system_menu_4e0ee(int no_saveload = 0); // sub_4E0EE (ESC menu; a non-zero argument disables QUICK SAVE/LOAD). 2 = quick load, 7 = restart, 8 = title, -1 = cancel
-    void battle_music_start_4f369();      // sub_4F369: restart BGM (state-only CD layer)
+    void battle_music_start_4f369();      // sub_4F369: sub_5AEB5(byte_FF0B7 + 2, loop=1)
     void battle_music_stop_4f3ae();       // sub_4F3AE: stop BGM
     void battle_sfx_start_4f3bd();        // sub_4F3BD: start the SFX sample (off_75480[byte_FF0B8])
     void battle_sfx_preview_4f427();      // sub_4F427: start the preview SFX

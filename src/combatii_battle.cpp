@@ -1,6 +1,7 @@
 // combatii_battle: battle rules (to-hit/damage), ATB scheduler, hit and death effects.
 #include "combatii.h"
 #include "audio.h"
+#include "cdda.h"
 #include "devutil.h"
 #include "combatii_internal.h"
 #include "battle_tables.h"
@@ -517,22 +518,25 @@ int CombatII::combat_rand(int n) {
 //   sub_4F3AE: word_FDAE8 == 0 -> sub_5AF1B (stop the CD).
 //   sub_4F427: byte_FF0B8 > 0 and word_FDAE6 == 1 -> sub_5CC20(0Ah, 0, 3E7h).
 //   sub_4F450: byte_FF0B8 > 0 -> sub_5CD0D(0) (stop SFX channel 0).
-// The port has no CD player and no sound-bank sample 0, so the guards, state transitions and
-// call order are reproduced here and the audio side is state-only (as Pack::bgm_play_track).
+// sub_5AEB5 starts the track at its TOC start with the loop flag set (sub_4F369 passes 1);
+// sub_5AA81 restarts it when the drive reports not-busy. Cdda::play_track starts the same
+// whole-track playback and wraps at the track end in its mixer callback, which is the audible
+// result of the 5AA81 poll loop without depending on the battle frame loop.
 void CombatII::battle_music_start_4f369() {
     if (!battle_music_on_) return;                        // cmp word_FDAE8,1 / jnz
     if ((int8_t)battle_bgm_id_ >= 0x12) return;           // cmp byte_FF0B7,12h / jge
     const int track = (int8_t)battle_bgm_id_ + 2;         // mov eax,[unk_FF0B4]; sar 18h; add 2
-    battle_bgm_active_ = true;                            // sub_5AEB5 + 3x sub_5AA81
     battle_bgm_current_track_ = track;
+    battle_bgm_active_ = Cdda::play_track(track, true);   // sub_5AEB5(track, 1) + 3x sub_5AA81
     if (battle_trace_)
-        fprintf(stderr, "COMBAT: music start track=%d (sub_4F369, state-only CD)\n", track);
+        fprintf(stderr, "COMBAT: music start track=%d loop=1 (sub_4F369/sub_5AEB5)\n", track);
 }
 
 void CombatII::battle_music_stop_4f3ae() {
     if (battle_music_on_) return;                         // cmp word_FDAE8,0 / jnz
-    battle_bgm_active_ = false;                           // sub_5AF1B
-    if (battle_trace_) fprintf(stderr, "COMBAT: music stop (sub_4F3AE, state-only CD)\n");
+    Cdda::stop();                                         // sub_5AF1B (sub_5AF42)
+    battle_bgm_active_ = false;
+    if (battle_trace_) fprintf(stderr, "COMBAT: music stop (sub_4F3AE/sub_5AF1B)\n");
 }
 
 // sub_4F3BD: byte_FF0B8 > 0 -> sub_5CD0D(0) (stop SFX channel 0), copy
@@ -2856,6 +2860,7 @@ bool CombatII::battle_quick_load_4fd25() {
     // and draws the banner, so the frame that was on screen when quick load was chosen is not
     // kept underneath it. Stopping channel 0 first ensures any looping ambient sample stops even
     // if the loaded save has battle_sfx_id_ <= 0 (when sub_4F3BD skips sub_5CD0D).
+    Cdda::stop();                     // sub_5AF1B: unconditional CD stop before the restore
     battle_bgm_active_ = false;
     Audio::stop_channel0();
     battle_g2msg_scenario_banner();

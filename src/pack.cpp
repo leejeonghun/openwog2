@@ -2,6 +2,7 @@
 #include "fileutil.h"
 #include "exe_resource.h"
 #include "audio.h"
+#include "cdda.h"
 #include "pcx.h"
 #include "palette.h"
 #include "talktbl.h"
@@ -32,6 +33,9 @@ static bool dbg_env(const char* name) { return dbg_getenv(name) != nullptr; }
 Pack::Pack(Video& video, Input& input) : video_(video), input_(input) {}
 
 Pack::~Pack() {
+    // sub_18FD0+37 / sub_19079: `call sub_39ED7; call sub_3995D` on every exit path, so the
+    // CD stops with the town module. Cdda::shutdown also removes the mixer hook.
+    Cdda::shutdown();
     free_town_data();
     video_.cursor_reset();   // drop this module's cursors and fall back to the system cursor
 }
@@ -73,19 +77,24 @@ void Pack::bgm_init_town() {
     else bgm_town_track_ = 0x10;
 }
 
-// ---- sub_39E5E(track, loop): select a CD track ----
-// The original returns immediately when dword_1B62F0 == 0 (CD not initialised).
-// The port has no CD, so it only records the selection; gating on byte_82731
-// (music on) stays with the callers, as in the original.
+// ---- sub_39E5E(track, loop): play a CD track ----
+// The original returns immediately when dword_1B62F0 == 0 (CD not initialised), then
+// sub_3A50D plays dword_1B61F0[track]..dword_1B6268[track] and stores edx in
+// dword_54030/dword_54034 (loop flag), dword_54038 = 1 and dword_5402C = track.
+// Every PACK call site passes edx = 1 (main_+181, sub_2D3B8, sub_12857 loc_132EB,
+// sub_2D038 tail), so the track always loops. Gating on byte_82731 (music on) stays
+// with the callers, as in the original.
 void Pack::bgm_play_track(int track) {
     if (!bgm_ready_) return;
     bgm_current_track_ = track;
-    fprintf(stderr, "PACK: BGM track 0x%X (state-only, CD audio not available)\n", track);
+    Cdda::play_track(track, true);
 }
 
 // ---- sub_399AC: audio tick ----
 // Called every 60 town iterations (sub_19528) and every 60 EVE frames (sub_13B8D).
-// With no CD the tick is a no-op; the original restarts the current track on completion.
+// The original polls the drive (sub_3A581) and restarts a finished track through
+// sub_3A3AE/sub_39E5E while dword_54030 == 1. Cdda restarts the looping track inside its
+// mixer callback, so the port's tick has nothing left to do.
 void Pack::bgm_tick() {
 }
 
@@ -4364,7 +4373,7 @@ bool Pack::run_eve_script(int event_id) {
                         break;
                     case 28:
                         // loc_132EB: with byte_82731 == 1, sub_39E5E(p0, 1) changes the BGM
-                        // track (CD audio; state-only here, see bgm_play_track).
+                        // track (CD audio, see bgm_play_track).
                         if (game_cfg_[1] == 1) bgm_play_track(w[i + 2]);
                         break;
                     case 29: {
@@ -4638,12 +4647,11 @@ int Pack::run(const std::string& mode, const std::string& town_param) {
         fprintf(stderr, "PACK: warning: Failed to load town map data for town %d\n", town_id_);
         return -1;
     }
-    // main_+161/+181: with byte_82731 == 1, initialise CD (sub_397DD) and play the town
-    // track (sub_39E5E). State-only here (no CD data ships); SFX (sub_18BC5) is covered
-    // by play_pack_sfx.
+    // main_+161: with byte_82731 == 1, initialise the CD driver (sub_397DD). The town track
+    // is started after the entry event check (main_+181), so an entry event's BGM is not
+    // overwritten by the town track. SFX (sub_18BC5) is covered by play_pack_sfx.
     if (game_cfg_[1] == 1) {
-        bgm_ready_ = true;
-        bgm_play_track(bgm_town_track_);
+        bgm_ready_ = Cdda::init();
     }
 
     // 7b. sub_18B2A: choose the citizen bank once from the starting town id
@@ -4681,6 +4689,10 @@ int Pack::run(const std::string& mode, const std::string& town_param) {
             town_id_, player_tile_x_, player_tile_y_, g_event_flags[200]);
     check_and_fire_town_events(0, true);
     if (should_exit_) return return_code_;
+
+    // main_+181: `cmp byte_82731,1; jnz; mov edx,1; call sub_39E5E(dword_82718)` after
+    // sub_2D038. The entry event's BGM (if any) is replaced by the town track here.
+    if (game_cfg_[1] == 1) bgm_play_track(bgm_town_track_);
 
     // 8. Run Town Loop
     town_loop();

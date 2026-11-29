@@ -18,6 +18,7 @@ add_executable(genesis2
     src/fileutil.cpp
     src/exe_resource.cpp
     src/audio.cpp
+    src/cdda.cpp
     src/fli.cpp
     src/main.cpp
     src/ttl.cpp

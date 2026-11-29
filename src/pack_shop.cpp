@@ -15,6 +15,7 @@
 #include "fileutil.h"
 #include "exe_resource.h"
 #include "audio.h"
+#include "cdda.h"
 #include "palette.h"
 #include "game_timer.h"
 #include "pack_data.h"
@@ -1096,8 +1097,8 @@ void Pack::handle_options_menu() {
             auto in = [&](int x0, int x1, int y0, int y1) { return mx >= x0 && mx <= x1 && my >= y0 && my <= y1; };
             if (in(0x3E, 0x80, 0x31, 0x4E)) { game_cfg_[0] = 0; redraw = true; }
             else if (in(0xBF, 0x101, 0x31, 0x4E)) { game_cfg_[0] = 1; redraw = true; }
-            else if (in(0x3E, 0x80, 0x51, 0x6C)) { game_cfg_[1] = 0; fprintf(stderr, "PACK: BGM off (sub_39ED7, state-only)\n"); redraw = true; }       // sub_39ED7 (music off)
-            else if (in(0xBF, 0x101, 0x51, 0x6C)) { game_cfg_[1] = 1; bgm_ready_ = true; bgm_play_track(bgm_town_track_); redraw = true; }      // sub_397DD + sub_39E5E(dword_82718)
+            else if (in(0x3E, 0x80, 0x51, 0x6C)) { game_cfg_[1] = 0; Cdda::stop(); redraw = true; }       // sub_39ED7 (music off)
+            else if (in(0xBF, 0x101, 0x51, 0x6C)) { game_cfg_[1] = 1; bgm_ready_ = Cdda::init(); bgm_play_track(bgm_town_track_); redraw = true; }      // sub_397DD + sub_39E5E(dword_82718)
             else if (in(0x3E, 0x80, 0x71, 0x8E)) { game_cfg_[2] = 0; redraw = true; }
             else if (in(0xBF, 0x101, 0x71, 0x8E)) { game_cfg_[2] = 1; redraw = true; }
             else if (in(0x21, 0x47, 0x97, 0xA5)) {

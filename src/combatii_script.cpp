@@ -3,6 +3,7 @@
 #include <algorithm>
 #include "combatii.h"
 #include "audio.h"
+#include "cdda.h"
 #include "devutil.h"
 #include "combatii_internal.h"
 #include "combat_class_names.h"
@@ -726,7 +727,8 @@ CombatII::VmResult CombatII::run_vm(uint32_t offset) {
                 ev.value = val;                      // byte_FF0B8
                 r.events.push_back(std::move(ev));
             } else {
-                battle_bgm_active_ = false;              // sub_5AF1B: unconditional CD stop
+                Cdda::stop();                            // sub_5AF1B: unconditional CD stop
+                battle_bgm_active_ = false;
                 battle_bgm_id_ = val;                    // byte_FF0B7
                 battle_music_start_4f369();              // sub_52D7D tail
             }

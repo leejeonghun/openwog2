@@ -2,6 +2,7 @@
 #include "chp_parser.h"
 #include "pcx.h"
 #include "audio.h"
+#include "cdda.h"
 #include "fileutil.h"
 #include "exe_resource.h"
 #include "game_timer.h"
@@ -343,6 +344,8 @@ static void init_projection_tables() {
 
 CHP::CHP(Video& video, Input& input) : video_(video), input_(input) { init_projection_tables(); }
 CHP::~CHP() {
+    // sub_204A7+1D3 / main_ exit: sub_35BE1 -> sub_3615B stops the CD with the module.
+    Cdda::shutdown();
     shutdown_mouse();
     delete[] g_map_buffer;
     g_map_buffer = nullptr;
@@ -578,6 +581,11 @@ bool CHP::load_contibak_file(const std::string& filepath) {
 }
 
 void CHP::load_chapter_data(int chapter_id) {
+    // sub_1EAA1 head: with byte_C5CDF == 1 and not the generator tool (byte_80301 == 3),
+    // sub_3615B stops the current track (waiting up to 1000 polls) before the load.
+    const bool chapter_bgm = (state_.config_data[1] == 1) && !in_tool_mode_;
+    if (chapter_bgm) Cdda::stop();
+
     if (!g_map_buffer) g_map_buffer = new uint8_t[MAP_BUFFER_SIZE];
     memset(g_map_buffer, 0, MAP_BUFFER_SIZE);
 
@@ -623,6 +631,10 @@ void CHP::load_chapter_data(int chapter_id) {
 
     state_.chapter_scene_marker = all_chapter_points_[idx][CHAPTER_TRAIL_SCENE_A];
     state_.chapter_scene_target = all_chapter_points_[idx][CHAPTER_TRAIL_SCENE_B];
+
+    // sub_1EAA1 tail: with byte_C5CDF == 1 and byte_80301 != 3, sub_360E2(0x0B, 1)
+    // starts the chapter BGM (CD track 11) as soon as the chapter data is ready.
+    if (chapter_bgm) Cdda::play_track(0x0B, true);
 }
 
 // ==== sub_22C11, sub_22562, sub_2213E: point & path activation ====
@@ -3992,6 +4004,9 @@ bool CHP::ending_load_assets() {
 
 void CHP::run_ending() {
     fprintf(stderr, "CHP: sub_33C99 ending sequence start\n");
+    // sub_33C99+2D: with byte_C5CDF == 1, sub_3615B stops the chapter track before the
+    // staff roll assets are loaded.
+    if (state_.config_data[1] == 1) Cdda::stop();
     ending_load_assets();
 
     const int sp_count = ending_sprites_.count();
@@ -4005,9 +4020,8 @@ void CHP::run_ending() {
     uint8_t* screen = video_.get_backbuffer();
     if (!screen) return;
 
-    // With byte_C5CDF (background music) == 1 the original calls sub_3615B (wait for
-    // music to stop) and sub_360E2(0x12, 1). The port has no music engine, only
-    // single-channel VOC effects, so both calls are omitted.
+    // sub_33C99+149: with byte_C5CDF (background music) == 1, sub_360E2(0x12, 1) starts
+    // CD track 18 (0x12) for the staff roll. The stop is at the top of this function.
 
     // 1) Slide space.xcp rightwards with A4368 from 0x280 (640) down to 1 (sub_286DC).
     for (int off = 0x280; off > 0 && !dos_exit_; off--) {
@@ -4761,6 +4775,10 @@ int CHP::run(const char* argv1, const char* argv2) {
     struct MouseGuard { CHP* c; ~MouseGuard() { c->shutdown_mouse(); } } mouse_guard{this};
     load_config();
     init_audio();
+    // main_+AB: sub_35A61 initialises the CD layer (unconditionally), then sub_35BE1 stops
+    // any current track. sub_1EAA1 later restarts track 0x0B when a chapter is loaded.
+    Cdda::init();
+    Cdda::stop();
     load_fonts();
     load_all_system_sprites();
 

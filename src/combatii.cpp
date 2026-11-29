@@ -2,11 +2,16 @@
 #include "combatii.h"
 #include "combatii_internal.h"
 #include "audio.h"
+#include "cdda.h"
 #include "game_timer.h"
 
 // Video/Input are the single instances owned by gene2.cpp, so the window survives module switches.
 CombatII::CombatII(Video& video, Input& input) : video_(video), input_(input) {}
-CombatII::~CombatII() { shutdown_mouse(); free_battle_map(); }
+CombatII::~CombatII() {
+    Cdda::shutdown();   // sub_55EBC's sub_5AF1B: the CD stops with the module
+    shutdown_mouse();
+    free_battle_map();
+}
 
 // ==== Mouse cursor (sub_49B16 MAIN.CUR / sub_49C05 / sub_5D41E) ====
 // COMBATII uses a software cursor (mode 2, sub_5D388) built from the first four MAIN.CUR
@@ -1277,6 +1282,11 @@ int CombatII::run(const std::string& scenario_param){
     fprintf(stderr, "COMBAT: game timer %0.2fHz (PIT 701.87Hz / sound ISR divide-by-4), period=1, autoadvance=%d\n",
             kTimerHz, auto_advance_ ? 1 : 0);
 
+    // sub_55B59: `call sub_5A8C3` initialises the MSCDEX CD layer and builds the audio-track
+    // table before sub_4ED18 loads the SCE. The port opens the BIN/CUE image from the working
+    // directory; a missing image leaves every CD call a no-op and the battle still runs.
+    Cdda::init();
+
     std::string param = effective_param;
     std::string sce_name=param;
     bool has_sce = (sce_name.find(".SCE")!=std::string::npos || sce_name.find(".sce")!=std::string::npos);
@@ -1312,6 +1322,12 @@ int CombatII::run(const std::string& scenario_param){
     // sub_55B59: sub_49B16 (MAIN.CUR cursor) -> sub_5D388 (software cursor mode), then the
     // deploy/battle loop. The port registers the four MAIN.CUR frames as an SDL hardware cursor.
     init_mouse();
+
+    // sub_55B59 tail: `call sub_4F369; call sub_4F427` after the scenario/sprite/cursor loads.
+    // sub_4F369 starts the battle BGM (track = byte_FF0B7 + 2, read from the SCE header), so it
+    // plays from the deploy screen onward. sub_4F427 (ambient sample preview) keeps its own
+    // call sites in the port; only the CD side belongs to this pass.
+    battle_music_start_4f369();
 
     // Main_ loc_5606B: after loading (4FD25/4FCD9) and before the battle loop (5580F), show the
     // scenario condition (byte_FDBC0) through sub_49411, ahead of the cutscene (time t=1 trigger).

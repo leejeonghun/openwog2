@@ -5,6 +5,7 @@
 // chp_option_data.h; sprites are read from CHP.EXE VAs at fixed offsets.
 #include "chp.h"
 #include "chp_option_data.h"
+#include "cdda.h"
 #include "fileutil.h"
 #include "exe_resource.h"
 #include <cstdio>
@@ -282,11 +283,14 @@ void CHP::option_screen() {
         if (in(0x3E, 0x80, 0x31, 0x4E)) { state_.config_data[0] = 0; redraw(); continue; }   // C5C58 = 0x895440
         if (in(0xBF, 0x101, 0x31, 0x4E)) { state_.config_data[0] = 1; redraw(); continue; }  // C5C58 = 0
         if (in(0x3E, 0x80, 0x51, 0x6C)) {
-            state_.config_data[1] = 0;                           // sub_3615B: stop music (the port has no music engine)
+            state_.config_data[1] = 0;                           // sub_3615B: stop music
+            Cdda::stop();
             redraw(); continue;
         }
         if (in(0xBF, 0x101, 0x51, 0x6C)) {
-            state_.config_data[1] = 1;                           // sub_35A61 + sub_360E2(11): start music (the port has no music engine)
+            state_.config_data[1] = 1;                           // sub_35A61 + sub_360E2(11): start music
+            Cdda::init();
+            Cdda::play_track(0x0B, true);
             redraw(); continue;
         }
         if (in(0x3E, 0x80, 0x71, 0x8E)) { state_.config_data[2] = 0; redraw(); continue; }

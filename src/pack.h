@@ -588,12 +588,12 @@ private:
     void eve_op_warp(int town_id, int cam_x = 0, int cam_y = 0);
     // Duplicate suppression marker unk_7FF9C [town 0..255][event 0..39]
     uint8_t& fired_flag(int town, int idx);   // g_event_flags[10000 + town*40 + idx]
-    // ---- BGM state (CD audio, state-only port) ----
-    // The original BGM is CD-ROM audio (sub_397DD/sub_39E5E/sub_399AC, ASCII
-    // commands via sub_3A995). No CD data ships in GENESIS2/, so the port keeps
-    // only the track numbers and gating; playback itself is silent.
+    // ---- BGM state (CD audio: sub_397DD/sub_39E5E/sub_399AC) ----
+    // Tracks are CD TOC numbers (cue TRACK): towns 0x0E/0x0F/0x10, events from the
+    // sub_2D3B8 table. Cdda streams them from GENESIS2.cue/GENESIS2.bin; the sub_399AC
+    // loop restart happens inside Cdda's mixer callback.
     int bgm_town_track_ = 0x10;     // dword_82718 (sub_19571)
-    int bgm_current_track_ = 0;     // last sub_39E5E argument
+    int bgm_current_track_ = 0;     // dword_5402C (last sub_39E5E argument)
     bool bgm_ready_ = false;        // dword_1B62F0 (CD init done)
     int bgm_tick_count_ = 0;        // sub_399AC every 60 iterations
     bool palette_reapply_pending_ = false; // byte_54041 (set after warp/event, consumed in sub_190A3 tail)

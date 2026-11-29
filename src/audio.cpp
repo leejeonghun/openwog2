@@ -1,4 +1,5 @@
 #include "audio.h"
+#include "cdda.h"
 #include <cstdio>
 #include <cstring>
 #include <map>
@@ -24,8 +25,11 @@ bool Audio::init() {
         }
     }
 
-    // 22050Hz, 16-bit Stereo, 2048 buffer
-    if (Mix_OpenAudio(22050, MIX_DEFAULT_FORMAT, 2, 2048) < 0) {
+    // 44100Hz, 16-bit Stereo, 2048 buffer. CD-DA (cdda.cpp) is 44100 Hz, so opening the
+    // mixer at the Red Book rate lets Mix_HookMusic copy the CD samples without resampling.
+    // The 22050 Hz source samples (VOC/MAGICSPR) are converted by SDL below and by
+    // Mix_LoadWAV_RW, so their pitch is unchanged.
+    if (Mix_OpenAudio(44100, MIX_DEFAULT_FORMAT, 2, 2048) < 0) {
         fprintf(stderr, "AUDIO: warning: Mix_OpenAudio failed: %s\n", Mix_GetError());
         return false;
     }
@@ -39,6 +43,9 @@ bool Audio::init() {
 
 void Audio::shutdown() {
     if (!initialized_) return;
+    // Mix_HookMusic must be removed while the mixer is still open; shutdown() waits for a
+    // running callback, so do this before Mix_CloseAudio() and before freeing the chunks.
+    Cdda::shutdown();
     stop();
     for (auto& kv : g_chunk_cache) {
         if (kv.second) Mix_FreeChunk(kv.second);
