@@ -4648,8 +4648,9 @@ int Pack::run(const std::string& mode, const std::string& town_param) {
         return -1;
     }
     // main_+161: with byte_82731 == 1, initialise the CD driver (sub_397DD). The town track
-    // is started after the entry event check (main_+181), so an entry event's BGM is not
-    // overwritten by the town track. SFX (sub_18BC5) is covered by play_pack_sfx.
+    // is started only after the entry event check (main_+181), so an entry event that changes
+    // the BGM is replaced by the town track afterwards, as in the original. SFX (sub_18BC5)
+    // is covered by play_pack_sfx.
     if (game_cfg_[1] == 1) {
         bgm_ready_ = Cdda::init();
     }

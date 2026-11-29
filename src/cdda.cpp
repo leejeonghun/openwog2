@@ -232,9 +232,16 @@ void SDLCALL music_hook(void* /*udata*/, Uint8* stream, int len) {
         const std::int32_t r =
             a1 + static_cast<std::int32_t>((static_cast<std::int64_t>(b1 - a1) * frac) >> 32);
 
-        for (int c = 0; c < s.mix_ch; ++c) {
-            // CDDA is stereo; mono gets the left channel, extra channels duplicate the right.
-            write16(out, static_cast<std::int16_t>(c == 0 ? l : r), msb_first);
+        // CDDA is stereo. Mono is averaged; with more than two channels only the front pair
+        // carries the CD and the rest stays silent, which is SDL's own stereo upmix layout
+        // (duplicating the right channel into centre/LFE/surround would be heard as a
+        // misplaced source on a 5.1 device).
+        if (s.mix_ch == 1) {
+            write16(out, static_cast<std::int16_t>((l + r) / 2), msb_first);
+        } else {
+            write16(out, static_cast<std::int16_t>(l), msb_first);
+            write16(out, static_cast<std::int16_t>(r), msb_first);
+            for (int c = 2; c < s.mix_ch; ++c) write16(out, 0, msb_first);
         }
         s.pos_q32 += step;
     }
@@ -364,7 +371,7 @@ bool Cdda::init(const char* cue_path) {
         }
     }
 
-    // ---- track lengths: INDEX 01 to the next track's INDEX 00/01 (or the end of the bin) ----
+    // ---- track lengths: INDEX 01 to the next track's INDEX 01 (or the end of the bin) ----
     std::vector<std::uint32_t> file_sectors;
     for (auto& path : s.files) {
         // Resolve once here: play_track() reopens these paths, and the cue may spell a name
@@ -380,9 +387,12 @@ bool Cdda::init(const char* cue_path) {
     }
     for (std::size_t i = 0; i < s.tracks.size(); ++i) {
         Track& t = s.tracks[i];
+        // sub_5AE4A reads the MSCDEX TOC, whose track start is INDEX 01: sub_5AEB5 plays
+        // from a track's start address to the next track's start, so any INDEX 00 pregap
+        // belongs to the gap and is not part of the track.
         std::uint32_t end = file_sectors[t.file];
         if (i + 1 < s.tracks.size() && s.tracks[i + 1].file == t.file) {
-            end = s.tracks[i + 1].index00.value_or(s.tracks[i + 1].index01);
+            end = s.tracks[i + 1].index01;
         }
         if (end < t.index01 || t.index01 > file_sectors[t.file]) {
             std::fprintf(stderr, "CD: warning: track %d lies outside its bin file\n", t.number);

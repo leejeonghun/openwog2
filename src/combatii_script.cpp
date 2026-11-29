@@ -727,10 +727,15 @@ CombatII::VmResult CombatII::run_vm(uint32_t offset) {
                 ev.value = val;                      // byte_FF0B8
                 r.events.push_back(std::move(ev));
             } else {
-                Cdda::stop();                            // sub_5AF1B: unconditional CD stop
-                battle_bgm_active_ = false;
-                battle_bgm_id_ = val;                    // byte_FF0B7
-                battle_music_start_4f369();              // sub_52D7D tail
+                // sub_52D7D executes when the VM reaches the command, not when a block is
+                // scanned. run_vm() is also called by scan_script_blocks() and
+                // dump_script_engine() to parse without playing, so record the track number
+                // and let playback do the stop/start in timeline order.
+                VmEvent ev;
+                ev.type = VmEventType::Music;
+                ev.offset = op_pos;
+                ev.value = val;                      // byte_FF0B7
+                r.events.push_back(std::move(ev));
             }
             if (script_trace_) fprintf(stderr, "COMBAT: vm %s = %u\n", cmd == VM_BGM ? "bgm" : "bgm/sfx", val);
             break;
@@ -3680,9 +3685,12 @@ void CombatII::play_vm_events(const std::vector<VmEvent>& events) {
         // (sub_50751) runs the result table + sub_44CCA(1) and then exits through sub_61CFF
         // (1 or 0FFh) from the system-menu result; the original always executes them when the
         // walk reaches them.
+        // The CD track change (0x13) is persistent state, not a visual effect: it used to run at
+        // parse time even when the rest of the cutscene was skipped, so keep executing it.
         if (skip_cutscene_ && ev.type != VmEventType::Victory &&
             ev.type != VmEventType::NextScenario &&
-            ev.type != VmEventType::Choice)
+            ev.type != VmEventType::Choice &&
+            ev.type != VmEventType::Music)
             continue;
         switch (ev.type) {
         case VmEventType::OccupancyStateUnknown:
@@ -4193,6 +4201,14 @@ void CombatII::play_vm_events(const std::vector<VmEvent>& events) {
             battle_sfx_id_ = ev.value;               // byte_FF0B8
             battle_sfx_start_4f3bd();
             battle_sfx_preview_4f427();
+            break;
+        case VmEventType::Music:
+            // sub_52D7D: sub_5AF1B stops the current CD track, byte_FF0B7 takes the new value
+            // and sub_4F369 starts it again when word_FDAE8 == 1 and the id is below 0x12.
+            Cdda::stop();                            // sub_5AF1B: unconditional CD stop
+            battle_bgm_active_ = false;
+            battle_bgm_id_ = ev.value;               // byte_FF0B7
+            battle_music_start_4f369();              // sub_4F369 (sub_5AEB5)
             break;
         case VmEventType::NextScenario:
             fprintf(stderr, "COMBAT: play next scenario '%s'\n", ev.text.c_str());

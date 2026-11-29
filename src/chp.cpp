@@ -4008,6 +4008,9 @@ void CHP::run_ending() {
     // staff roll assets are loaded.
     if (state_.config_data[1] == 1) Cdda::stop();
     ending_load_assets();
+    // sub_33C99+13B: after space.xcp is loaded (and before the slide loop), with
+    // byte_C5CDF == 1 the original calls sub_360E2(0x12, 1), i.e. CD track 18 (0x12).
+    if (state_.config_data[1] == 1) Cdda::play_track(0x12, true);
 
     const int sp_count = ending_sprites_.count();
     auto draw_sprite = [&](int index) {
@@ -4020,8 +4023,8 @@ void CHP::run_ending() {
     uint8_t* screen = video_.get_backbuffer();
     if (!screen) return;
 
-    // sub_33C99+149: with byte_C5CDF (background music) == 1, sub_360E2(0x12, 1) starts
-    // CD track 18 (0x12) for the staff roll. The stop is at the top of this function.
+    // The staff-roll track (0x12) was started right after the asset load above, matching
+    // sub_33C99+13B; the chapter track was stopped at the top of this function.
 
     // 1) Slide space.xcp rightwards with A4368 from 0x280 (640) down to 1 (sub_286DC).
     for (int off = 0x280; off > 0 && !dos_exit_; off--) {

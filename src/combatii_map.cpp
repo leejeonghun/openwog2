@@ -2005,7 +2005,7 @@ bool CombatII::load_scenario(const std::string& sce_filename) {
     battle_load_fe04f();
     battle_restore_blackbox_party();   // sub_4EA22 (restore party slots with word_FDAF6[slot] == 1)
     if (show_start_banner) battle_g2msg_progress_tick();          // sub_44C75
-    if (load_script_engine()) {
+    if (load_script_engine() && DevUtil::script_trace()) {
         dump_script_engine();
     }
     if (show_start_banner) battle_g2msg_progress_tick();          // sub_44C75

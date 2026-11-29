@@ -2860,6 +2860,10 @@ bool CombatII::battle_quick_load_4fd25() {
     // and draws the banner, so the frame that was on screen when quick load was chosen is not
     // kept underneath it. Stopping channel 0 first ensures any looping ambient sample stops even
     // if the loaded save has battle_sfx_id_ <= 0 (when sub_4F3BD skips sub_5CD0D).
+    // The original has no failure path, so this port-only one restarts the track that was
+    // interrupted; the successful path restarts it through sub_4F369 at the end below.
+    const bool resume_bgm = battle_bgm_active_;
+    const int resume_track = battle_bgm_current_track_;
     Cdda::stop();                     // sub_5AF1B: unconditional CD stop before the restore
     battle_bgm_active_ = false;
     Audio::stop_channel0();
@@ -2870,6 +2874,7 @@ bool CombatII::battle_quick_load_4fd25() {
     // closes on cx == 2 regardless, so the caller returns to the live battle.
     auto fail = [&](const std::string& why) {
         fprintf(stderr, "COMBAT: warning: %s\n", why.c_str());
+        if (resume_bgm) battle_bgm_active_ = Cdda::play_track(resume_track, true);
         if (map_w_ > 0 && map_h_ > 0) render_battle_frame();
         else video_.clear();
         video_.present();

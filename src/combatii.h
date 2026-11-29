@@ -272,7 +272,8 @@ enum class VmEventType {
     Faction,        // 0x0C act=0 change a unit's army
     Flag,           // 0x11 scenario flag
     Weather,        // 0x71
-    Bgm,            // 0x77 (deferred to playback; 0x13 stays a parse-time state change)
+    Bgm,            // 0x77 sound-effect change (deferred to playback)
+    Music,          // 0x13 CD track change (deferred to playback; run_vm is also used for display-only scans)
     NextScenario,   // 0x12 load the next .SCE
     Victory,        // 0x01 sub_506F3 -> sub_44CCA fade out, then end the module
     Choice,         // 0x65 sub_50751: battle result menu / contmap handoff

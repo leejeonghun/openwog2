@@ -81,8 +81,10 @@ int main(int argc, char* argv[]) {
             std::string param = (argc >= 3) ? argv[2] : "";
             exit_code = combat.run(param);
         }
-        video.shutdown();
+        // Audio must close before Video: SDL_Quit (inside video.shutdown) tears down the
+        // audio subsystem that Mix_CloseAudio and the CD hook still need.
         Audio::shutdown();
+        video.shutdown();
         return exit_code;
     }
 
@@ -110,7 +112,7 @@ int main(int argc, char* argv[]) {
         }
     }
 
-    video.shutdown();
     Audio::shutdown();
+    video.shutdown();
     return 0;
 }

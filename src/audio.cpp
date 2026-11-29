@@ -25,12 +25,14 @@ bool Audio::init() {
         }
     }
 
-    // 44100Hz, 16-bit Stereo, 2048 buffer. CD-DA (cdda.cpp) is 44100 Hz, so opening the
-    // mixer at the Red Book rate lets Mix_HookMusic copy the CD samples without resampling.
-    // The 22050 Hz source samples (VOC/MAGICSPR) are converted by SDL below and by
-    // Mix_LoadWAV_RW, so their pitch is unchanged.
-    if (Mix_OpenAudio(44100, MIX_DEFAULT_FORMAT, 2, 2048) < 0) {
-        fprintf(stderr, "AUDIO: warning: Mix_OpenAudio failed: %s\n", Mix_GetError());
+    // 44100 Hz, 16-bit stereo, 2048-frame buffer. allowed_changes = 0 pins the mixer to this
+    // format: otherwise SDL_mixer may adopt the output device's channel count (6 on a 5.1
+    // Windows WASAPI device), and Mix_HookMusic would have to place the stereo CD samples in
+    // a surround layout. With the format fixed, SDL converts the mixer output to the device,
+    // and CD-DA is copied at its native Red Book rate without resampling. The 22050 Hz source
+    // samples (VOC/MAGICSPR) are converted by SDL and Mix_LoadWAV_RW, so their pitch is kept.
+    if (Mix_OpenAudioDevice(44100, MIX_DEFAULT_FORMAT, 2, 2048, nullptr, 0) < 0) {
+        fprintf(stderr, "AUDIO: warning: Mix_OpenAudioDevice failed: %s\n", Mix_GetError());
         return false;
     }
 
