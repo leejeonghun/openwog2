@@ -1977,17 +1977,57 @@ void CombatII::battle_queue_spell_hit(int target_index, int dmg) {
 
 // 45BFB/45ED2 at the 28728 timing (after the handler's NSP driver): the coordinates use the
 // current camera, the walk offset is cleared on the target, and the knockback direction is
-// the target's own facing (`[esi+60h]>>24` in sub_28728), not the caster's.
+// the target's own facing (`[esi+60h]>>24` in sub_28728), not the caster's. sub_287AF walks
+// every F0648 slot, so this also builds an empty-buffer state for heal/status-only members;
+// 45CCB renders that state through its "miss" branch instead of skipping the unit.
 void CombatII::battle_prepare_spell_hits() {
-    for (auto& p : battle_spell_hits_) {
-        if (p.target < 0 || (size_t)p.target >= units_.size()) continue;
-        auto& U = units_[(size_t)p.target];
+    if (!small_font_tried_) load_small_font();
+    const size_t n = battle_target_list_.size();
+    std::vector<SpellHitPending> by_slot(n);
+    std::vector<char> has_hit(n, 0);
+    for (const auto& p : battle_spell_hits_) {
+        if (p.target < 0) continue;
+        size_t slot = n;
+        if (p.tidx >= 0 && (size_t)p.tidx < n &&
+            battle_target_list_[(size_t)p.tidx] == p.target && !has_hit[(size_t)p.tidx]) {
+            slot = (size_t)p.tidx;
+        } else {
+            for (size_t i = 0; i < n; ++i) {
+                if (battle_target_list_[i] == p.target && !has_hit[i]) { slot = i; break; }
+            }
+        }
+        if (slot >= n) continue;                               // not a member of F0648 now
+        by_slot[slot] = p;
+        by_slot[slot].tidx = (int)slot;
+        has_hit[slot] = 1;
+    }
+    static constexpr uint8_t kDmgColor[8] = {0x04, 0x10, 0x31, 0x51, 0x20, 0x01, 0x00, 0x00};
+    for (size_t slot = 0; slot < n; ++slot) {
+        const int ti = battle_target_list_[slot];
+        if (ti < 0 || (size_t)ti >= units_.size()) continue;
+        auto& p = by_slot[slot];
+        auto& U = units_[(size_t)ti];
+        if (!has_hit[slot]) {
+            p.target = ti;
+            p.tidx = (int)slot;
+            p.ndig = 0;                                        // empty 45BFB buffer -> "miss"
+            const int dmg_idx = std::min(std::max(battle_effective_army(U), 0), 7);
+            p.color = kDmgColor[(size_t)dmg_idx];
+            p.small_font = small_font_loaded_;
+        }
         p.sx0 = (U.x - cam_tile_x_) * TOWN_TILE_W + cam_fine_x_ + TILE_ANCHOR_X;
         const int sy0 = (U.y - cam_tile_y_) * TOWN_TILE_H + cam_fine_y_ + TILE_ANCHOR_Y;
         for (int k = 0; k < 5; k++) p.digit_y[k] = sy0 + 10;   // word_F9708[i*10+k*2]
-        U.walk_off_x = U.walk_off_y = 0;                       // sub_45BFB prologue: [65h] = [66h] = 0
-        setup_knockback_hit(U, U.facing);                      // sub_45ED2
+        if (has_hit[slot]) {
+            U.walk_off_x = U.walk_off_y = 0;                   // sub_45BFB prologue: [65h] = [66h] = 0
+            setup_knockback_hit(U, U.facing);                  // sub_45ED2
+        } else {
+            // 45ED2 is not called for a heal/status-only member. Keep the empty velocity
+            // buffer from moving the unit; 45F29 still applies the hit pose on even frames.
+            U.knock_dx = U.knock_dy = 0;
+        }
     }
+    battle_spell_hits_ = std::move(by_slot);
 }
 
 // sub_45CCB: digit y animation (f<5 lowers digit 0 by 2, 5..19 moves digit k by +2 and
@@ -9154,8 +9194,11 @@ bool CombatII::battle_spell_add_target(int unit_index) {
 
 // sub_28982 / sub_2AE44 manual path: one unit on the clicked tile.
 //   mode 1 = hostile (28982 push 1), 0 = ally (28982 push 0), 2 = ally or hostile undead
-//   (2AE44).
-int CombatII::battle_spell_pick_single(int unit_index, int tx, int ty, int range_add, int mode) {
+//   (2AE44). manual_reject_ok reproduces 2AE44's manual tail: a unit that fails the 28596
+//   gate is still returned as the selected target, so the spell announces and runs with an
+//   empty F0648 list. 28982 keeps this false and re-prompts instead.
+int CombatII::battle_spell_pick_single(int unit_index, int tx, int ty, int range_add, int mode,
+                                       bool manual_reject_ok) {
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return -1;
     battle_target_list_.clear();             // 28982/2AE44: mov word ptr dword_F0B9C+2, 0
     if (map_w_ == 0 || map_h_ == 0) return -1;
@@ -9175,7 +9218,7 @@ int CombatII::battle_spell_pick_single(int unit_index, int tx, int ty, int range
     }
     for (size_t i = 0; i < units_.size(); ++i) {
         const auto& o = units_[i];
-        if (!battle_spell_can_target(o)) continue;
+        if (!o.active || o.hp <= 0) continue;                  // 11DB2: live occupant only
         if ((int)(int8_t)o.x != tx || (int)(int8_t)o.y != ty) continue;
         if (battle_spell_auto_ &&
             std::abs((int)(int8_t)o.x - ux) + std::abs((int)(int8_t)o.y - uy) > range) continue;
@@ -9184,7 +9227,11 @@ int CombatII::battle_spell_pick_single(int unit_index, int tx, int ty, int range
         if (mode == 1 && !hostile) continue;
         if (mode == 0 && hostile) continue;
         if (mode == 2 && hostile && o.unit_kind_0d != 2) continue;
-        return battle_spell_add_target((int)i) ? (int)i : -1;  // sub_28596
+        if (battle_spell_add_target((int)i)) return (int)i;     // sub_28596 accepted
+        // 2AE44 manual ignores 28596's zero return and still announces/casts with an
+        // empty list; its AI path and 28982 fail the selection instead.
+        if (!battle_spell_auto_ && manual_reject_ok) return (int)i;
+        return -1;
     }
     return -1;
 }
@@ -9766,7 +9813,7 @@ int CombatII::battle_spell_2b391(int unit_index, int bit, int k, int tx, int ty)
 //   2ACCB((k+1)*5000, 30). Range = 184A4(5B, 0x36) + (k == 0 ? 5 : 7).
 int CombatII::battle_spell_2b9c8(int unit_index, int k, int tx, int ty) {
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return 4;
-    const int target = battle_spell_pick_single(unit_index, tx, ty, k <= 1 ? 5 : 7, 2);
+    const int target = battle_spell_pick_single(unit_index, tx, ty, k <= 1 ? 5 : 7, 2, true);
     if (target < 0) return 3;
     battle_spell_announce(unit_index, battle_spell_name_);
     if (should_exit_) return 0;
@@ -10509,16 +10556,19 @@ const char* CombatII::battle_spell_nsp(int r_code) const {
 //   then 12124 on every member and 499DA(0x24). The numbers therefore animate at the same
 //   time for every target instead of one target at a time.
 void CombatII::battle_spell_pace_287af() {
-    battle_prepare_spell_hits();                          // 45BFB + 45ED2 at the 28728 timing
+    battle_prepare_spell_hits();                          // one state per F0648 slot
     game_timer_set(3);                                    // sub_1033B(3, 1)
     for (int f = 1; f <= 0x18 && !should_exit_; ++f) {
         // 454B3 draws the old [65h]/[66h] offsets; 45F29 advances them afterwards, so the
-        // kick is visible on the next frame. 45CCB then draws the updated digits.
+        // kick is visible on the next frame. 45CCB then draws every F0648 slot, including
+        // heal-only members whose empty buffer takes the "miss" branch.
         render_battle_frame();                            // sub_454B3
-        for (auto& p : battle_spell_hits_) {
+        for (size_t slot = 0; slot < battle_target_list_.size() &&
+                              slot < battle_spell_hits_.size(); ++slot) {
+            auto& p = battle_spell_hits_[slot];
             if (p.target < 0 || (size_t)p.target >= units_.size()) continue;
             auto& U = units_[(size_t)p.target];
-            apply_knockback_hit(U, p.tidx, f);            // sub_45F29
+            apply_knockback_hit(U, (int)slot, f);         // sub_45F29(F0648 slot)
             // 45CCB: an empty buffer is the "miss" branch (loc_45E21); otherwise f<5
             // lowers the first digit, f>=20 raises the fourth, and the middle frames
             // move one digit +2 and its neighbour -2.
@@ -10529,7 +10579,10 @@ void CombatII::battle_spell_pace_287af() {
             else if (f >= 0x14) p.digit_y[3] += 2;
             else { const int k = (f - 5) / 5; if (k < 4) { p.digit_y[k] += 2; p.digit_y[k + 1] -= 2; } }
         }
-        for (const auto& p : battle_spell_hits_) battle_draw_hp_digits(p); // sub_45CCB
+        for (const auto& p : battle_spell_hits_) {        // sub_45CCB
+            if (p.target < 0) continue;
+            battle_draw_hp_digits(p);
+        }
         render_overlay();
         video_.present();                                 // sub_5E9E8
         wait_game_tick();                                 // sub_499E4

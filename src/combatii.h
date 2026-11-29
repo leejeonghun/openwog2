@@ -2260,9 +2260,9 @@ private:
     void battle_apply_spell_hit(int caster_index, int base, int p1, int p2,
                                 bool defer = false, bool defer_hp = false); // sub_28728 (walks F0648)
     void battle_queue_spell_hit(int target_index, int dmg);                   // 45BFB/45ED2 prep
-    void battle_prepare_spell_hits();                                         // 45BFB/45ED2 at 28728 time
+    void battle_prepare_spell_hits();                                         // 45BFB/45ED2, one state per F0648 slot
     void battle_draw_hp_digits(const SpellHitPending& p);                     // 45CCB digits
-    std::vector<SpellHitPending> battle_spell_hits_;
+    std::vector<SpellHitPending> battle_spell_hits_; // F0648 slot order while 287AF runs
     // sub_2A75A clamps the 2A6C0 centre to the map and hands it to the effect driver; the
     // port keeps it here so battle_item_2a75a_fx can receive the same tile.
     int battle_2a75a_fx_x_ = -1, battle_2a75a_fx_y_ = -1;
@@ -2347,7 +2347,8 @@ private:
     // sub_28596: append the unit to F0648 (battle_target_list_) when it passes the gate and
     // is not already listed. Returns true when appended.
     bool battle_spell_add_target(int unit_index);
-    int  battle_spell_pick_single(int unit_index, int tx, int ty, int range_add, int mode); // 28982/2AE44
+    int  battle_spell_pick_single(int unit_index, int tx, int ty, int range_add, int mode,
+                                  bool manual_reject_ok = false); // 28982/2AE44
     int battle_spell_diamond(int unit_index, int cx, int cy, int radius, int mode,
                              bool undead_only = false, bool exclude_undead = false); // 28A97/2AF53/2AFE0
     // AI target-tile collectors: sub_4258C (Cure) and sub_42743 (buff/status/DNA Change).
