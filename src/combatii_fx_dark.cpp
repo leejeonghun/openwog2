@@ -19,6 +19,7 @@
 // sub_44DCC (highlight list) inside 454D5 is ported as render_highlight_units(); registration is
 // battle_highlight_add (sub_44D89), used by the death effect sub_463FB.
 #include "combatii.h"
+#include "combatii_internal.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -108,7 +109,7 @@ int CombatII::battle_fx_26c9a(int unit_index, int tx, int ty, int k) {
 //     flag<=0 -> only 30 frames of { 5EE51(entry 16, 82h,4Bh), particles, 5E9E8, 499E4 }.
 //   1FFCD releases the table at the end.
 //   5F611/5F570 are ported in combatii_fx_gfx.cpp as battle_fx_blit_scaled.
-int CombatII::battle_fx_26e1f(int unit_index, int tx, int ty, int k) {
+int CombatII::battle_fx_26e1f(int unit_index, int tx, int ty, int k, int cam_x, int cam_y) {
     (void)tx; (void)ty;
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return 0;
     if (!battle_nsp_load("b_hole.nsp") || magic_frames_.empty()) return 0;
@@ -122,10 +123,19 @@ int CombatII::battle_fx_26e1f(int unit_index, int tx, int ty, int k) {
     int8_t t3[16] = {0x14, 0x12, 0x10, 0x18, 0x09, 0x0A, 0x08, 0x06,
                      0x04, 0x0C, 0x04, 0x10, 0x08, 0x14, 0x0C, 0x0E};
 
+    // sub_1124A centers on eax/edx (the 2C566 target tile; sub_4426D passes a fixed
+    // 11h/13h). The same tile feeds sub_10971+0Ch / sub_10988+4 for the effect centre.
+    const bool fixed_centre = (cam_x >= 0 && cam_y >= 0);
+    const int camx = fixed_centre ? cam_x : (int)(int8_t)units_[(size_t)unit_index].x;
+    const int camy = fixed_centre ? cam_y : (int)(int8_t)units_[(size_t)unit_index].y;
     int cx = 0, cy = 0;
-    unit_screen_center(units_[(size_t)unit_index], cx, cy);        // sub_10971+0Ch / sub_10988+4
-    camera_center_on((int)(int8_t)units_[(size_t)unit_index].x,
-                     (int)(int8_t)units_[(size_t)unit_index].y);   // sub_1124A
+    if (!fixed_centre)
+        unit_screen_center(units_[(size_t)unit_index], cx, cy);    // sub_135EB (caster)
+    camera_center_on(camx, camy);                                  // sub_1124A
+    if (fixed_centre) {
+        cx = (camx - cam_tile_x_) * TOWN_TILE_W + cam_fine_x_ + TILE_ANCHOR_X + 0x0C;
+        cy = (camy - cam_tile_y_) * TOWN_TILE_H + cam_fine_y_ + TILE_ANCHOR_Y + 4;
+    }
     // dword_F0E72: every blob phase draws table entry 16 (dword_F0E6C/F0E6E are its +2/+4).
     const int blob_frame = std::min(nframes - 1, 0x10);
 
@@ -312,14 +322,15 @@ int CombatII::battle_fx_276b9(int unit_index, int tx, int ty, int k) {
 //     - copy+3 -> 5FC21 (delta) -> 45559 -> 5FD1C stepping down by 4 from si=64h ->
 //       5F9AE (master) + dword_7001C=0Ch + shake 0 -> 1FFCD
 //   5F570 is battle_fx_blit_scaled (expand only); the rotation is pal_cycle_entries.
-int CombatII::battle_fx_2799a(int unit_index, int tx, int ty, int k) {
+int CombatII::battle_fx_2799a(int unit_index, int tx, int ty, int k, int cam_x, int cam_y) {
     (void)tx; (void)ty; (void)k;
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return 0;
     if (!battle_nsp_load("atomicbl.nsp") || magic_frames_.empty()) return 0;
     const int nframes = (int)magic_frames_.size();
 
-    camera_center_on((int)(int8_t)units_[(size_t)unit_index].x,
-                     (int)(int8_t)units_[(size_t)unit_index].y);   // sub_1124A
+    // sub_1124A: the caster's tile in 2A1C6, the fixed 11h/13h of sub_4426D in the A4 branch.
+    camera_center_on((cam_x >= 0 && cam_y >= 0) ? cam_x : (int)(int8_t)units_[(size_t)unit_index].x,
+                     (cam_x >= 0 && cam_y >= 0) ? cam_y : (int)(int8_t)units_[(size_t)unit_index].y);
     pal_snapshot_range(0, 256, fx_pal_cycle_);                     // sub_5F945 (copy the step 2 rotation works on)
     game_timer_set(5);                                             // sub_1033B(5)
     cam_fine_x_ = CAM_FINE_X_REST;                                 // dword_7001C = 0Ch
@@ -395,14 +406,15 @@ int CombatII::battle_fx_2799a(int unit_index, int tx, int ty, int k) {
 //   - while di>3 only the palette steps back by 3 (no sprites) -> 5F9AE (master) +
 //     dword_7001C=0Ch -> 1FFCD.
 //   The five centres, the growth, the frame cycle and the palette steps are ported as-is.
-int CombatII::battle_fx_27c5a(int unit_index, int tx, int ty, int k) {
+int CombatII::battle_fx_27c5a(int unit_index, int tx, int ty, int k, int cam_x, int cam_y) {
     (void)tx; (void)ty; (void)k;
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return 0;
     if (!battle_nsp_load("amagedon.nsp") || magic_frames_.empty()) return 0;
     const int nframes = (int)magic_frames_.size();
 
-    camera_center_on((int)(int8_t)units_[(size_t)unit_index].x,
-                     (int)(int8_t)units_[(size_t)unit_index].y);   // sub_1124A
+    // sub_1124A: the caster's tile in 2A1C6, the fixed 11h/13h of sub_4426D in the A4 branch.
+    camera_center_on((cam_x >= 0 && cam_y >= 0) ? cam_x : (int)(int8_t)units_[(size_t)unit_index].x,
+                     (cam_x >= 0 && cam_y >= 0) ? cam_y : (int)(int8_t)units_[(size_t)unit_index].y);
     game_timer_set(5);                                             // sub_1033B(5)
     sfx(0x32);                                                     // sub_4F4CD(32h)
 

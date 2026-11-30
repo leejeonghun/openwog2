@@ -2444,6 +2444,7 @@ private:
     const char* battle_spell_nsp(int r_code) const;   // NSP that handler's driver loads through 1FEA4
     void battle_spell_pace_287af(); // sub_287AF (24-frame hit, pose reset, cadence restore)
     void battle_spell_2c8a4(int effect);        // sub_2C8A4 (VM spell >= 0x64 screen damage)
+    void battle_fx_2c863();                     // sub_2C863 (64-frame screen shake, no NSP)
     void battle_magic_fx(int r_code, int unit_index, int tx, int ty); // SSP + NSP playback + 287AF
     bool battle_fx_projectile_2016a(int unit_index, int tx, int ty, int subframe); // sub_2016A (f_arrow)
     bool battle_fx_blast_203cc(int unit_index, int tx, int ty);                     // sub_203CC (f_blast + shake)
@@ -2531,10 +2532,12 @@ private:
     int battle_fx_275a4(int unit_index, int tx, int ty, int k);   // DNA Change effect
     int battle_fx_272ad(int unit_index, int tx, int ty, int k);   // summon landing effect
     int battle_fx_276b9(int unit_index, int tx, int ty, int k);   // Dark Zone family 1
-    int battle_fx_2799a(int unit_index, int tx, int ty, int k);   // Dark Zone family 2
-    int battle_fx_27c5a(int unit_index, int tx, int ty, int k);   // Dark Zone family 3
+    // cam_x/cam_y >= 0 centre the camera (and, for 26E1F, the effect) on that fixed tile
+    // instead of the caster; sub_4426D passes 0x11/0x13 to the A4 spell drivers.
+    int battle_fx_2799a(int unit_index, int tx, int ty, int k, int cam_x = -1, int cam_y = -1); // Dark Zone family 2
+    int battle_fx_27c5a(int unit_index, int tx, int ty, int k, int cam_x = -1, int cam_y = -1); // Dark Zone family 3
     int battle_fx_26c9a(int unit_index, int tx, int ty, int k);   // Death effect
-    int battle_fx_26e1f(int unit_index, int tx, int ty, int k);   // Black Hole effect
+    int battle_fx_26e1f(int unit_index, int tx, int ty, int k, int cam_x = -1, int cam_y = -1); // Black Hole effect
     // ---- Item, wave, revival and special effects (sub_2A75A, 29722, 2BC3B, 2EB61 tail) ----
     int battle_fx_21e16(int unit_index, int tx, int ty, int k);   // sub_21E16 f-meteo (Meteor)
     int battle_fx_23074(int unit_index, int tx, int ty, int k);   // sub_23074 i-star/cure (Star Tearer)

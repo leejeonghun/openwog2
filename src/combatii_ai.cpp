@@ -3377,7 +3377,8 @@ bool CombatII::battle_ai_class_a4_4426d(int unit_index) {
                 nx = bx - 2;
             }
         }
-        if (nx <= 0 || combat_rand(3) == 0) nx = -1;           // loc_44324/rand(3)
+        const int cancel = combat_rand(3);                     // loc_4432B: rolled even with no free cell
+        if (nx <= 0 || cancel == 0) nx = -1;                   // 1/3 cancel
         if (nx > 0) {
             const int boss_id = units_[(size_t)unit_index].id;
             CombatUnitPlacement nu = units_[(size_t)unit_index]; // memcpy 0x88
@@ -3437,32 +3438,109 @@ bool CombatII::battle_ai_class_a4_4426d(int unit_index) {
 
     if (clone_made) return true;
 
-    // ---- Spell selection (sprite 0x195 jump table) and damage to armies 1/2 ----
+    // ---- loc_44530: cast intro (camera, timer, frames 5..7), then the sprite branch ----
+    const int boss_id = units_[(size_t)unit_index].id;
+    const int boss_x = (int)(int8_t)units_[(size_t)unit_index].x;
+    const int boss_y = (int)(int8_t)units_[(size_t)unit_index].y;
+    camera_center_on(boss_x, boss_y);                            // sub_1124A
+    game_timer_set(0x0C);                                        // sub_1033B(0Ch)
+    for (int step = 0; step < 2 && !should_exit_; ++step) {
+        units_[(size_t)unit_index].anim_frame = (uint8_t)(5 + step); // [64h] = 5,6
+        present_cutscene_frame();                                // sub_45559
+        wait_game_tick();                                        // sub_499E4
+    }
+    if (unit_index < 0 || (size_t)unit_index >= units_.size()) return true;
+    if (!should_exit_) {
+        units_[(size_t)unit_index].anim_frame = 7;               // [64h] = 7 after the loop
+        wait_game_tick();                                        // sub_499E4 before the switch
+    }
+    if (should_exit_) return true;
+
+    // ---- off_44245 branch: 4F460 SSP loads, then the sprite's NSP driver ----
+    // Each driver runs sub_1FEA4 with its own table and plays the SSP at the impact point.
     const char* spell = "none";
-    int a4_hit_kind = 0;  // var_8: 1 only for the 0x19E thunder3 branch (sub_499BD(3) == 0)
+    int a4_hit_kind = 0;  // var_8: 1 only for the 0x19E thunder3 branch
     switch (spr) {
-        case 0x195: spell = "f-meteo2"; break;
-        case 0x196: spell = "b-hole/bolt3"; break;
-        case 0x197: spell = "heal/cure"; break;
-        case 0x198: spell = "promi"; break;
-        case 0x199: spell = "thunder3/bolt1"; break;
-        case 0x19A: spell = "2C863"; break;
-        case 0x19B: spell = "sun"; break;
-        case 0x19C: spell = "atomic/darkzone"; break;
-        case 0x19D: spell = "f-blast/m-wind"; break;
-        case 0x19E: {
-            const bool thunder = combat_rand(3) == 0;
-            spell = thunder ? "thunder3" : "atomic";
-            a4_hit_kind = thunder ? 1 : 0;
+        case 0x195:
+            spell = "f-meteo2";
+            battle_ssp_play("f-meteo2.ssp", 0x32);               // 4F460(32h)
+            battle_fx_2799a(unit_index, 0x11, 0x13, 0, 0x11, 0x13); // sub_2799A(11h,13h)
             break;
-        }
+        case 0x196:
+            spell = "b-hole/bolt3";
+            camera_center_on(boss_x + 1, boss_y + 3);            // sub_1124A(boss.x+1,boss.y+3)
+            battle_ssp_play("b-hole.ssp", 0x32);                  // 4F460(32h)
+            battle_ssp_play("bolt3.ssp", 0x33);                   // 4F460(33h)
+            // ebx=2 set at the second 4F460 (which preserves ebx) -> 26E1F expand flag.
+            battle_fx_26e1f(unit_index, 0x11, 0x13, 2, 0x11, 0x13); // sub_26E1F(11h,13h,2)
+            break;
+        case 0x197:
+            spell = "heal/cure";
+            battle_ssp_play("heal.ssp", 0x32);                    // 4F460(32h)
+            battle_ssp_play("cure.ssp", 0x33);                    // 4F460(33h)
+            battle_fx_25dfe(unit_index, 2);                       // sub_25DFE(unit,2)
+            break;
+        case 0x198:
+            spell = "promi";
+            battle_ssp_play("promi-1.ssp", 0x32);                 // 4F460(32h)
+            battle_ssp_play("promi-2.ssp", 0x33);                 // 4F460(33h)
+            battle_fx_570a1(unit_index, 0x11, 0x13, 0);           // sub_570A1(11h,13h)
+            break;
+        case 0x199:
+            spell = "thunder3/bolt1";
+            battle_ssp_play("thunder3.ssp", 0x32);                // 4F460(32h)
+            battle_ssp_play("bolt1.ssp", 0x33);                   // 4F460(33h)
+            battle_ssp_play("thunder1.ssp", 0x34);                // 4F460(34h)
+            battle_fx_592b0(unit_index, 0x11, 0x13, 0);           // sub_592B0(11h,13h)
+            break;
+        case 0x19A:
+            spell = "2C863";
+            battle_fx_2c863();                                    // sub_2C863 (shake only)
+            break;
+        case 0x19B:
+            spell = "sun";
+            battle_ssp_play("sun1.ssp", 0x32);                    // 4F460(32h)
+            battle_ssp_play("sun2.ssp", 0x33);                    // 4F460(33h)
+            battle_ssp_play("sun.ssp", 0x34);                     // 4F460(34h)
+            battle_fx_5a566(unit_index, 0, 0, 0);                 // sub_5A566(unit)
+            break;
+        case 0x19C:
+            spell = "atomic/darkzone";
+            battle_ssp_play("atomic.ssp", 0x32);                  // 4F460(32h)
+            battle_ssp_play("darkzone.ssp", 0x33);                // 4F460(33h)
+            battle_fx_27c5a(unit_index, 0x11, 0x13, 0, 0x11, 0x13); // sub_27C5A(11h,13h)
+            break;
+        case 0x19D:
+            spell = "f-blast/m-wind";
+            battle_ssp_play("f-blast.ssp", 0x32);                 // 4F460(32h)
+            battle_ssp_play("m-wind.ssp", 0x33);                  // 4F460(33h)
+            battle_ssp_play("boom.ssp", 0x34);                    // 4F460(34h)
+            battle_fx_57f18(unit_index, boss_x, boss_y, 0);       // sub_57F18(caster unit)
+            break;
+        case 0x19E:
+            // loc_44752: a second 499BD(3). 0 -> thunder3/bolt1/thunder1 + 592B0 (var_8 = 1);
+            // otherwise atomic/darkzone + 27C5A.
+            if (combat_rand(3) == 0) {
+                spell = "thunder3";
+                a4_hit_kind = 1;
+                battle_ssp_play("thunder3.ssp", 0x32);            // 4F460(32h)
+                battle_ssp_play("bolt1.ssp", 0x33);               // 4F460(33h)
+                battle_ssp_play("thunder1.ssp", 0x34);            // 4F460(34h)
+                battle_fx_592b0(unit_index, 0x11, 0x12, 0);       // sub_592B0(11h,12h)
+            } else {
+                spell = "atomic";
+                battle_ssp_play("atomic.ssp", 0x32);              // 4F460(32h)
+                battle_ssp_play("darkzone.ssp", 0x33);            // 4F460(33h)
+                battle_fx_27c5a(unit_index, 0x11, 0x12, 0, 0x11, 0x12); // sub_27C5A(11h,12h)
+            }
+            break;
         default: break;
     }
     if (battle_trace_)
-        fprintf(stderr, "COMBAT: A4 spell unit=%d spr=%d -> %s, sweep armies 1/2 (sub_4426D)\n",
-                units_[(size_t)unit_index].id, spr, spell);
-
-    const int boss_id = units_[(size_t)unit_index].id;
+        fprintf(stderr, "COMBAT: A4 spell unit=%d spr=%d -> %s hit_kind=%d, sweep armies 1/2 (sub_4426D)\n",
+                boss_id, spr, spell, a4_hit_kind);
+    if (should_exit_) return true;
+    if (unit_index < 0 || (size_t)unit_index >= units_.size()) return true;
 
     // loc_447D9: walk CC968 lists 0/1 (effective armies 1/2) in chain order. Every live
     // member takes sub_1D770's damage; only the 12x12 camera window gets 45BFB/45ED2 and

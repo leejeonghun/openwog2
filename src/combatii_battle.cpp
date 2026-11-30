@@ -10802,6 +10802,19 @@ bool CombatII::battle_fx_driver(int r_code, int unit_index, int tx, int ty) {
     }
 }
 
+// sub_2C863: 0x40 frames of screen shake (dword_BA838 = rand(5) - 2), then 0 and one last
+// 45559. Shared by sub_2C8A4(effect != 0) and the 0x19A branch of sub_4426D.
+void CombatII::battle_fx_2c863() {
+    game_timer_set(3);                                   // sub_1033B(3)
+    for (int i = 0; i < 0x40 && !should_exit_; ++i) {    // `cmp dx,40h; jl`
+        cam_fine_y_ = (int16_t)(combat_rand(5) - 2);     // 499BD(5)-2 -> dword_BA838
+        present_cutscene_frame();                        // sub_45559
+        wait_game_tick();                                // sub_499E4
+    }
+    cam_fine_y_ = CAM_FINE_Y_REST;
+    present_cutscene_frame();                            // sub_45559 after restoring 0
+}
+
 // sub_2C8A4 (spell >= 0x64 of VM 0x08/0x6C): damages EVERY unit by
 //   (100 - (def + ([15h]&20h ? 20 : 0))) * 10000 / 100 raw HP, friend or foe. The 12x12
 //   camera box only gates the 45BFB/45ED2 presentation and the F0648 entry; HP is subtracted
@@ -10820,14 +10833,7 @@ void CombatII::battle_spell_2c8a4(int effect) {
         if (should_exit_) return;
     } else {
         // sub_2C863: camera-shake variant without dragon.nsp.
-        game_timer_set(3);                                   // sub_1033B(3)
-        for (int i = 0; i < 0x40 && !should_exit_; ++i) {    // `cmp dx,40h; jl`
-            cam_fine_y_ = (int16_t)(combat_rand(5) - 2);     // 499BD(5)-2 -> dword_BA838
-            present_cutscene_frame();                        // sub_45559
-            wait_game_tick();                                // sub_499E4
-        }
-        cam_fine_y_ = CAM_FINE_Y_REST;
-        present_cutscene_frame();                            // sub_45559 after restoring 0
+        battle_fx_2c863();
     }
     battle_target_list_.clear();   // loc_2C8D8: mov word ptr dword_F0B9C+2, 0
     const int left = cam_tile_x_, top = cam_tile_y_;
