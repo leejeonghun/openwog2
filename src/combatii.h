@@ -2254,25 +2254,26 @@ private:
     struct SpellHitPending {
         int target = -1;       // index in units_
         int tidx = 0;          // 45F29 target slot
-        int dmg = 0;
-        int color = 0;         // unk_70A5F[army]
-        char digits[8] = {};
-        int ndig = 0;
-        int sx0 = 0;
-        int digit_y[5] = {};
-        bool small_font = false;
+        int dmg = 0;           // raw 285E4 damage (x100); 45BFB divides by 100 at prepare time
     };
     void battle_apply_spell_hit(int caster_index, int base, int p1, int p2,
                                 bool defer = false, bool defer_hp = false); // sub_28728 (walks F0648)
-    void battle_queue_spell_hit(int target_index, int dmg);                   // 45BFB/45ED2 prep
+    void battle_queue_spell_hit(int target_index, int dmg);                   // queue raw damage for 45BFB
     void battle_prepare_spell_hits();                                         // 45BFB/45ED2, one state per F0648 slot
-    void battle_draw_hp_digits(const SpellHitPending& p);                     // 45CCB digits
     std::vector<SpellHitPending> battle_spell_hits_; // F0648 slot order while 287AF runs
-    // unk_F9488 / word_F9708: 128 global per-slot digit buffers and y coordinates. They are
-    // NOT cleared between casts; 2ACCB calls 45BFB only for [0Dh]==2 targets, so heal-only
-    // F0648 members display the state left by the last call on the same slot.
-    std::vector<SpellHitPending> battle_spell_slot_state_ =
-        std::vector<SpellHitPending>(128);
+    // unk_F9488 / word_F9708: the original keeps one five-byte digit buffer and one five-word
+    // y array per F0648 slot, shared by every 45BFB caller (physical attacks, spells, terrain
+    // damage, HP events, weapon self-damage). Nothing clears them between casts; 2ACCB calls
+    // 45BFB only for [0Dh]==2 targets, so a heal-only member displays whatever the last caller
+    // left in the same slot. Every 45BFB/45CCB port goes through these three helpers.
+    struct DamageSlotState {
+        char digits[5] = {};   // unk_F9488[slot*5]; digits[3] == 0 means the empty "miss" buffer
+        int digit_y[5] = {};   // word_F9708[slot*10]
+    };
+    std::vector<DamageSlotState> battle_dmg_slots_ = std::vector<DamageSlotState>(128);
+    void battle_dmg_45bfb(int ti, int slot, int fin);              // sub_45BFB
+    void battle_dmg_45ccb_step(int slot, int frame);               // sub_45CCB y animation
+    void battle_dmg_45ccb_draw(int ti, int slot, bool small_font); // sub_45CCB clip + draw
     // sub_2A75A clamps the 2A6C0 centre to the map and hands it to the effect driver; the
     // port keeps it here so battle_item_2a75a_fx can receive the same tile.
     int battle_2a75a_fx_x_ = -1, battle_2a75a_fx_y_ = -1;
@@ -2673,15 +2674,11 @@ private:
     int battle_weapon_collect_2e0f0(int unit_index, int radius,
                                      int* out_x = nullptr, int* out_y = nullptr); // sub_2E0F0: E8-gated front ray, every hostile far to near
     void battle_weapon_apply_status(int target_index, int bit, int duration); // [+1Eh]|=bit, [+1Fh]=dur
-    // One prepared 45BFB entry (number, screen anchor, colour) for the shared 287AF pass.
+    // One prepared 45BFB slot for the shared 287AF/45CCB pass. The digits and y themselves
+    // live in battle_dmg_slots_[slot].
     struct BattleDamageFx {
-        int unit;
-        int slot;
-        char digits[8];
-        int ndig;
-        int sx0;
-        int digit_y[5];
-        uint8_t color;
+        int unit = -1;
+        int slot = 0;   // index into battle_dmg_slots_ (unk_F9488/word_F9708)
     };
     std::vector<BattleDamageFx> battle_attack_fx_;
     BattleDamageFx battle_attack_fx_prepare(int ti, int slot, int fin); // sub_45BFB entry (without HP/knockback)

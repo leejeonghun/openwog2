@@ -463,8 +463,11 @@ int CombatII::battle_resolve_list(int attacker_index, bool declare,
         if (!battle_target_list_.empty() && alive(battle_target_list_[0]))
             run_unit_hp_trigger(attacker_index, battle_target_list_[0], 0);
         if (should_exit_) return -1;
-        for (int t : battle_target_list_) {
-            run_contact_trigger(attacker_index, t, 0);              // sub_5394D(mode 0)
+        // 1DE1C/1DE30: the original re-reads word dword_F0B9C+2 and dword_F0648[di] on every
+        // iteration, so a contact trigger that clears/rebuilds F0648 is observed immediately.
+        // A range-for over the shared vector would be invalidated by that rebuild.
+        for (size_t slot = 0; slot < battle_target_list_.size(); ++slot) {
+            run_contact_trigger(attacker_index, battle_target_list_[slot], 0); // sub_5394D(mode 0)
             if (should_exit_) return -1;
         }
         if (!alive(attacker_index)) return -1;           // sub_11FF7 == 0

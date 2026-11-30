@@ -1951,35 +1951,118 @@ void CombatII::battle_crit_19168(int attacker_index, const std::vector<int>& tar
 // sub_45BFB/45CCB: queue the floating damage digits. The dmg argument is the raw 285E4
 // damage; 45BFB leaves the five-byte buffer empty for raw <= 0, and 45CCB then takes its
 // "miss" branch. The HP update is handled by battle_apply_spell_hit; 28728 runs after the
-// handler's NSP driver, so the camera-dependent sx0/digit_y, the 45BFB walk_off reset and
-// the 45ED2 knockback are prepared by battle_prepare_spell_hits() immediately before 287AF.
-// The queue may be filled in the handler, before that driver moves the camera.
+// handler's NSP driver, so the 45BFB write, the walk_off reset and the 45ED2 knockback are
+// prepared by battle_prepare_spell_hits() immediately before 287AF. Only the raw damage is
+// queued here; the digits and y live in the shared per-slot buffer.
 void CombatII::battle_queue_spell_hit(int target_index, int dmg) {
     if (target_index < 0 || (size_t)target_index >= units_.size()) return;
-    auto& U = units_[(size_t)target_index];
     SpellHitPending p;
     p.target = target_index;
     p.tidx = (int)battle_spell_hits_.size();   // 45BFB/45F29 slot, not the units_ index
-    p.ndig = 0;
-    if (dmg > 0) {
-        const int shown = dmg / 100;
-        p.dmg = shown;
-        snprintf(p.digits, sizeof(p.digits), "%d", shown);
-        p.ndig = (int)strlen(p.digits);
-    }
-    static constexpr uint8_t kDmgColor[8] = {0x04, 0x10, 0x31, 0x51, 0x20, 0x01, 0x00, 0x00};
-    const int dmg_idx = std::min(std::max(battle_effective_army(U), 0), 7); // unk_70A5F[army]
-    p.color = kDmgColor[(size_t)dmg_idx];
-    if (!small_font_tried_) load_small_font();
-    p.small_font = small_font_loaded_;                     // sub_608E6 -> TEXT.CHR
+    p.dmg = dmg;
     battle_spell_hits_.push_back(p);
 }
 
-// 45BFB/45ED2 at the 28728 timing (after the handler's NSP driver): the coordinates use the
-// current camera, the walk offset is cleared on the target, and the knockback direction is
-// the target's own facing (`[esi+60h]>>24` in sub_28728), not the caster's. sub_287AF walks
-// every F0648 slot; a heal/status-only member keeps its old 45BFB buffer and y (2ACCB never
-// called 45BFB for it), and 45CCB draws that state or its "miss" branch.
+// sub_45BFB(eax=unit, edx=raw damage x100, ebx=slot): clears [65h]/[66h], writes damage/100
+// into unk_F9488[slot*5] right-aligned by the 1000/100/10 thresholds, and sets all five
+// word_F9708[slot*10] cells to sub_10988(unit.y)+10. The buffer is global per slot and is
+// not cleared between casts.
+void CombatII::battle_dmg_45bfb(int ti, int slot, int fin) {
+    if (ti < 0 || (size_t)ti >= units_.size()) return;          // test eax,eax; jz
+    if (slot < 0 || (size_t)slot >= battle_dmg_slots_.size()) return;
+    auto& T = units_[(size_t)ti];
+    T.walk_off_x = T.walk_off_y = 0;                            // [66h] = 0 -> [65h] = al
+    auto& st = battle_dmg_slots_[(size_t)slot];
+    std::memset(st.digits, 0, sizeof(st.digits));
+    if (fin > 0) {
+        const int shown = fin / 100;                            // idiv 64h (truncates)
+        // start = 0 (>999) / 1 (>99) / 2 (>9) / 3; itoa writes the digits and a NUL behind
+        // them, so the 4 cells read by 45CCB always end at index 3 and the emptiness test
+        // below (digits[3]) only fails for a cleared buffer.
+        const int start = (shown > 999) ? 0 : (shown > 99) ? 1 : (shown > 9) ? 2 : 3;
+        char buf[8] = {};
+        const int len = snprintf(buf, sizeof(buf), "%d", shown);
+        for (int k = 0; k < len && k < 4 - start; ++k) st.digits[start + k] = buf[k];
+    }
+    const int sy0 = (T.y - cam_tile_y_) * TOWN_TILE_H + cam_fine_y_ + TILE_ANCHOR_Y; // sub_10988
+    for (int k = 0; k < 5; ++k) st.digit_y[k] = sy0 + 0x0A;     // word_F9708 = sub_10988+Ah
+}
+
+// sub_45CCB y animation half (the caller passes the frame and the slot, and draws separately).
+// digits[3] (unk_F948B) selects the empty branch; the animation runs before the clip tests,
+// so off-screen slots move too.
+void CombatII::battle_dmg_45ccb_step(int slot, int frame) {
+    if (slot < 0 || (size_t)slot >= battle_dmg_slots_.size()) return;
+    auto& st = battle_dmg_slots_[(size_t)slot];
+    if (st.digits[3] != 0) {
+        if (frame < 5) st.digit_y[0] -= 2;                      // sub word_F9708,2
+        else if (frame >= 0x14) st.digit_y[3] += 2;             // add unk_F970E,2
+        else {
+            int k = (frame - 5) / 5;                            // 0,1,2
+            if (k < 0) k = 0; else if (k > 2) k = 2;
+            st.digit_y[k] += 2;                                 // add dx,2
+            st.digit_y[k + 1] -= 2;                             // sub cx,2
+        }
+    } else if (frame & 1) {
+        st.digit_y[0] = st.digit_y[1];                          // loc_45E21 odd frame
+    } else {
+        st.digit_y[0] -= (0x14 - frame) / 2;                    // loc_45E2F even frame
+    }
+}
+
+// sub_45CCB draw half: sx comes from the unit's current tile on every call, the whole slot is
+// culled on sx-10h and digit_y[0]-5, then four 6px cells are drawn. An empty buffer takes the
+// loc_45E21 "miss" branch. The colour is unk_70A5F[[+0Bh]] read fresh each frame.
+void CombatII::battle_dmg_45ccb_draw(int ti, int slot, bool small_font) {
+    if (ti < 0 || (size_t)ti >= units_.size()) return;
+    if (slot < 0 || (size_t)slot >= battle_dmg_slots_.size()) return;
+    const auto& U = units_[(size_t)ti];
+    const int sx0 = (U.x - cam_tile_x_) * TOWN_TILE_W + cam_fine_x_ + TILE_ANCHOR_X; // sub_10971
+    if (sx0 - 16 < 0 || sx0 - 16 >= 0x120) return;
+    const auto& st = battle_dmg_slots_[(size_t)slot];
+    const int y0 = st.digit_y[0];
+    if (y0 - 5 < 0 || y0 - 5 >= 0xB2) return;
+    static constexpr uint8_t kDmgColor[8] = {0x04, 0x10, 0x31, 0x51, 0x20, 0x01, 0x00, 0x00};
+    const int dmg_idx = std::min(std::max(battle_effective_army(U), 0), 7); // unk_70A5F[army]
+    const uint8_t color = kDmgColor[(size_t)dmg_idx];
+    uint8_t* bb = video_.get_backbuffer();
+    if (st.digits[3] == 0) {
+        // loc_45E21/loc_45E78: empty buffer -> "miss" with spacing 0 and the shadow at y.
+        if (small_font) {
+            draw_small_text(sx0 + 1, y0, "miss", 0, 0);
+            draw_small_text(sx0, y0, "miss", color, 0);
+        } else if (bb && font_.is_loaded()) {
+            font_.set_text_mode(4, 0x0000, 0xFF);
+            font_.draw_string(bb, SCREEN_W, SCREEN_H, sx0 + 1, y0, "miss");
+            font_.set_text_mode(4, (uint16_t)(color << 8), 0xFF);
+            font_.draw_string(bb, SCREEN_W, SCREEN_H, sx0, y0, "miss");
+        }
+        return;
+    }
+    char one[2] = {0, 0};
+    for (int k = 0; k < 4; ++k) {
+        if (!st.digits[k]) continue;
+        one[0] = st.digits[k];
+        const int x = sx0 + 6 * k, y = st.digit_y[k];
+        if (small_font) {
+            // sub_45CCB -> sub_60944 -> sub_608E6: shadow and body both use TEXT.CHR.
+            draw_small_text(x + 1, y + 1, one, 0, 1);
+            draw_small_text(x, y, one, color, 1);
+        } else if (bb && font_.is_loaded()) {
+            // Fallback to the dialogue font only when TEXT.CHR is unavailable.
+            font_.set_text_mode(4, 0x0000, 0xFF);
+            font_.draw_string(bb, SCREEN_W, SCREEN_H, x + 1, y + 1, one);
+            font_.set_text_mode(4, (uint16_t)(color << 8), 0xFF);
+            font_.draw_string(bb, SCREEN_W, SCREEN_H, x, y, one);
+        }
+    }
+}
+
+// 45BFB/45ED2 at the 28728 timing (after the handler's NSP driver): 45BFB writes the shared
+// slot buffer from the current camera, clears the target's walk offset, and 45ED2 uses the
+// target's own facing. sub_287AF walks every F0648 slot; a heal/status-only member keeps the
+// buffer and y left by the last 45BFB call on that slot (2ACCB never calls it for them), and
+// 45CCB draws that state or its "miss" branch.
 void CombatII::battle_prepare_spell_hits() {
     if (!small_font_tried_) load_small_font();
     const size_t n = battle_target_list_.size();
@@ -2001,98 +2084,23 @@ void CombatII::battle_prepare_spell_hits() {
         by_slot[slot].tidx = (int)slot;
         has_hit[slot] = 1;
     }
-    static constexpr uint8_t kDmgColor[8] = {0x04, 0x10, 0x31, 0x51, 0x20, 0x01, 0x00, 0x00};
     for (size_t slot = 0; slot < n; ++slot) {
         const int ti = battle_target_list_[slot];
         if (ti < 0 || (size_t)ti >= units_.size()) continue;
         auto& p = by_slot[slot];
         auto& U = units_[(size_t)ti];
-        if (!has_hit[slot]) {
-            // 45BFB was not called for this slot in this cast (2ACCB calls it only for
-            // [0Dh]==2 targets). unk_F9488/word_F9708 keep the previous contents of the
-            // slot; 45CCB still draws them (stale digits, or "miss" for an empty buffer).
-            if (slot < battle_spell_slot_state_.size()) {
-                const auto& prev = battle_spell_slot_state_[slot];
-                std::memcpy(p.digits, prev.digits, sizeof(p.digits));
-                p.ndig = prev.ndig;
-                p.small_font = prev.small_font;
-                std::memcpy(p.digit_y, prev.digit_y, sizeof(p.digit_y));
-            }
-            p.target = ti;
-            p.tidx = (int)slot;
-        }
-        // 45CCB reads unk_70A5F[[+0Bh]] again every frame, so the colour follows the
-        // unit's current army for hit and stale slots alike.
-        const int dmg_idx = std::min(std::max(battle_effective_army(U), 0), 7);
-        p.color = kDmgColor[(size_t)dmg_idx];
-        p.sx0 = (U.x - cam_tile_x_) * TOWN_TILE_W + cam_fine_x_ + TILE_ANCHOR_X;
+        p.target = ti;
+        p.tidx = (int)slot;
         if (has_hit[slot]) {
-            const int sy0 = (U.y - cam_tile_y_) * TOWN_TILE_H + cam_fine_y_ + TILE_ANCHOR_Y;
-            for (int k = 0; k < 5; k++) p.digit_y[k] = sy0 + 10;   // word_F9708[i*10+k*2]
-            U.walk_off_x = U.walk_off_y = 0;                   // sub_45BFB prologue: [65h] = [66h] = 0
-            setup_knockback_hit(U, U.facing);                  // sub_45ED2
+            battle_dmg_45bfb(ti, (int)slot, p.dmg);           // sub_45BFB
+            setup_knockback_hit(U, U.facing);                 // sub_45ED2
         } else {
             // 45ED2 is not called for a heal/status-only member. Keep the empty velocity
             // buffer from moving the unit; 45F29 still applies the hit pose on even frames.
             U.knock_dx = U.knock_dy = 0;
         }
     }
-    // Refresh the persistent 45BFB slot state for the target the cast actually touched.
-    for (size_t slot = 0; slot < n && slot < battle_spell_slot_state_.size(); ++slot) {
-        const auto& src = by_slot[slot];
-        if (src.target < 0) continue;
-        auto& dst = battle_spell_slot_state_[slot];
-        std::memcpy(dst.digits, src.digits, sizeof(dst.digits));
-        dst.ndig = src.ndig;
-        dst.color = src.color;
-        dst.small_font = src.small_font;
-        std::memcpy(dst.digit_y, src.digit_y, sizeof(dst.digit_y));
-    }
     battle_spell_hits_ = std::move(by_slot);
-}
-
-// sub_45CCB: digit y animation (f<5 lowers digit 0 by 2, 5..19 moves digit k by +2 and
-// digit k+1 by -2, f>=20 raises digit 3 by +2). The caller mutates digit_y each frame.
-void CombatII::battle_draw_hp_digits(const SpellHitPending& p) {
-    if (p.sx0 - 16 < 0 || p.sx0 - 16 >= 0x120) return;
-    // sub_45CCB tests word_F9708[slot*10] (cell 0) once, then draws the four cells.
-    const int y0 = p.digit_y[0];
-    if (y0 - 5 < 0 || y0 - 5 >= 0xB2) return;
-    uint8_t* bb = video_.get_backbuffer();
-    if (p.ndig <= 0) {
-        // sub_45CCB loc_45E21: empty buffer -> "miss" with spacing 0 and the shadow at y.
-        if (p.small_font) {
-            draw_small_text(p.sx0 + 1, y0, "miss", 0, 0);
-            draw_small_text(p.sx0, y0, "miss", p.color, 0);
-        } else if (bb && font_.is_loaded()) {
-            font_.set_text_mode(4, 0x0000, 0xFF);
-            font_.draw_string(bb, SCREEN_W, SCREEN_H, p.sx0 + 1, y0, "miss");
-            font_.set_text_mode(4, (uint16_t)(p.color << 8), 0xFF);
-            font_.draw_string(bb, SCREEN_W, SCREEN_H, p.sx0, y0, "miss");
-        }
-        return;
-    }
-    // sub_45CCB draws a 4-cell field from the unit's x and advances 6px per cell; the
-    // digits occupy the rightmost cells, so the first visible digit is at 6*(4-ndig).
-    const int ndig4 = std::min(p.ndig, 4);
-    const int first = 4 - ndig4;
-    const int x0 = p.sx0 + 6 * first;
-    char one[2] = {0, 0};
-    for (int k = 0; k < p.ndig && k < 4; k++) {
-        one[0] = p.digits[k];
-        const int x = x0 + k * 6, y = p.digit_y[first + k];
-        if (p.small_font) {
-            // sub_45CCB -> sub_60944 -> sub_608E6: shadow and body both use TEXT.CHR.
-            draw_small_text(x + 1, y + 1, one, 0, 1);
-            draw_small_text(x, y, one, p.color, 1);
-        } else if (bb && font_.is_loaded()) {
-            // Fallback to the dialogue font only when TEXT.CHR is unavailable.
-            font_.set_text_mode(4, 0x0000, 0xFF);
-            font_.draw_string(bb, SCREEN_W, SCREEN_H, x + 1, y + 1, one);
-            font_.set_text_mode(4, (uint16_t)(p.color << 8), 0xFF);
-            font_.draw_string(bb, SCREEN_W, SCREEN_H, x, y, one);
-        }
-    }
 }
 
 // sub_5211D body (unit alive): HP change presentation.
@@ -2117,58 +2125,21 @@ void CombatII::play_hp_change(const VmEvent& ev) {
         return;
     }
     // Damage: sub_45BFB (prepare digits) -> subtract HP -> sub_45ED2 (facing tail) -> period 5 ->
-    // 25 frames.
+    // frames 1..24 (24 iterations; the original initialises the frame word to 1).
     const int dmg = -delta;
-    U.walk_off_x = U.walk_off_y = 0;                       // sub_45BFB prologue: [65h] = [66h] = 0
-    char digits[8]; snprintf(digits, sizeof(digits), "%d", dmg);
-    const int ndig = (int)strlen(digits);
-    // sub_45BFB uses sub_10971(tile x) / sub_10988(tile y) unchanged.
-    const int sx0 = (U.x - cam_tile_x_) * TOWN_TILE_W + cam_fine_x_ + TILE_ANCHOR_X;
-    const int sy0 = (U.y - cam_tile_y_) * TOWN_TILE_H + cam_fine_y_ + TILE_ANCHOR_Y;
-    int digit_y[5]; for (int k = 0; k < 5; k++) digit_y[k] = sy0 + 10;   // word_F9708[i*10+k*2]
+    // sub_45BFB(slot 0) with the raw damage: delta is the display HP change, so raw = dmg*100.
+    battle_dmg_45bfb(ev.hp_unit, 0, dmg * 100);
     U.hp -= dmg; if (U.hp < 0) U.hp = 0;
-    setup_knockback_hit(U, ev.hp_dir);
+    setup_knockback_hit(U, ev.hp_dir);                     // sub_45ED2
             fprintf(stderr, "COMBAT: play hp: unit %d -%d -> %d (knock dir %d)\n", U.id, dmg, U.hp, ev.hp_dir);
-    static constexpr uint8_t kDmgColor[8] = {0x04, 0x10, 0x31, 0x51, 0x20, 0x01, 0x00, 0x00};  // unk_70A62[army] == unk_70A5F[army] dword-load sar 24 (0x70A5F+3==0x70A62)
-    const int dmg_idx = std::min(std::max(battle_effective_army(U), 0), 7);  // sub_5211D: [esi+0Bh] sar 24 = [+0Eh] victim army
-    const uint8_t color = kDmgColor[(size_t)dmg_idx];
     if (!small_font_tried_) load_small_font();
     const bool damage_small_font = small_font_loaded_;     // sub_5211D/sub_45CCB -> sub_608E6 -> TEXT.CHR
     game_timer_set(5);
-    for (int f = 0; f < 0x19 && !should_exit_ && !skip_cutscene_; f++) {
+    for (int f = 1; f < 0x19 && !should_exit_ && !skip_cutscene_; f++) {
         apply_knockback_hit(U, 0, f);                      // sub_45F29(U, 0, f)
-        // sub_45CCB: f<5 lowers digit 0 by 2, f>=20 raises digit 3 by 2, otherwise
-        // digit k += 2 and digit k+1 -= 2.
-        if (f < 5) digit_y[0] -= 2;
-        else if (f >= 0x14) digit_y[3] += 2;
-        else { const int k = (f - 5) / 5; if (k < 3) { digit_y[k] += 2; digit_y[k + 1] -= 2; } }
+        battle_dmg_45ccb_step(0, f);                       // sub_45CCB y animation
         render_battle_frame();
-        {
-            const int ndig4 = std::min(ndig, 4);
-            const int x0 = sx0 + 6 * (4 - ndig4);   // sub_45CCB: right-aligned 4-cell field
-            if (sx0 - 16 >= 0 && sx0 - 16 < 0x120) {
-                uint8_t* bb = video_.get_backbuffer();
-                char one[2] = {0, 0};
-                for (int k = 0; k < ndig && k < 4; k++) {
-                    one[0] = digits[k];
-                    const int x = x0 + k * 6, y = digit_y[k];
-                    if (y - 5 < 0 || y - 5 >= 0xB2) continue;
-                    if (damage_small_font) {
-                        // sub_45CCB -> sub_60944 -> sub_608E6: shadow and body both use TEXT.CHR
-                        // glyphs.
-                        draw_small_text(x + 1, y + 1, one, 0, 1);
-                        draw_small_text(x, y, one, color, 1);
-                    } else if (bb && font_.is_loaded()) {
-                        // Fallback to the dialogue font (as used by the HP display) only when
-                        // TEXT.CHR is unavailable.
-                        font_.set_text_mode(4, 0x0000, 0xFF);
-                        font_.draw_string(bb, SCREEN_W, SCREEN_H, x + 1, y + 1, one);
-                        font_.set_text_mode(4, (uint16_t)(color << 8), 0xFF);
-                        font_.draw_string(bb, SCREEN_W, SCREEN_H, x, y, one);
-                    }
-                }
-            }
-        }
+        battle_dmg_45ccb_draw(ev.hp_unit, 0, damage_small_font); // sub_45CCB digits
         render_overlay();
         video_.present();
         wait_game_tick();
@@ -2287,56 +2258,19 @@ bool CombatII::battle_after_move(int unit_index) {
 void CombatII::battle_terrain_damage_46359(int unit_index, int dmg) {
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return;
     auto& u = units_[(size_t)unit_index];
-    u.walk_off_x = u.walk_off_y = 0;                            // sub_45BFB: [65h]=[66h]=0
-    char digits[8] = {};
-    int ndig = 0;
-    if (dmg > 0) {
-        const int shown = dmg / 100;                            // idiv 100 (truncates)
-        ndig = snprintf(digits, sizeof(digits), "%d", shown);
-        if (ndig > 4) ndig = 4;                                 // sub_45CCB draws four cells
-    }
-    const int sx0 = (u.x - cam_tile_x_) * TOWN_TILE_W + cam_fine_x_ + TILE_ANCHOR_X;   // sub_10971
-    const int sy0 = (u.y - cam_tile_y_) * TOWN_TILE_H + cam_fine_y_ + TILE_ANCHOR_Y;   // sub_10988
-    int digit_y[5];
-    for (int k = 0; k < 5; k++) digit_y[k] = sy0 + 0x0A;        // word_F9708 = sub_10988+0Ah
+    battle_dmg_45bfb(unit_index, 0, dmg);                       // sub_45BFB(slot 0)
     setup_knockback_hit(u, u.facing & 3);                       // sub_45ED2([+60h]>>24)
-    static constexpr uint8_t kDmgColor[8] = {0x04, 0x10, 0x31, 0x51, 0x20, 0x01, 0x00, 0x00};
-    const int army = std::min(std::max(battle_effective_army(u), 0), 7);
-    const uint8_t color = kDmgColor[(size_t)army];
     if (!small_font_tried_) load_small_font();
+    const bool damage_small_font = small_font_loaded_;
     game_timer_set(3);                                          // mov eax,3; sub_1033B
     for (int f = 0; f < 0x19 && !should_exit_ && !skip_cutscene_; f++) {
         if ((size_t)unit_index >= units_.size()) break;
         // sub_45F29(edx=slot 0): shake and hit pose. Apply it before the world pass so this
         // frame's offsets are visible; the original redraws the unit after sub_45CCB.
         apply_knockback_hit(units_[(size_t)unit_index], 0, f);
-        // sub_45CCB moves the cells before drawing them (same animation as the status numbers).
-        if (f < 5) digit_y[0] -= 2;
-        else if (f >= 0x14) digit_y[3] += 2;
-        else {
-            const int k = (f - 5) / 5;
-            if (k < 3) { digit_y[k] += 2; digit_y[k + 1] -= 2; }
-        }
+        battle_dmg_45ccb_step(0, f);                            // sub_45CCB y animation
         render_battle_frame();
-        uint8_t* bb = video_.get_backbuffer();
-        // sub_45CCB tests cell 0 once for the vertical clip, then draws the four cells.
-        const int y0 = digit_y[0];
-        if (sx0 - 16 >= 0 && sx0 - 16 < 0x120 && y0 - 5 >= 0 && y0 - 5 < 0xB2) {
-            const int first = 4 - ndig;                         // right-aligned 4-cell field
-            for (int k = 0; k < ndig; k++) {
-                const int x = sx0 + 6 * (first + k), y = digit_y[first + k];
-                char one[2] = { digits[k], 0 };
-                if (small_font_loaded_) {
-                    draw_small_text(x + 1, y + 1, one, 0, 1);
-                    draw_small_text(x, y, one, color, 1);
-                } else if (bb && font_.is_loaded()) {
-                    font_.set_text_mode(4, 0x0000, 0xFF);
-                    font_.draw_string(bb, SCREEN_W, SCREEN_H, x + 1, y + 1, one);
-                    font_.set_text_mode(4, (uint16_t)(color << 8), 0xFF);
-                    font_.draw_string(bb, SCREEN_W, SCREEN_H, x, y, one);
-                }
-            }
-        }
+        battle_dmg_45ccb_draw(unit_index, 0, damage_small_font); // sub_45CCB digits
         render_overlay();
         video_.present();                                       // sub_5E9E8
         wait_game_tick();                                       // sub_499E4
@@ -4242,11 +4176,11 @@ int CombatII::battle_status_ailment_1992d(int unit_index, int slot, int* out_dam
                 inside ? "" : " (outside viewport)");
     }
     if (!inside) return -1;
-    // sub_45BFB prologue: clear the walk offset ([65h]/[66h]). The five-byte digit buffer is
-    // rebuilt for the F0648 slot by battle_status_damage_anim, which runs the same dmg/100 and
-    // right-alignment rules. sub_45ED2: hit direction comes from [+63h] (facing).
-    u.walk_off_x = u.walk_off_y = 0;
-    setup_knockback_hit(u, u.facing & 3);
+    // ASM 14293..14303: 45BFB (digits, y, and the [65h]/[66h] clear) runs here, in the ATB
+    // pass, before 45ED2. It must not be deferred: a later terrain 46359 (slot 0) overwrites
+    // the same global slot buffer before sub_19AEF animates the status numbers.
+    battle_dmg_45bfb(unit_index, slot, damage);
+    setup_knockback_hit(u, u.facing & 3);        // sub_45ED2 (direction [+63h])
     return 1;
 }
 
@@ -4256,78 +4190,32 @@ int CombatII::battle_status_ailment_1992d(int unit_index, int slot, int* out_dam
 void CombatII::battle_status_damage_anim(const std::vector<std::pair<int,int>>& targets) {
     if (targets.empty()) return;
     if (!small_font_tried_) load_small_font();
-    static constexpr uint8_t kDmgColor[8] = {0x04, 0x10, 0x31, 0x51, 0x20, 0x01, 0x00, 0x00};
     struct Popup {
         int idx;
         int slot;                       // F0648 index passed to sub_45F29
-        int x0, y0;
-        char digits[8];
-        int ndig;
-        int digit_y[5];
-        uint8_t color;
     };
     std::vector<Popup> pops;
     int slot = 0;
     for (const auto& t : targets) {
         const int ti = t.first;
         if (ti < 0 || (size_t)ti >= units_.size()) continue;
-        const auto& u = units_[(size_t)ti];
-        Popup p{};
-        p.idx = ti;
-        p.slot = slot++;
-        // sub_45BFB: `idiv 100` truncates, so raw 150 becomes "1" (not 2) and raw < 100
-        // becomes the single digit "0" (not "miss"). The five-byte buffer starts zeroed, so
-        // the written digits sit right-aligned in the four cells sub_45CCB draws.
-        const int shown = t.second / 100;
-        p.x0 = (u.x - cam_tile_x_) * TOWN_TILE_W + cam_fine_x_ + TILE_ANCHOR_X;         // sub_10971
-        p.y0 = (u.y - cam_tile_y_) * TOWN_TILE_H + cam_fine_y_ + TILE_ANCHOR_Y + 0x0A;  // sub_10988+0Ah
-        snprintf(p.digits, sizeof(p.digits), "%d", shown);
-        p.ndig = (int)strlen(p.digits);
-        if (p.ndig > 4) p.ndig = 4;                  // sub_45CCB: `cmp cx,4; jge`
-        for (int j = 0; j < 5; ++j) p.digit_y[j] = p.y0;
-        const int army = std::min(std::max(battle_effective_army(u), 0), 7);
-        p.color = kDmgColor[(size_t)army];
-        pops.push_back(p);
+        // sub_45BFB already ran in sub_1992D, when the slot number was assigned. Keeping the
+        // write there preserves the global-slot overwrite order (a later terrain 46359 uses
+        // slot 0) before this animation draws the slots.
+        pops.push_back({ti, slot++});
     }
+    const bool damage_small_font = small_font_loaded_;
     game_timer_set(3);
     for (int f = 0; f < 0x19 && !should_exit_ && !skip_cutscene_; ++f) {
         // sub_45F29(unit, edx = F0648 slot, bx = frame): shake and hit pose before the digits.
         for (auto& p : pops) {
             if ((size_t)p.idx >= units_.size()) continue;
             apply_knockback_hit(units_[(size_t)p.idx], p.slot, f);
+            battle_dmg_45ccb_step(p.slot, f);        // sub_45CCB y animation
         }
         render_battle_frame();
-        uint8_t* bb = video_.get_backbuffer();
-        for (auto& p : pops) {
-            // sub_45CCB updates digit_y before the clip tests:
-            //   f < 5  : cell 0 down by 2
-            //   5..19  : cell k up by 2 and cell k+1 down by 2, k = (f-5)/5
-            //   f >= 20: cell 3 up by 2
-            if (f < 5) p.digit_y[0] -= 2;
-            else if (f >= 0x14) p.digit_y[3] += 2;
-            else {
-                const int k = (f - 5) / 5;
-                if (k < 3) { p.digit_y[k] += 2; p.digit_y[k + 1] -= 2; }
-            }
-            // sub_45CCB clips the whole slot on cell 0 (x and y), then draws all four cells.
-            if (p.x0 - 16 < 0 || p.x0 - 16 >= 0x120) continue;
-            const int y0 = p.digit_y[0];
-            if (y0 - 5 < 0 || y0 - 5 >= 0xB2) continue;
-            const int first = 4 - p.ndig;             // right-aligned 4-cell field
-            for (int k = 0; k < p.ndig; ++k) {
-                const int x = p.x0 + 6 * (first + k), y = p.digit_y[first + k];
-                char one[2] = { p.digits[k], 0 };
-                if (small_font_loaded_) {
-                    draw_small_text(x + 1, y + 1, one, 0, 1);
-                    draw_small_text(x, y, one, p.color, 1);
-                } else if (bb && font_.is_loaded()) {
-                    font_.set_text_mode(4, 0x0000, 0xFF);
-                    font_.draw_string(bb, SCREEN_W, SCREEN_H, x + 1, y + 1, one);
-                    font_.set_text_mode(4, (uint16_t)(p.color << 8), 0xFF);
-                    font_.draw_string(bb, SCREEN_W, SCREEN_H, x, y, one);
-                }
-            }
-        }
+        for (auto& p : pops)
+            battle_dmg_45ccb_draw(p.idx, p.slot, damage_small_font); // sub_45CCB digits
         render_overlay();
         video_.present();
         wait_game_tick();
@@ -9658,6 +9546,9 @@ int CombatII::battle_spell_29273(int unit_index, int bit, int k, int tx, int ty)
 //   kind 5 = Dark Zone / Atomic Blast / Amageddon: 30000/70/3.
 int CombatII::battle_spell_2a1c6(int unit_index, int kind, int k) {
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return 4;
+    // The q1 24 wrapper sub_2BBDB loads assist-d.ssp before calling 2A1C6, so the load must
+    // happen before the target collection / announce / early auto-return as well.
+    if (kind == 3) battle_spell_load_ssps(24 * 3 + k);
     const auto& u = units_[(size_t)unit_index];
     const int cx = (int)(int8_t)u.x, cy = (int)(int8_t)u.y;
     int radius = battle_lookup_184a4(u.combat_type_5b, 0x36) + (2 * k + 3); // 28465 + 2*k+3
@@ -9674,16 +9565,22 @@ int CombatII::battle_spell_2a1c6(int unit_index, int kind, int k) {
         case 0: battle_apply_spell_hit(unit_index, 25000, 50, 0, true, true); break;
         case 1: battle_apply_spell_hit(unit_index, 20000, 50, 1, true, true); break;
         case 2: battle_apply_spell_hit(unit_index, 24000 + 2000 * k, 50, 2, true, true); break;
-        case 3: {                                                // Turn Undead
+        case 3: {                                                // Turn Undead (loc_2A36E)
             const int caster_eff = battle_effective_army(u);
-            // sub_1DB1D's triggers can change F0648, so re-read its size every iteration.
+            // sub_59675 -> sub_12124 -> target/hostility/[0Dh]==2 -> sub_1DB1D, once per
+            // F0648 member. The star runs even for non-undead members. sub_1DB1D's triggers
+            // can change F0648, so re-read its size every iteration.
             for (size_t slot = 0; slot < battle_target_list_.size(); ++slot) {
                 const int ti = battle_target_list_[slot];
                 if (ti < 0 || (size_t)ti >= units_.size()) continue;
+                battle_fx_59675(ti);                             // sub_59675 (bstar.nsp)
+                if (should_exit_) return 0;
                 auto& o = units_[(size_t)ti];
-                if (!o.active || o.hp <= 0 || o.unit_kind_0d != 2) continue;
+                reset_unit_pose(o);                              // sub_12124
+                if (!o.active || o.hp <= 0) continue;
                 if (!battle_armies_hostile(caster_eff, battle_effective_army(o),
-                                           battle_hostility_inverted_)) continue;
+                                           battle_hostility_inverted_)) continue;      // sub_1201D
+                if (o.unit_kind_0d != 2) continue;               // cmp byte ptr [edx+0Dh],2
                 play_unit_death(ti, unit_index);                 // sub_1DB1D
                 if (should_exit_) return 0;
             }
@@ -10596,32 +10493,25 @@ const char* CombatII::battle_spell_nsp(int r_code) const {
 //   then 12124 on every member and 499DA(0x24). The numbers therefore animate at the same
 //   time for every target instead of one target at a time.
 void CombatII::battle_spell_pace_287af() {
-    battle_prepare_spell_hits();                          // one state per F0648 slot
+    battle_prepare_spell_hits();                          // 45BFB/45ED2 per F0648 slot
+    if (!small_font_tried_) load_small_font();
+    const bool damage_small_font = small_font_loaded_;    // sub_608E6 -> TEXT.CHR
     game_timer_set(3);                                    // sub_1033B(3, 1)
     for (int f = 1; f <= 0x18 && !should_exit_; ++f) {
         // 454B3 draws the old [65h]/[66h] offsets; 45F29 advances them afterwards, so the
         // kick is visible on the next frame. 45CCB then draws every F0648 slot, including
-        // heal-only members whose empty buffer takes the "miss" branch.
+        // heal-only members whose buffer keeps the previous contents of the slot.
         render_battle_frame();                            // sub_454B3
-        for (size_t slot = 0; slot < battle_target_list_.size() &&
-                              slot < battle_spell_hits_.size(); ++slot) {
-            auto& p = battle_spell_hits_[slot];
+        for (size_t slot = 0; slot < battle_spell_hits_.size(); ++slot) {
+            const auto& p = battle_spell_hits_[slot];
             if (p.target < 0 || (size_t)p.target >= units_.size()) continue;
-            auto& U = units_[(size_t)p.target];
-            apply_knockback_hit(U, (int)slot, f);         // sub_45F29(F0648 slot)
-            // 45CCB: an empty buffer is the "miss" branch (loc_45E21); otherwise f<5
-            // lowers the first digit, f>=20 raises the fourth, and the middle frames
-            // move one digit +2 and its neighbour -2.
-            if (p.ndig <= 0) {
-                if (f & 1) p.digit_y[0] = p.digit_y[1];
-                else p.digit_y[0] -= (0x14 - f) / 2;
-            } else if (f < 5) p.digit_y[0] -= 2;
-            else if (f >= 0x14) p.digit_y[3] += 2;
-            else { const int k = (f - 5) / 5; if (k < 4) { p.digit_y[k] += 2; p.digit_y[k + 1] -= 2; } }
+            apply_knockback_hit(units_[(size_t)p.target], (int)slot, f); // sub_45F29(F0648 slot)
+            battle_dmg_45ccb_step((int)slot, f);          // sub_45CCB y animation
         }
-        for (const auto& p : battle_spell_hits_) {        // sub_45CCB
+        for (size_t slot = 0; slot < battle_spell_hits_.size(); ++slot) {
+            const auto& p = battle_spell_hits_[slot];
             if (p.target < 0) continue;
-            battle_draw_hp_digits(p);
+            battle_dmg_45ccb_draw(p.target, (int)slot, damage_small_font); // sub_45CCB
         }
         render_overlay();
         video_.present();                                 // sub_5E9E8
@@ -10631,14 +10521,8 @@ void CombatII::battle_spell_pace_287af() {
         if (ti < 0 || (size_t)ti >= units_.size()) continue;
         reset_unit_pose(units_[(size_t)ti]);
     }
-    // 45CCB moved word_F9708 in place; keep the end-of-animation y for the next 2ACCB
-    // heal-only member that reuses this slot without a 45BFB call.
-    for (size_t slot = 0; slot < battle_spell_hits_.size() &&
-                          slot < battle_spell_slot_state_.size(); ++slot) {
-        const auto& p = battle_spell_hits_[slot];
-        if (p.target < 0) continue;
-        std::memcpy(battle_spell_slot_state_[slot].digit_y, p.digit_y, sizeof(p.digit_y));
-    }
+    // 45CCB moved word_F9708 in place; the shared slot buffer keeps the end-of-animation y
+    // for the next 2ACCB heal-only member that reuses this slot without a 45BFB call.
     battle_spell_hits_.clear();
     game_timer_set(0x24);                                 // sub_499DA(0x24)
     wait_game_tick();                                     // 499DA falls through to 499E4
@@ -11511,9 +11395,11 @@ int CombatII::battle_cast_magic(int unit_index, int r_code, int tx, int ty) {
     // (q1 45: per-corpse 2B5C4 -> 272AD) load their SSP and run the NSP driver inside the
     // handler; every other handler leaves the presentation to battle_magic_fx here.
     const int q1_fx = r_code / 3;
+    // Turn Undead (q1 24) plays its per-target 59675 star in the handler, so it must not also
+    // run the 72..74 fx_driver through battle_magic_fx.
     const bool fx_inside_handler =
         (q1_fx == 3 || q1_fx == 6 || q1_fx == 10 || q1_fx == 13 || q1_fx == 17 ||
-         q1_fx == 20 || q1_fx == 25 || q1_fx == 27 || q1_fx == 45);
+         q1_fx == 20 || q1_fx == 24 || q1_fx == 25 || q1_fx == 27 || q1_fx == 45);
     if (!fx_inside_handler) {
         battle_magic_fx(r_code, unit_index, fx_tx, fx_ty);
         if (should_exit_ || (size_t)unit_index >= units_.size()) return 0;
@@ -11743,13 +11629,7 @@ void CombatII::battle_weapon_301bb(int unit_index, int weapon_idx, int is_leader
         return;
     }
     camera_center_on(u.x, u.y); // sub_1124A
-    // sub_45BFB: prepare the digits. walk_off stays 0; digit layout matches play_hp_change.
-    u.walk_off_x = u.walk_off_y = 0;
-    char digits[8]; snprintf(digits, sizeof(digits), "%d", dmg);
-    const int ndig = (int)strlen(digits);
-    const int sx0 = (u.x - cam_tile_x_) * TOWN_TILE_W + cam_fine_x_ + TILE_ANCHOR_X;
-    const int sy0 = (u.y - cam_tile_y_) * TOWN_TILE_H + cam_fine_y_ + TILE_ANCHOR_Y;
-    int digit_y[5]; for (int k = 0; k < 5; k++) digit_y[k] = sy0 + 10;
+    battle_dmg_45bfb(unit_index, 0, dmg); // sub_45BFB(slot 0, raw damage)
     const int new_raw = old_raw - dmg;
     const int new_hp = new_raw <= 0 ? 0 : (new_raw + 99) / 100;
     u.hp_deficit = new_hp > 0 ? new_hp * 100 - new_raw : -new_raw;
@@ -11757,9 +11637,6 @@ void CombatII::battle_weapon_301bb(int unit_index, int weapon_idx, int is_leader
     setup_knockback_hit(u, u.facing & 3); // sub_45ED2 edx=[60h]>>24==[63h] facing
     if (battle_trace_) fprintf(stderr, "COMBAT: 301bb unit=%d idx=%d leader=%d fixed=%d dmg=%d hp_raw %d->%d (hp %d)\n",
                                 u.id, weapon_idx, is_leader, fixed, dmg, old_raw, new_raw, new_hp);
-    static constexpr uint8_t kDmgColor[8] = {0x04, 0x10, 0x31, 0x51, 0x20, 0x01, 0x00, 0x00};
-    const int dmg_idx = std::min(std::max(battle_effective_army(u), 0), 7);
-    const uint8_t color = kDmgColor[(size_t)dmg_idx];
     if (!small_font_tried_) load_small_font();
     const bool damage_small_font = small_font_loaded_;
     game_timer_set(3); // mov eax,3; call sub_1033B (edx=1 is ignored)
@@ -11768,31 +11645,8 @@ void CombatII::battle_weapon_301bb(int unit_index, int weapon_idx, int is_leader
     for (int f = 1; f < 0x19 && !should_exit_ && !skip_cutscene_; f++) {
         render_battle_frame(); // sub_454B3
         apply_knockback_hit(u, 0, f); // sub_45F29(U, 0, f)
-        if (f < 5) digit_y[0] -= 2;
-        else if (f >= 0x14) digit_y[3] += 2;
-        else { const int k = (f - 5) / 5; if (k < 3) { digit_y[k] += 2; digit_y[k + 1] -= 2; } }
-        {
-            const int ndig4 = std::min(ndig, 4);
-            const int x0 = sx0 + 6 * (4 - ndig4);   // sub_45CCB: right-aligned 4-cell field
-            if (sx0 - 16 >= 0 && sx0 - 16 < 0x120) {
-                uint8_t* bb = video_.get_backbuffer();
-                char one[2] = {0, 0};
-                for (int k = 0; k < ndig && k < 4; k++) {
-                    one[0] = digits[k];
-                    const int x = x0 + k * 6, y = digit_y[k];
-                    if (y - 5 < 0 || y - 5 >= 0xB2) continue;
-                    if (damage_small_font) {
-                        draw_small_text(x + 1, y + 1, one, 0, 1);
-                        draw_small_text(x, y, one, color, 1);
-                    } else if (bb && font_.is_loaded()) {
-                        font_.set_text_mode(4, 0x0000, 0xFF);
-                        font_.draw_string(bb, SCREEN_W, SCREEN_H, x + 1, y + 1, one);
-                        font_.set_text_mode(4, (uint16_t)(color << 8), 0xFF);
-                        font_.draw_string(bb, SCREEN_W, SCREEN_H, x, y, one);
-                    }
-                }
-            }
-        }
+        battle_dmg_45ccb_step(0, f); // sub_45CCB y animation
+        battle_dmg_45ccb_draw(unit_index, 0, damage_small_font); // sub_45CCB digits
         render_overlay(); // sub_5E9E8
         video_.present();
         wait_game_tick(); // sub_499E4
@@ -13365,84 +13219,19 @@ void CombatII::battle_weapon_apply_status(int target_index, int bit, int duratio
 // knockback. The whole list is prepared before sub_287AF animates it in parallel
 // (45F29/45CCB), so every caller uses this same entry point.
 CombatII::BattleDamageFx CombatII::battle_attack_fx_prepare(int ti, int slot, int fin) {
-    BattleDamageFx d{};
-    if (ti < 0 || (size_t)ti >= units_.size()) return d;
-    auto& T = units_[(size_t)ti];
+    BattleDamageFx d;
     d.unit = ti;
     d.slot = slot;
-    d.sx0 = (T.x - cam_tile_x_) * TOWN_TILE_W + cam_fine_x_ + TILE_ANCHOR_X;
-    const int sy0 = (T.y - cam_tile_y_) * TOWN_TILE_H + cam_fine_y_ + TILE_ANCHOR_Y;
-    for (int k = 0; k < 5; k++) d.digit_y[k] = sy0 + 10;   // word_F9708
-    // sub_45BFB: shown = fin / 100 (idiv 64h), the display damage, not the HP difference.
-    // No value is hidden: above 999 the width index is 0 and the same 4-cell window is
-    // filled left to right, and fin <= 0 leaves the buffer empty for the "miss" branch.
-    const int shown = fin / 100;
-    if (fin > 0) {
-        d.ndig = snprintf(d.digits, sizeof(d.digits), "%d", shown);
-        if (d.ndig > 4) d.ndig = 4;          // 45CCB reads cells 0..3 only
-    }
-    static constexpr uint8_t kDmgColor[8] = {0x04, 0x10, 0x31, 0x51, 0x20, 0x01, 0x00, 0x00};
-    d.color = kDmgColor[std::min(std::max(battle_effective_army(T), 0), 7)];
-    T.walk_off_x = T.walk_off_y = 0;                       // sub_45BFB prologue
+    battle_dmg_45bfb(ti, slot, fin);   // sub_45BFB: digits, y and the [65h]/[66h] reset
     return d;
 }
 
 void CombatII::battle_damage_fx_step_and_draw(std::vector<BattleDamageFx>& fx, int f,
                                               bool damage_small_font) {
-    for (BattleDamageFx& d : fx) {
-        // sub_45CCB (loc_45D15..loc_45D66): only cell 0 (f<5), cell 3 (f>=14h) or a
-        // pair of adjacent cells moves; the 24-frame wave travels through the digits.
-        if (d.ndig <= 0) {
-            // loc_45E21: "miss" alternates between y[1] and y[0] - (14h-frame)/2.
-            if (f & 1) d.digit_y[0] = d.digit_y[1];
-            else d.digit_y[0] -= (0x14 - f) / 2;
-        } else if (f < 5) {
-            d.digit_y[0] -= 2;                             // sub word_F9708[ebx],2
-        } else if (f >= 0x14) {
-            d.digit_y[3] += 2;                             // add unk_F970E[ebx],2
-        } else {
-            const int k = (f - 5) / 5;                     // 0,1,2
-            d.digit_y[k] += 2;                             // add dx,2
-            d.digit_y[k + 1] -= 2;                         // sub cx,2
-        }
-    }
-    uint8_t* bb = video_.get_backbuffer();
-    for (const BattleDamageFx& d : fx) {
-        // loc_45D6E/loc_45E4D: one cull for the whole number (x-10h, y[0]-5).
-        if (d.sx0 - 16 < 0 || d.sx0 - 16 >= 0x120) continue;
-        const int y0 = d.digit_y[0];
-        if (y0 - 5 < 0 || y0 - 5 >= 0xB2) continue;
-        if (d.ndig <= 0) {
-            // loc_45E78: an empty buffer shows "miss" with spacing 0 and the shadow at y.
-            if (damage_small_font) {
-                draw_small_text(d.sx0 + 1, y0, "miss", 0, 0);
-                draw_small_text(d.sx0, y0, "miss", d.color, 0);
-            } else if (bb && font_.is_loaded()) {
-                font_.set_text_mode(4, 0x0000, 0xFF);
-                font_.draw_string(bb, SCREEN_W, SCREEN_H, d.sx0 + 1, y0, "miss");
-                font_.set_text_mode(4, (uint16_t)(d.color << 8), 0xFF);
-                font_.draw_string(bb, SCREEN_W, SCREEN_H, d.sx0, y0, "miss");
-            }
-            continue;
-        }
-        // loc_45DA2: four 6-px cells at sx0 + 6*i; the digits are right-aligned into
-        // cells 0..3 (width index 4-ndig in sub_45BFB).
-        const int first = 4 - d.ndig;
-        char one[2] = {0, 0};
-        for (int k = 0; k < d.ndig; k++) {
-            one[0] = d.digits[k];
-            const int x = d.sx0 + 6 * (first + k), y = d.digit_y[first + k];
-            if (damage_small_font) {
-                draw_small_text(x + 1, y + 1, one, 0, 1);
-                draw_small_text(x, y, one, d.color, 1);
-            } else if (bb && font_.is_loaded()) {
-                font_.set_text_mode(4, 0x0000, 0xFF);
-                font_.draw_string(bb, SCREEN_W, SCREEN_H, x + 1, y + 1, one);
-                font_.set_text_mode(4, (uint16_t)(d.color << 8), 0xFF);
-                font_.draw_string(bb, SCREEN_W, SCREEN_H, x, y, one);
-            }
-        }
-    }
+    // sub_45CCB: every prepared slot moves its own y array first, then draws. The slots are
+    // independent, so stepping them all before the draw pass matches the per-target order.
+    for (const BattleDamageFx& d : fx) battle_dmg_45ccb_step(d.slot, f);
+    for (const BattleDamageFx& d : fx) battle_dmg_45ccb_draw(d.unit, d.slot, damage_small_font);
 }
 
 void CombatII::battle_damage_fx_prepare(int caster_index, int ti, int slot, int fin,

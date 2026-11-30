@@ -2004,19 +2004,16 @@ bool CombatII::load_scenario(const std::string& sce_filename) {
         if(cutscene_dialogues_[i].is_overlay) cutscene_dialogues_[i].portrait_id = -1;
         else cutscene_dialogues_[i].portrait_id = (int)(i % 8);
     }
-    // sub_105AD derives the FPM filename from a name embedded in the .MAP's own
-    // trailer (e.g. "IM05.PCX" -> "IM05.fpm"), not from the SCE/MAP filename.
-    // Try that first (matches the original exactly), then fall back to the old
-    // filename-guessing heuristics for maps whose trailer didn't parse.
-    bool fpm_ok = false;
+    // sub_105AD derives the FPM filename only from the name embedded in the .MAP's own
+    // trailer: it scans the 16-byte field for '.', terminates the string there and appends
+    // "fpm" (e.g. "IM05.PCX" -> "IM05.fpm"). Maps whose trailer ends after the 11 selector
+    // bytes (IM01.MAP and most town/field maps) load no FPM layer at all. The original has no
+    // filename-based fallback, so none is attempted here either; a name that fails to load is
+    // reported instead of being silently replaced by another file.
     if (map_trailer_.valid && !map_trailer_.fpm_base_name.empty()) {
-        fpm_ok = load_fpm(map_trailer_.fpm_base_name + ".FPM");
-    }
-    if (!fpm_ok) {
-        std::string base=fname; auto dot=base.find('.'); if(dot!=std::string::npos) base=base.substr(0,dot);
-        std::string fpm_cand=base+".FPM";
-        std::string map_base=map_info_.map_filename; auto mdot=map_base.find('.'); if(mdot!=std::string::npos) map_base=map_base.substr(0,mdot);
-        if(!load_fpm(fpm_cand)) load_fpm(map_base+".FPM");
+        if (!load_fpm(map_trailer_.fpm_base_name + ".FPM"))
+            fprintf(stderr, "COMBAT: FPM not loaded: %s.FPM (scenario %s)\n",
+                    map_trailer_.fpm_base_name.c_str(), sce_filename.c_str());
     }
     // ---- Script engine load (sub_5306A) ----
     // Loads the 12 slots and the bytecode that follow the SCE body (four unit groups + n*12B
