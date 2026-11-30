@@ -1,5 +1,7 @@
 // combatii_ai: AI decisions (watch/spread/WC1-WC5 target selection/chase/move) and warp.
 // Split TU of combatii.cpp; code and comments moved here unchanged.
+#include <algorithm>
+
 #include "combatii.h"
 #include "combatii_internal.h"
 #include "battle_tables.h"
@@ -3348,8 +3350,9 @@ int CombatII::battle_ai_40bfa_pick_target(int unit_index, int selected) {
 //   actor record into a free cell at x-2/x-1 or x+3/x+4 (class 5F, HP 100000,
 //   [12h] = id+10, [61h] = 0x182). Cancelled with probability 1/3.
 //   When no clone was created, cast the sprite-specific spell and apply sub_1D770 damage
-//   to the whole of armies 1/2 (the original loc_40D66). Returns true when the turn is
-//   consumed.
+//   to the whole of armies 1/2 (loc_447D9). Only camera-window targets get
+//   damage digits and a F0648 slot for the single sub_287AF pass, then sub_1ED45 runs.
+//   Returns true when the turn is consumed.
 bool CombatII::battle_ai_class_a4_4426d(int unit_index) {
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return true;
     const int boss_army = battle_effective_army(units_[(size_t)unit_index]);
@@ -3436,6 +3439,7 @@ bool CombatII::battle_ai_class_a4_4426d(int unit_index) {
 
     // ---- Spell selection (sprite 0x195 jump table) and damage to armies 1/2 ----
     const char* spell = "none";
+    int a4_hit_kind = 0;  // var_8: 1 only for the 0x19E thunder3 branch (sub_499BD(3) == 0)
     switch (spr) {
         case 0x195: spell = "f-meteo2"; break;
         case 0x196: spell = "b-hole/bolt3"; break;
@@ -3446,7 +3450,12 @@ bool CombatII::battle_ai_class_a4_4426d(int unit_index) {
         case 0x19B: spell = "sun"; break;
         case 0x19C: spell = "atomic/darkzone"; break;
         case 0x19D: spell = "f-blast/m-wind"; break;
-        case 0x19E: spell = (combat_rand(3) == 0) ? "thunder3" : "atomic"; break;
+        case 0x19E: {
+            const bool thunder = combat_rand(3) == 0;
+            spell = thunder ? "thunder3" : "atomic";
+            a4_hit_kind = thunder ? 1 : 0;
+            break;
+        }
         default: break;
     }
     if (battle_trace_)
@@ -3454,36 +3463,72 @@ bool CombatII::battle_ai_class_a4_4426d(int unit_index) {
                 units_[(size_t)unit_index].id, spr, spell);
 
     const int boss_id = units_[(size_t)unit_index].id;
-    for (int army = 1; army <= 2 && !should_exit_; ++army) {
-        std::vector<int> targets;
+
+    // loc_447D9: walk CC968 lists 0/1 (effective armies 1/2) in chain order. Every live
+    // member takes sub_1D770's damage; only the 12x12 camera window gets 45BFB/45ED2 and
+    // a dword_F0648 slot for the single sub_287AF pass.
+    std::vector<int> all_targets;
+    for (int army = 1; army <= 2; ++army) {
+        std::vector<int> bucket;
         for (size_t i = 0; i < units_.size(); ++i) {
             const auto& o = units_[i];
             if (!o.active || o.hp <= 0) continue;
             if (battle_effective_army(o) != army) continue;
-            targets.push_back((int)i);
+            bucket.push_back((int)i);
         }
-        for (int t : targets) {
-            if (should_exit_ || unit_index < 0 || (size_t)unit_index >= units_.size()) break;
-            if (t < 0 || (size_t)t >= units_.size()) continue;
-            auto& tgt = units_[(size_t)t];
-            if (!tgt.active || tgt.hp <= 0) continue;
-            const int dmg = battle_damage(unit_index, t, army, 0, 0); // sub_1D770(ebx=army, ecx=0)
-            const int new_raw = battle_hp_raw(tgt) - dmg;
-            const int new_hp = new_raw <= 0 ? 0 : (new_raw + 99) / 100;
-            const int delta = new_hp - tgt.hp;
-            tgt.hp_deficit = new_hp > 0 ? new_hp * 100 - new_raw : -new_raw;
-            if (battle_trace_)
-                fprintf(stderr, "COMBAT: A4 damage boss=%d target=%d army=%d dmg=%d hp->%d\n",
-                        boss_id, tgt.id, army, dmg, new_hp);
-            if (delta != 0) {
-                VmEvent hp; hp.type = VmEventType::Hp; hp.hp_unit = t;
-                hp.hp_delta = delta; hp.hp_dir = units_[(size_t)unit_index].facing;
-                hp.hp_killer = unit_index;
-                play_hp_change(hp);
-            }
-            if (should_exit_) break;
-            if (t < (int)units_.size() && units_[(size_t)t].active && units_[(size_t)t].hp > 0)
-                run_unit_hp_trigger(t, unit_index, 1);          // sub_53797
+        std::stable_sort(bucket.begin(), bucket.end(), [&](int a, int b) {
+            return units_[(size_t)a].list_seq < units_[(size_t)b].list_seq;
+        });
+        all_targets.insert(all_targets.end(), bucket.begin(), bucket.end());
+    }
+
+    battle_target_list_.clear();                                // dword_F0B9C+2 = 0
+    std::vector<BattleDamageFx> fx;
+    fx.reserve(all_targets.size());
+
+    for (int t : all_targets) {
+        if (should_exit_) break;
+        if (unit_index < 0 || (size_t)unit_index >= units_.size()) break;
+        if (t < 0 || (size_t)t >= units_.size()) continue;
+        auto& tgt = units_[(size_t)t];
+        if (!tgt.active || tgt.hp <= 0) continue;
+
+        const int army = battle_effective_army(tgt);
+        const int dmg = battle_damage(unit_index, t, a4_hit_kind, 1, 0); // sub_1D770(ebx=var_8, ecx=1)
+        const int tx = (int)(int8_t)tgt.x;
+        const int ty = (int)(int8_t)tgt.y;
+        const bool on_camera = tx >= cam_tile_x_ && tx < cam_tile_x_ + 12 &&
+                               ty >= cam_tile_y_ && ty < cam_tile_y_ + 12; // BA83C/BA838 + 0Ch
+        int slot = -1;
+        if (on_camera) {
+            slot = (int)battle_target_list_.size();             // dword_F0B9C count
+            BattleDamageFx d = battle_attack_fx_prepare(t, slot, dmg); // sub_45BFB
+            setup_knockback_hit(tgt, tgt.facing & 3);           // sub_45ED2([target+60h]>>24)
+            battle_target_list_.push_back(t);                   // dword_F0648[count] = target
+            if (slot == 0) battle_f0648_slot0_ = t;
+            fx.push_back(d);
+        }
+
+        const int new_raw = battle_hp_raw(tgt) - dmg;           // sub [target+48h], damage
+        const int new_hp = new_raw <= 0 ? 0 : (new_raw + 99) / 100;
+        tgt.hp = new_hp;
+        tgt.hp_deficit = new_hp > 0 ? new_hp * 100 - new_raw : -new_raw;
+        if (battle_trace_)
+            fprintf(stderr, "COMBAT: A4 damage boss=%d target=%d army=%d dmg=%d hp->%d slot=%d\n",
+                    boss_id, tgt.id, army, dmg, new_hp, slot);
+    }
+
+    battle_damage_fx_play(fx, battle_target_list_);              // sub_287AF (F0648 only)
+
+    // loc_448C8: walk armies 1/2 again. A dead unit runs sub_1DB1D and keeps its F0648
+    // slot (loc_448C8 never clears it); a survivor runs sub_53797(victim, caster, 1).
+    for (int t : all_targets) {
+        if (should_exit_) break;
+        if (t < 0 || (size_t)t >= units_.size()) continue;
+        if (units_[(size_t)t].hp <= 0) {
+            play_unit_death(t, unit_index);                     // sub_1DB1D
+        } else {
+            run_unit_hp_trigger(t, unit_index, 1);              // sub_53797(victim, caster, 1)
         }
     }
     if (unit_index >= 0 && (size_t)unit_index < units_.size())
