@@ -18,9 +18,10 @@
 //   sub_1124A / sub_135EB -> camera_center_on(tx, ty) / unit_screen_center(units_[i], x, y)
 //
 // ---- Approximations ----
-//  - pro.nsp frames 0x00..0x59 are compressed 5F3FD chunk streams (size < 4+w*h), so 56217
-//    draws them with blit_sprite_480. explosio.nsp frames 0x5A..0x66 are raw [w][h]+pixels
-//    and keep the 5EE51 path through battle_fx_blit.
+//  - pro.nsp frames 0x00..0x59 are compressed 5F3FD chunk streams; the loader keeps their
+//    bytes verbatim regardless of the size field (measured: all 90 frames have size < 4+w*h),
+//    so 56217 draws them with blit_sprite_480. explosio.nsp frames 0x5A..0x66 are raw
+//    [w][h]+pixels and keep the 5EE51 path through battle_fx_blit.
 //  - sub_5F093 (solid silhouette blit) is battle_fx_blit_silhouette; the trail colours are the
 //    three bytes at loc_2CA21+1 (0x11/0x13/0x15), indexed by trail slot.
 //  - sub_2D4EB (480-stride canvas offset) has no equivalent because the port renders straight
@@ -331,7 +332,7 @@ int CombatII::battle_fx_570a1(int unit_index, int tx, int ty, int k) {
 
     // (0) Append both tables: the original sub_1FEA4 does not clear the table.
     battle_nsp_release();
-    auto append_nsp = [&](const char* name) -> int {
+    auto append_nsp = [&](const char* name, bool force_compressed) -> int {
         const std::string path = game_path((std::string("MAGICSPR/") + name).c_str());
         FILE* fp = fopen(path.c_str(), "rb");
         if (!fp) return 0;
@@ -356,11 +357,14 @@ int CombatII::battle_fx_570a1(int unit_index, int tx, int ty, int k) {
             if (fread(buf.data(), 1, size, fp) != size) break;
             MagicFxFrame fr;
             fr.w = w; fr.h = h; fr.xo = xo; fr.yo = yo; fr.xo0 = xo; fr.yo0 = yo;
-            if (size >= 4 && size >= 4u + (uint32_t)w * h)
+            // pro.nsp frames are always 5F3FD chunk streams, whatever the size field says, so
+            // keep the whole payload. Raw frames still drop the 4-byte [w][h] header and keep
+            // exactly w*h pixels.
+            if (!force_compressed && size >= 4 && size >= 4u + (uint32_t)w * h) {
                 fr.flat.assign(buf.begin() + 4, buf.begin() + 4 + (size_t)w * h);
-            else {
-                fr.flat.assign(buf.begin(), buf.end());
-                fr.flat.resize((size_t)w * h, 0xFF);
+            } else {
+                fr.flat = std::move(buf);
+                if (fr.flat.size() < (size_t)w * h) fr.flat.resize((size_t)w * h, 0xFF);
             }
             magic_frames_.push_back(std::move(fr));
             ++added;
@@ -368,8 +372,8 @@ int CombatII::battle_fx_570a1(int unit_index, int tx, int ty, int k) {
         fclose(fp);
         return added;
     };
-    if (append_nsp("pro.nsp") <= 0) return 0;
-    append_nsp("explosio.nsp");                      // sub_1FEA4("explosio.nsp") appends to the tail
+    if (append_nsp("pro.nsp", true) <= 0) return 0;
+    append_nsp("explosio.nsp", false);               // sub_1FEA4("explosio.nsp") appends to the tail
     const int nframes = (int)magic_frames_.size();
 
     camera_center_on(tx, ty);                        // sub_1124A
@@ -387,7 +391,7 @@ int CombatII::battle_fx_570a1(int unit_index, int tx, int ty, int k) {
 
     // fx_blit_rle: sub_56217/sub_5F3FD 480-stride chunk blitter for the PRO frames
     // (0x00..0x59).  Every PRO frame is a compressed chunk stream (the loader keeps it
-    // verbatim because size < 4+w*h), so it must not go through the raw 5EE51 path.
+    // verbatim regardless of the size field), so it must not go through the raw 5EE51 path.
     auto fx_blit_rle = [&](int f, int x, int y) {
         if (f < 0 || f >= nframes) return;
         const MagicFxFrame& fr = magic_frames_[(size_t)f];

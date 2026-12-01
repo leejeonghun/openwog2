@@ -7766,20 +7766,28 @@ int CombatII::battle_spell_summon(int unit_index, int k, int row, int sprite, in
         nu.slot_hint = battle_image_slot(sprite);                     // [60h] = sub_1198D([61h])
         nu.active = true;
         nu.occupancy_hp_known = true;
+        // sub_11E04 registers the occupancy only after 21944, so the new unit must stay out of
+        // the grid-derived render set while the camera moves onto its tile.
+        nu.fx_sprite_hidden = true;
         reset_unit_pose(nu);
         nu.list_seq = battle_next_list_seq();                          // [7Bh]
         units_.push_back(nu);
         battle_wc1_occupancy_preserve_or_close("summon");
+        const int spawn_index = (int)units_.size() - 1;
         // sub_299DA: 1124A -> 10971/10988(+0Ch) -> sub_21944(recall.nsp), same table as
         // 3C548/4426D.  The NSP/SSP setup already ran once before the loop (29F4D).
         if (summon_nsp) {
-            const int spawn_index = (int)units_.size() - 1;
             camera_center_on((int)(int8_t)units_.back().x,
                              (int)(int8_t)units_.back().y);   // sub_1124A
             battle_fx_21944(spawn_index, (int)(int8_t)units_.back().x,
                             (int)(int8_t)units_.back().y, 0);
-            if (should_exit_) { battle_nsp_release(); return 0; }
+            if (should_exit_) {
+                units_[(size_t)spawn_index].fx_sprite_hidden = false;
+                battle_nsp_release();
+                return 0;
+            }
         }
+        units_[(size_t)spawn_index].fx_sprite_hidden = false;          // sub_11E04
         ++spawned;
         if (battle_trace_)
             fprintf(stderr, "COMBAT: summon unit=%d id=%d class=%d row=%d sprite=%d at=(%d,%d) hp=%d (sub_29F4D/299DA)\n",
@@ -8600,6 +8608,9 @@ int CombatII::battle_item_3c548(int unit_index, int form) {
     // sub_1198D([+61h]) -> [+60h] after the form change (ASM 59344-59348). The port has no
     // image-slot refcount, but [60h] is part of the qsv 0x88 record and of the 21944 argument.
     u.slot_hint = battle_image_slot((int16_t)(uint16_t)u.sprite_type);
+    // sub_11EE4 released this unit's tile earlier; sub_11E04 only re-occupies it after 21944,
+    // so the transformed unit must not be drawn while the camera moves.
+    u.fx_sprite_hidden = true;
     camera_center_on((int)(int8_t)u.x, (int)(int8_t)u.y);                   // sub_1124A
     battle_wc1_occupancy_preserve_or_close("recall transform");             // sub_11EE4/119B6/1198D/11E04 (large-sprite occupancy)
     // Presentation: 61147(1) -> 1124A -> 10971/10988(+0Ch) -> 1FEA4("recall.nsp") ->
@@ -8614,8 +8625,12 @@ int CombatII::battle_item_3c548(int unit_index, int form) {
         battle_fx_21944(unit_index, (int)(int8_t)u.x, (int)(int8_t)u.y,
                         (int)u.slot_hint);                                  // sub_21944
         battle_nsp_release();                                               // sub_1FFCD
-        if (should_exit_) return 1;
+        if (should_exit_) {
+            u.fx_sprite_hidden = false;
+            return 1;
+        }
     }
+    u.fx_sprite_hidden = false;                                             // sub_11E04
     reset_unit_pose(u);                                                     // sub_12124
     present_cutscene_frame();                                               // sub_45559
     if (battle_trace_)

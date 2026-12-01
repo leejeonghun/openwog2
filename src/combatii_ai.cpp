@@ -3425,6 +3425,9 @@ bool CombatII::battle_ai_class_a4_4426d(int unit_index) {
             nu.list_seq = battle_next_list_seq();               // sub_1134F
             nu.active = true;
             nu.occupancy_hp_known = true;
+            // sub_11E04 registers the clone in CC998 after 21944, so it must stay out of the
+            // grid-derived render and occupancy set while the camera moves onto its tile.
+            nu.fx_sprite_hidden = true;
             units_.push_back(nu);
             const int clone_index = (int)units_.size() - 1;
             battle_wc1_occupancy_preserve_or_close("A4 clone");
@@ -3439,6 +3442,7 @@ bool CombatII::battle_ai_class_a4_4426d(int unit_index) {
                 battle_fx_21944(clone_index, nx, by, (int)nu.slot_hint);
                 battle_nsp_release();
             }
+            units_[(size_t)clone_index].fx_sprite_hidden = false; // sub_11E04
             present_cutscene_frame();                           // sub_45559
             clone_made = true;
             if (battle_trace_)
@@ -3574,6 +3578,13 @@ bool CombatII::battle_ai_class_a4_4426d(int unit_index) {
     battle_target_list_.clear();                                // dword_F0B9C+2 = 0
     std::vector<BattleDamageFx> fx;
     fx.reserve(all_targets.size());
+    // The original subtracts HP inside the loop (loc_448A0), but the CC998 occupancy grid is
+    // only cleared later by sub_1DB1D, so a target that dies in this sweep still blocks and
+    // contributes to the neighbour defence of the targets that follow it. Defer the writes so
+    // battle_damage's occupancy scan (battle_cc998_occupant skips hp <= 0) sees the same grid.
+    struct PendingHp { int index; int hp; int deficit; };
+    std::vector<PendingHp> pending_hp;
+    pending_hp.reserve(all_targets.size());
 
     for (int t : all_targets) {
         if (should_exit_) break;
@@ -3598,13 +3609,18 @@ bool CombatII::battle_ai_class_a4_4426d(int unit_index) {
             fx.push_back(d);
         }
 
-        const int new_raw = battle_hp_raw(tgt) - dmg;           // sub [target+48h], damage
+        const int new_raw = battle_hp_raw(tgt) - dmg;           // loc_448A0: sub [target+48h],ecx
         const int new_hp = new_raw <= 0 ? 0 : (new_raw + 99) / 100;
-        tgt.hp = new_hp;
-        tgt.hp_deficit = new_hp > 0 ? new_hp * 100 - new_raw : -new_raw;
+        pending_hp.push_back({t, new_hp, new_hp > 0 ? new_hp * 100 - new_raw : -new_raw});
         if (battle_trace_)
             fprintf(stderr, "COMBAT: A4 damage boss=%d target=%d army=%d dmg=%d hp->%d slot=%d\n",
                     boss_id, tgt.id, army, dmg, new_hp, slot);
+    }
+
+    for (const PendingHp& p : pending_hp) {
+        if (p.index < 0 || (size_t)p.index >= units_.size()) continue;
+        units_[(size_t)p.index].hp = p.hp;
+        units_[(size_t)p.index].hp_deficit = p.deficit;
     }
 
     battle_damage_fx_play(fx, battle_target_list_);              // sub_287AF (F0648 only)
