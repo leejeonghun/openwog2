@@ -4,6 +4,7 @@
 // combatii_fx_fire.cpp:
 //   sub_1FEA4           -> battle_nsp_load("<file>.nsp"); appending uses the local lambda here
 //   sub_1FFFE / sub_5EE51 -> battle_fx_blit(frame, x + frame.xo, y + frame.yo)
+//   sub_56217 / sub_5F3FD -> blit_sprite_480(x + frame.xo, y + frame.yo, chunk stream)
 //   sub_5F305 / sub_5F29D -> battle_fx_blit_tinted / battle_fx_blit_tinted_unclipped
 //   sub_454B3           -> battle_fx_454b3() (world + fall-through sub_454D5)
 //   sub_454B3 + sub_5E9E8 -> battle_fx_present_454b3()
@@ -17,8 +18,9 @@
 //   sub_1124A / sub_135EB -> camera_center_on(tx, ty) / unit_screen_center(units_[i], x, y)
 //
 // ---- Approximations ----
-//  - sub_56217(x, y, entry) blits at (x + entry[4], y + entry[6]); fx_blit_f does the same by
-//    adding the frame's xo/yo.
+//  - pro.nsp frames 0x00..0x59 are compressed 5F3FD chunk streams (size < 4+w*h), so 56217
+//    draws them with blit_sprite_480. explosio.nsp frames 0x5A..0x66 are raw [w][h]+pixels
+//    and keep the 5EE51 path through battle_fx_blit.
 //  - sub_5F093 (solid silhouette blit) is battle_fx_blit_silhouette; the trail colours are the
 //    three bytes at loc_2CA21+1 (0x11/0x13/0x15), indexed by trail slot.
 //  - sub_2D4EB (480-stride canvas offset) has no equivalent because the port renders straight
@@ -375,11 +377,21 @@ int CombatII::battle_fx_570a1(int unit_index, int tx, int ty, int k) {
     int cx = 0, cy = 0;
     unit_screen_center(u, cx, cy);                   // sub_135EB
 
-    // fx_blit_f: sub_56217(x, y, entry) blits at (x + entry[4], y + entry[6]).
+    // fx_blit_f: raw [w][h]+pixels blitter (sub_5EE51). Used for the EXPLOSIO spark
+    // frames (0x5A..0x66); their data is a plain 4-byte [w][h] header plus pixels.
     auto fx_blit_f = [&](int f, int x, int y) {
         if (f < 0 || f >= nframes) return;
         const MagicFxFrame& fr = magic_frames_[(size_t)f];
         battle_fx_blit(f, x + fr.xo, y + fr.yo);
+    };
+
+    // fx_blit_rle: sub_56217/sub_5F3FD 480-stride chunk blitter for the PRO frames
+    // (0x00..0x59).  Every PRO frame is a compressed chunk stream (the loader keeps it
+    // verbatim because size < 4+w*h), so it must not go through the raw 5EE51 path.
+    auto fx_blit_rle = [&](int f, int x, int y) {
+        if (f < 0 || f >= nframes) return;
+        const MagicFxFrame& fr = magic_frames_[(size_t)f];
+        blit_sprite_480(x + fr.xo, y + fr.yo, fr.flat.data());
     };
 
     // (1) Place the two frames at (0..0x140, 0x64) and sweep right.
@@ -397,8 +409,8 @@ int CombatII::battle_fx_570a1(int unit_index, int tx, int ty, int k) {
         if (should_exit_) break;
         battle_fx_454b3();                           // sub_454B3 (world + fall-through sub_454D5)
         const int p = ((sweep_i++ / 2) % 7);         // `sub eax,edx; sar 1; idiv 7`
-        fx_blit_f(0x53 + p, x, 0x64);                // sub_56217
-        fx_blit_f(0x4C + p, back_x, 0x64);           // sub_56217 (second x)
+        fx_blit_rle(0x53 + p, x, 0x64);              // sub_56217
+        fx_blit_rle(0x4C + p, back_x, 0x64);         // sub_56217 (second x)
         back_x -= 4;                                 // sub ebx,4
         battle_fx_present_454d5();                   // sub_454D5 + sub_5E9E8 (second overlay)
         wait_game_tick();                            // 499E4
@@ -435,7 +447,7 @@ int CombatII::battle_fx_570a1(int unit_index, int tx, int ty, int k) {
                 }
                 continue;
             }
-            fx_blit_f(p.base + p.frame, p.x, p.y);       // sub_1FFFE(base + frame)
+            fx_blit_f(p.base + p.frame, p.x, p.y);       // EXPLOSIO raw frame (5EE51)
             ++p.frame;
             if (p.frame == p.cycle) {                    // cycle end: switch off and count
                 pro_kill(i);
@@ -445,6 +457,9 @@ int CombatII::battle_fx_570a1(int unit_index, int tx, int ty, int k) {
                 }
             }
         }
+        // The explosio sparks are queued by battle_fx_blit; flush them here so the PRO
+        // trails drawn below cover them, matching loc_57422 (56217) before loc_57361.
+        battle_fx_flush();
         if (kills > 0x1F4) done = true;                  // loc_5734F
         if (!done) {
             // loc_57361: slots 0x50..0x59, four-direction columns (no kill count).
@@ -460,7 +475,7 @@ int CombatII::battle_fx_570a1(int unit_index, int tx, int ty, int k) {
                     }
                     continue;
                 }
-                fx_blit_f(p.base + p.frame, p.x, p.y);   // sub_56217
+                fx_blit_rle(p.base + p.frame, p.x, p.y); // sub_56217
                 ++p.frame;
                 if (p.frame == p.cycle) pro_kill(i);     // no count
             }
@@ -479,14 +494,14 @@ int CombatII::battle_fx_570a1(int unit_index, int tx, int ty, int k) {
                     }
                     continue;
                 }
-                fx_blit_f(p.base + p.frame, p.x, p.y);   // sub_56217
+                fx_blit_rle(p.base + p.frame, p.x, p.y); // sub_56217
                 ++p.frame;
                 if (p.frame == p.cycle) pro_kill(i);     // no count
             }
             // loc_57591: the two fixed sprites are drawn last, over every particle.
             for (int i = 0x4E; i < 0x50 && !should_exit_; ++i) {
                 ProParticle& p = g_pro[i];
-                fx_blit_f(p.base + p.frame, p.x, p.y);   // sub_56217
+                fx_blit_rle(p.base + p.frame, p.x, p.y); // sub_56217
                 ++p.frame;
                 if (p.frame >= p.cycle) p.frame = 0;
             }
@@ -505,7 +520,7 @@ int CombatII::battle_fx_570a1(int unit_index, int tx, int ty, int k) {
         render_battle_map();                                 // sub_10AEB + sub_12BEE
         for (int i = 0x4E; i < 0x50; ++i) {
             ProParticle& p = g_pro[i];
-            fx_blit_f(p.base + p.frame, p.x, p.y);
+            fx_blit_rle(p.base + p.frame, p.x, p.y);
             ++p.frame;
             if (p.frame >= p.cycle) p.frame = 0;
         }
@@ -529,8 +544,8 @@ int CombatII::battle_fx_570a1(int unit_index, int tx, int ty, int k) {
         battle_fx_454b3();                               // sub_454B3 (world + fall-through sub_454D5)
         const int i = back_i++;
         const int p = ((i / 2) % 7);
-        fx_blit_f(0x53 + p, x, 0x64);
-        fx_blit_f(0x4C + p, 0x140 + i * 4, 0x64);        // di: 0x140, 0x144, ...
+        fx_blit_rle(0x53 + p, x, 0x64);
+        fx_blit_rle(0x4C + p, 0x140 + i * 4, 0x64);      // di: 0x140, 0x144, ...
         battle_fx_present_454d5();                       // sub_454D5 + sub_5E9E8 (second overlay)
         wait_game_tick();                                // 499E4
     }
