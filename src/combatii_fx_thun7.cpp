@@ -18,8 +18,9 @@
 // in sub_58C87/sub_58E95; the port maps it to cam_fine_x_ = +-1 (+-5 in sub_592B0).
 //
 // Port mapping: sub_1FEA4 -> battle_nsp_load, sub_1FFCD -> battle_nsp_release,
-//   sub_1FFFE/sub_5EE51/sub_5EFB9 -> battle_fx_blit (the frame +4/+6 offsets are added
-//   at the call site; the renderer drops off-screen pixels like sub_5EFB9),
+//   sub_5EFB9 -> battle_fx_blit_clipped (the frame +4/+6 offsets are added at the
+//   call site; every sprite in these three drivers goes through the clipped 5EFB9
+//   blitter, so columns 319 and row 199 are never written),
 //   sub_454B3+sub_5E9E8 -> battle_fx_present, sub_499E4 -> wait_game_tick,
 //   sub_1033B -> game_timer_set, sub_499BD/rand_ -> combat_rand, sub_4F4CD -> sfx,
 //   sub_103A8/sub_103A0 -> weather_tick_enabled_, sub_44D6E -> battle_dim_row0_,
@@ -118,7 +119,7 @@ int CombatII::battle_fx_58c87(int unit_index, int tx, int ty, int k) {
             const int f = thun7_particle_frame(l);
             if (f >= nframes) continue;
             const MagicFxFrame& fr = magic_frames_[(size_t)f];
-            battle_fx_blit(f, px[i] + fr.xo, py[i] + fr.yo);                // sub_5EFB9
+            battle_fx_blit_clipped(f, px[i] + fr.xo, py[i] + fr.yo);        // sub_5EFB9
         }
     };
 
@@ -215,7 +216,7 @@ int CombatII::battle_fx_58e95(int unit_index, int tx, int ty, int k) {
             const int f = thun7_particle_frame(l);
             if (f >= nframes) continue;
             const MagicFxFrame& fr = magic_frames_[(size_t)f];
-            battle_fx_blit(f, px[i] + fr.xo, py[i] + fr.yo);                // sub_5EFB9
+            battle_fx_blit_clipped(f, px[i] + fr.xo, py[i] + fr.yo);        // sub_5EFB9
         }
     };
 
@@ -250,18 +251,18 @@ int CombatII::battle_fx_58e95(int unit_index, int tx, int ty, int k) {
             const int fa = t3 + 3, fb = t3 + 6, fc = t3 + 9;                // lea (t%3)+3 / +6 / +9
             if (fa < nframes) {
                 const MagicFxFrame& fr = magic_frames_[(size_t)fa];
-                battle_fx_blit(fa, beam_a_x + fr.xo, beam_a_y_drift + fr.yo);
+                battle_fx_blit_clipped(fa, beam_a_x + fr.xo, beam_a_y_drift + fr.yo); // sub_5EFB9
             }
             beam_a_x -= 0x0C;                                               // sub var_30,0Ch
             if (fb < nframes) {
                 const MagicFxFrame& fr = magic_frames_[(size_t)fb];
-                battle_fx_blit(fb, beam_b_x + fr.xo, beam_b_y + fr.yo);
+                battle_fx_blit_clipped(fb, beam_b_x + fr.xo, beam_b_y + fr.yo); // sub_5EFB9
             }
             beam_b_x -= 0x10;                                           // sub var_28,10h
             beam_b_y -= 0x10;                                           // sub var_20,10h
             if (fc < nframes) {
                 const MagicFxFrame& fr = magic_frames_[(size_t)fc];
-                battle_fx_blit(fc, beam_c_x + fr.xo, beam_c_y + fr.yo);
+                battle_fx_blit_clipped(fc, beam_c_x + fr.xo, beam_c_y + fr.yo); // sub_5EFB9
             }
             beam_a_y_drift += 0x18;                                         // add edi,18h
             beam_c_x += 0x20;                                               // var_24 += 20h
@@ -341,7 +342,7 @@ int CombatII::battle_fx_592b0(int unit_index, int tx, int ty, int k) {
             const int f = thun7_particle_frame(l);
             if (f >= nframes) continue;
             const MagicFxFrame& fr = magic_frames_[(size_t)f];
-            battle_fx_blit(f, px[i] + fr.xo, py[i] + fr.yo);                // sub_5EFB9
+            battle_fx_blit_clipped(f, px[i] + fr.xo, py[i] + fr.yo);        // sub_5EFB9
         }
     };
 
@@ -370,7 +371,7 @@ int CombatII::battle_fx_592b0(int unit_index, int tx, int ty, int k) {
             const int f = (beam_life > 8) ? 3 : (beam_life > 4 ? 4 : 5);
             if (f < nframes) {
                 const MagicFxFrame& fr = magic_frames_[(size_t)f];
-                battle_fx_blit(f, beam_x + fr.xo, beam_y + fr.yo);         // sub_5EFB9
+                battle_fx_blit_clipped(f, beam_x + fr.xo, beam_y + fr.yo); // sub_5EFB9
             }
             cam_fine_x_ = (beam_life % 2 == 0) ? 5 : -5;                    // dword_BA838 = 5/-5
             if (beam_life == 9) {                                           // loc_59569

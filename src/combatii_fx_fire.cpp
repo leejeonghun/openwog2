@@ -19,8 +19,8 @@
 //  - sub_10AEB/sub_12BEE map passes use render_battle_map(); loops that start at 454B3 and end
 //    with 5E9E8 use battle_fx_present_454b3(), and their 454D5+5E9E8 tails use
 //    battle_fx_present_454d5().
-//  - sub_56102/sub_561F4/sub_5EFB9/sub_5F29D (frame offsets and the 480-stride blitter) are
-//    replaced by battle_fx_blit with the frame's xo/yo added (dx_draw_off).
+//  - sub_1FFFE/sub_5EE51 map to battle_fx_blit; sub_56102 (sub_5EFB9) maps to
+//    battle_fx_blit_clipped, with the frame's xo/yo added at the call site.
 //  - 1FEA4 appends to the table instead of replacing it: 56BD4 loads explosio(0..12), then
 //    firestor(13..89), then hellfire(90..) and keeps base 0/0x0D/0x5A, so this file uses
 //    fx_append_nsp, the appending variant of the same parser, instead of battle_nsp_load.
@@ -436,10 +436,10 @@ int CombatII::battle_fx_57766(int unit_index, int tx, int ty, int k) {
     game_timer_set(3);                               // sub_1033B(3)
     int dead = 0, ticks = 3;                         // ASM var_8 starts at 3 -> 32h at frame 2
     bool no_more = false;
-    auto draw_off = [&](int frame, int x, int y) {    // sub_56102 (adds the frame xo/yo)
+    auto draw_off = [&](int frame, int x, int y) {    // sub_56102 -> sub_5EFB9
         if (frame < 0 || (size_t)frame >= magic_frames_.size()) return;
-        battle_fx_blit(frame, x + magic_frames_[(size_t)frame].xo,
-                       y + magic_frames_[(size_t)frame].yo);
+        battle_fx_blit_clipped(frame, x + magic_frames_[(size_t)frame].xo,
+                               y + magic_frames_[(size_t)frame].yo);
     };
     for (int guard = 0; guard < 0x4000 && !should_exit_; ++guard) {
         // Advance the period frame of slots 0x0A..0x0D
@@ -519,10 +519,10 @@ int CombatII::battle_fx_57ac4(int unit_index, int tx, int ty, int k) {
     game_timer_set(3);                               // sub_1033B(3)
     int dead = 0, ticks = 3;                         // ASM var_8 starts at 3 -> 32h at frame 2
     bool no_more = false;
-    auto draw_off = [&](int frame, int x, int y) {    // sub_56102
+    auto draw_off = [&](int frame, int x, int y) {    // sub_56102 -> sub_5EFB9
         if (frame < 0 || (size_t)frame >= magic_frames_.size()) return;
-        battle_fx_blit(frame, x + magic_frames_[(size_t)frame].xo,
-                       y + magic_frames_[(size_t)frame].yo);
+        battle_fx_blit_clipped(frame, x + magic_frames_[(size_t)frame].xo,
+                               y + magic_frames_[(size_t)frame].yo);
     };
     for (int guard = 0; guard < 0x4000 && !should_exit_; ++guard) {
         for (int i = 0x0A; i < 0x0E; ++i) {
@@ -626,10 +626,10 @@ int CombatII::battle_fx_57f18(int unit_index, int tx, int ty, int k) {
     sfx(0x33);                                       // 4F4CD(33)
     int dead = 0, ticks = 0;
     bool no_more = false;
-    auto draw_off = [&](int frame, int x, int y) {    // sub_56102/sub_561F4
+    auto draw_off = [&](int frame, int x, int y) {    // sub_56102 -> sub_5EFB9
         if (frame < 0 || (size_t)frame >= magic_frames_.size()) return;
-        battle_fx_blit(frame, x + magic_frames_[(size_t)frame].xo,
-                       y + magic_frames_[(size_t)frame].yo);
+        battle_fx_blit_clipped(frame, x + magic_frames_[(size_t)frame].xo,
+                               y + magic_frames_[(size_t)frame].yo);
     };
     for (int guard = 0; guard < 0x6000 && !should_exit_; ++guard) {
         wait_retrace(1);                           // sub_562C1 -> sub_5FD1C -> sub_5E943
