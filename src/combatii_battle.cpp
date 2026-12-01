@@ -13258,7 +13258,8 @@ void CombatII::battle_damage_fx_step_and_draw(std::vector<BattleDamageFx>& fx, i
 }
 
 void CombatII::battle_damage_fx_prepare(int caster_index, int ti, int slot, int fin,
-                                        std::vector<BattleDamageFx>& fx) {
+                                        std::vector<BattleDamageFx>& fx,
+                                        int record_slot, bool apply_knockback) {
     if (caster_index < 0 || (size_t)caster_index >= units_.size()) return;
     if (ti < 0 || (size_t)ti >= units_.size()) return;
     auto& A = units_[(size_t)caster_index];
@@ -13270,10 +13271,15 @@ void CombatII::battle_damage_fx_prepare(int caster_index, int ti, int slot, int 
     const int new_hp = new_raw <= 0 ? 0 : (new_raw + 99) / 100;
     if (battle_trace_) fprintf(stderr, "COMBAT: damage fx unit=%d -> target=%d final=%d hp_raw %d->%d\n",
                                 A.id, T.id, fin, old_raw, new_raw);
-    BattleDamageFx d = battle_attack_fx_prepare(ti, slot, fin);
+    // 45BFB and 45ED2 index their global slot arrays with ebx, while 45CCB/45F29 play back
+    // with the F0648 index. Callers that pass a record slot therefore keep the playback slot
+    // separate (sub_34C48 records everything in slot 0 but plays slot i for target i).
+    const int write_slot = (record_slot >= 0) ? record_slot : slot;
+    BattleDamageFx d = battle_attack_fx_prepare(ti, write_slot, fin);
+    d.slot = slot;                                         // 45CCB/45F29 playback slot
     T.hp = new_hp;
     T.hp_deficit = new_hp > 0 ? new_hp * 100 - new_raw : -new_raw; // exact [+48h] after the subtract
-    setup_knockback_hit(T, A.facing & 3);                  // sub_45ED2
+    if (apply_knockback) setup_knockback_hit(T, A.facing & 3); // sub_45ED2
     fx.push_back(d);
 }
 
@@ -13482,7 +13488,11 @@ int CombatII::battle_weapon_34c48(int unit_index) {
         const int fin = battle_weapon_2caca(unit_index, tmp);
         if (battle_trace_) fprintf(stderr, "COMBAT: 34c48 unit=%d -> target=%d base=%d tmp=%d final=%d\n",
                                     A.id, T.id, base, tmp, fin);
-        battle_damage_fx_prepare(unit_index, ti, (int)slot, fin, fx); // 45BFB + [48h] -= fin + 45ED2
+        // loc_354CA passes ebx=0 to 45BFB/45ED2 for every target, but sub_287AF plays slot i
+        // for the i-th target. Slot 0 therefore keeps the last target's number, and only the
+        // slot-0 (first) target applies the recorded knockback.
+        battle_damage_fx_prepare(unit_index, ti, (int)slot, fin, fx, 0, false);
+        if (slot == 0) setup_knockback_hit(T, A.facing & 3); // sub_45ED2(ebx=0)
     }
     battle_damage_fx_play(fx, targets);                     // sub_287AF + 12124
     battle_damage_fx_triggers(targets, unit_index);         // sub_1ED45(caster)
