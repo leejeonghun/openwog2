@@ -99,7 +99,7 @@ void pro_kill(int idx) {
 // Coordinates: sub_10971/10988 already include the +4 tile anchor and the callers add 0Ch to
 // both axes, so the port uses those raw values instead of unit_screen_center's sprite centre.
 int CombatII::battle_fx_21944(int unit_index, int tx, int ty, int k) {
-    (void)k;
+    (void)tx; (void)ty; (void)k;
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return 0;
     auto& u = units_[(size_t)unit_index];
     uint8_t raw[13] = {};
@@ -128,7 +128,7 @@ int CombatII::battle_fx_21944(int unit_index, int tx, int ty, int k) {
         ~ActiveGuard() { a = v; }
     } active_guard(u.active, was_active);
 
-    camera_center_on(tx, ty);                        // camera already set by 299DA/3C548/4426D
+    // sub_21944 has no sub_1124A: 299DA/3C548/4426D centre the camera before the call.
     // sub_10971: (x - camX) * 18h + camFineX + 4; sub_10988: (y - camY) * 10h + camFineY + 4.
     const int raw_x = ((int)(int8_t)u.x - cam_tile_x_) * 24 + cam_fine_x_ + 4 + 0x0C;
     const int raw_y = ((int)(int8_t)u.y - cam_tile_y_) * 16 + cam_fine_y_ + 4 + 0x0C;

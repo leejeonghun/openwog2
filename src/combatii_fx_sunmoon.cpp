@@ -368,9 +368,8 @@ int CombatII::battle_fx_5a566(int unit_index, int tx, int ty, int k) {
     weather_tick_enabled_ = false;                             // sub_103A8 (right after 1FEA4)
     const int nframes = (int)magic_frames_.size();
     auto& caster = units_[(size_t)unit_index];
-    // 1124A comes from the caller's 28889 announce path, not from 5A566. Kept for direct
-    // driver calls; it is a no-op when the caller has already centred the camera.
-    camera_center_on((int)(int8_t)caster.x, (int)(int8_t)caster.y);
+    // sub_5A566 has no sub_1124A: the camera comes from the caller (28889 announce or
+    // 4426D loc_44530). Centring here would present one extra frame.
     int ax = 0, ay = 0;
     sunmoon_anchor(caster, cam_tile_x_, cam_tile_y_, cam_fine_x_, cam_fine_y_, ax, ay);
 

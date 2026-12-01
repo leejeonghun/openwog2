@@ -3383,7 +3383,7 @@ bool CombatII::battle_ai_class_a4_4426d(int unit_index) {
             const int boss_id = units_[(size_t)unit_index].id;
             CombatUnitPlacement nu = units_[(size_t)unit_index]; // memcpy 0x88
             nu.x = nx; nu.y = by;
-            nu.name = "\xBA\xD0\xBD\xC5";                        // "clone" (replaces aNbOb_0)
+            nu.name = "\xAD\xA1 \xD1\xC5 \xAE\x81";              // Johab "소환수" (0x77BFA)
             nu.combat_class = 0x5F;                             // [11h]=5Fh
             nu.unit_kind_0d = 1;                                // [0Dh]=1
             nu.combat_str_40 = 0x78;                            // [40h]=78h
@@ -3426,8 +3426,19 @@ bool CombatII::battle_ai_class_a4_4426d(int unit_index) {
             nu.active = true;
             nu.occupancy_hp_known = true;
             units_.push_back(nu);
+            const int clone_index = (int)units_.size() - 1;
             battle_wc1_occupancy_preserve_or_close("A4 clone");
             camera_center_on(nx, by);                           // sub_1124A
+            // 61147(1,1Eh) -> 1124A -> 10971/10988(+0Ch) -> 1FEA4("recall.nsp") ->
+            //   4F460("regen.ssp",32h) / 4F460("summon.ssp",33h) -> 21944 -> 1FFCD ->
+            //   11E04 -> 61115 -> 45559. 61147/61115 are the tint LUT setup/restore; the
+            //   shared 21944 driver covers the tinted blits.
+            if (battle_nsp_load("recall.nsp")) {
+                battle_ssp_play("regen.ssp", 0x32);
+                battle_ssp_play("summon.ssp", 0x33);
+                battle_fx_21944(clone_index, nx, by, (int)nu.slot_hint);
+                battle_nsp_release();
+            }
             present_cutscene_frame();                           // sub_45559
             clone_made = true;
             if (battle_trace_)

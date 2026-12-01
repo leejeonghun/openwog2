@@ -110,7 +110,6 @@ int CombatII::battle_fx_26c9a(int unit_index, int tx, int ty, int k) {
 //   1FFCD releases the table at the end.
 //   5F611/5F570 are ported in combatii_fx_gfx.cpp as battle_fx_blit_scaled.
 int CombatII::battle_fx_26e1f(int unit_index, int tx, int ty, int k, int cam_x, int cam_y) {
-    (void)tx; (void)ty;
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return 0;
     if (!battle_nsp_load("b_hole.nsp") || magic_frames_.empty()) return 0;
     const int nframes = (int)magic_frames_.size();
@@ -125,17 +124,11 @@ int CombatII::battle_fx_26e1f(int unit_index, int tx, int ty, int k, int cam_x, 
 
     // sub_1124A centers on eax/edx (the 2C566 target tile; sub_4426D passes a fixed
     // 11h/13h). The same tile feeds sub_10971+0Ch / sub_10988+4 for the effect centre.
-    const bool fixed_centre = (cam_x >= 0 && cam_y >= 0);
-    const int camx = fixed_centre ? cam_x : (int)(int8_t)units_[(size_t)unit_index].x;
-    const int camy = fixed_centre ? cam_y : (int)(int8_t)units_[(size_t)unit_index].y;
-    int cx = 0, cy = 0;
-    if (!fixed_centre)
-        unit_screen_center(units_[(size_t)unit_index], cx, cy);    // sub_135EB (caster)
+    const int camx = (cam_x >= 0) ? cam_x : tx;
+    const int camy = (cam_y >= 0) ? cam_y : ty;
     camera_center_on(camx, camy);                                  // sub_1124A
-    if (fixed_centre) {
-        cx = (camx - cam_tile_x_) * TOWN_TILE_W + cam_fine_x_ + TILE_ANCHOR_X + 0x0C;
-        cy = (camy - cam_tile_y_) * TOWN_TILE_H + cam_fine_y_ + TILE_ANCHOR_Y + 4;
-    }
+    const int cx = (camx - cam_tile_x_) * TOWN_TILE_W + cam_fine_x_ + TILE_ANCHOR_X + 0x0C;
+    const int cy = (camy - cam_tile_y_) * TOWN_TILE_H + cam_fine_y_ + TILE_ANCHOR_Y + 4;
     // dword_F0E72: every blob phase draws table entry 16 (dword_F0E6C/F0E6E are its +2/+4).
     const int blob_frame = std::min(nframes - 1, 0x10);
 

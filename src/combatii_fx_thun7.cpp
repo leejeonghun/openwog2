@@ -75,7 +75,7 @@ int CombatII::battle_fx_58c87(int unit_index, int tx, int ty, int k) {
     if (!battle_nsp_load("thun7.nsp") || magic_frames_.empty()) return 0;   // sub_1FEA4
     weather_tick_enabled_ = false;                                          // sub_103A8
     camera_center_on(tx, ty);                                               // sub_1124A
-    const int caster_army = units_[(size_t)unit_index].army;                // caller's ebx
+    const int caster_army = battle_effective_army(units_[(size_t)unit_index]); // caller's ebx = byte +0Eh
 
     // 12x12 tile scan: collect hostile units (sub_585B1 -> sub_11DB2 + sub_1201D).
     //   The original accumulates into word_F13AA (count) and dword_F0BA8[] (list),
@@ -168,7 +168,7 @@ int CombatII::battle_fx_58e95(int unit_index, int tx, int ty, int k) {
     if (!battle_nsp_load("thun72.nsp") || magic_frames_.empty()) return 0;  // sub_1FEA4
     weather_tick_enabled_ = false;                                          // sub_103A8
     camera_center_on(tx, ty);                                               // sub_1124A
-    const int caster_army = units_[(size_t)unit_index].army;
+    const int caster_army = battle_effective_army(units_[(size_t)unit_index]);
 
     std::vector<int> hit;
     for (int cy = cam_tile_y_; cy < cam_tile_y_ + 0x0C; ++cy) {
@@ -301,7 +301,7 @@ int CombatII::battle_fx_592b0(int unit_index, int tx, int ty, int k) {
     if (!battle_nsp_load("thun73.nsp") || magic_frames_.empty()) return 0;  // sub_1FEA4
     weather_tick_enabled_ = false;                                          // sub_103A8
     camera_center_on(tx, ty);                                               // sub_1124A
-    const int caster_army = units_[(size_t)unit_index].army;
+    const int caster_army = battle_effective_army(units_[(size_t)unit_index]);
 
     std::vector<int> hit;
     for (int cy = cam_tile_y_; cy < cam_tile_y_ + 0x0C; ++cy) {

@@ -7774,6 +7774,8 @@ int CombatII::battle_spell_summon(int unit_index, int k, int row, int sprite, in
         // 3C548/4426D.  The NSP/SSP setup already ran once before the loop (29F4D).
         if (summon_nsp) {
             const int spawn_index = (int)units_.size() - 1;
+            camera_center_on((int)(int8_t)units_.back().x,
+                             (int)(int8_t)units_.back().y);   // sub_1124A
             battle_fx_21944(spawn_index, (int)(int8_t)units_.back().x,
                             (int)(int8_t)units_.back().y, 0);
             if (should_exit_) { battle_nsp_release(); return 0; }
