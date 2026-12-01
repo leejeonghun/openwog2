@@ -50,7 +50,10 @@ inline int fx_gfx_word(const uint8_t* p) { return (int)(p[0] | (p[1] << 8)); }
 //     - Column: for every source column it writes the same pixel until acc_x >= 0 (at least
 //       once), then does acc_x -= step and acc_x -= 100000 before moving to the next column.
 //     - Row: the same rule decides how many destination rows each source row covers.
-//   The total pixel count does not match the target size exactly (original rounding).
+//   The loop runs for all w source columns and h source rows without clamping to dst_w/dst_h:
+//   because acc_x/acc_y retains -100000 plus the pre-threshold remainder on each source step,
+//   total output spans roughly (dst_w + w) x (dst_h + h), matching the callers' -(dst/2) + xo
+//   centring.
 void CombatII::blit_scale_expand(int x, int y, const uint8_t* data, int dst_w, int dst_h) {
     if (!data || dst_w <= 0 || dst_h <= 0) return;
     uint8_t* bb = video_.get_backbuffer();
@@ -59,40 +62,38 @@ void CombatII::blit_scale_expand(int x, int y, const uint8_t* data, int dst_w, i
     const int h = fx_gfx_word(data + 2);
     if (w <= 0 || h <= 0 || w > SCREEN_W || h > SCREEN_H) return;
     const uint8_t* src = data + 4;
-    const int step_x = w * 100000 / dst_w;      // var_4
-    const int step_y = h * 100000 / dst_h;      // var_8
+    const uint32_t dh = (uint32_t)(dst_h & 0xFFFF);
+    if (dh == 0) return;
+    const int32_t step_x = (int32_t)((uint32_t)w * 100000u / (uint32_t)dst_w); // var_4
+    const int32_t step_y = (int32_t)((uint32_t)h * 100000u / dh);              // var_8
     if (step_x <= 0 || step_y <= 0) return;
 
-    int acc_y = -100000;                        // edi
-    int src_row = 0;
+    int32_t acc_y = -100000;                    // edi (0xFFFE7960)
     int out_row = 0;
-    for (int r = 0; r < h && out_row < dst_h; ++r) {
+    for (int r = 0; r < h; ++r) {               // dec [ebp+var_10]; jnz loc_5F5C3
         // Repeat one source row into destination rows until acc_y >= 0 (at least once).
         for (;;) {
-            int acc_x = -100000;                // esi
-            int src_col = 0;
+            int32_t acc_x = -100000;            // esi (0xFFFE7960)
             int out_col = 0;
-            for (int c = 0; c < w && out_col < dst_w; ++c) {
+            const uint8_t* srow = src + (size_t)r * (size_t)w;
+            for (int c = 0; c < w; ++c) {       // dec cx; jnz loc_5F5CD
+                const uint8_t px = srow[c];
                 // loc_5F5CD: write, acc_x += step, and repeat the same pixel while negative.
-                int guard = 0;
                 for (;;) {
-                    const uint8_t px = src[(size_t)src_row * (size_t)w + (size_t)src_col];
                     if (px != 0xFF) fx_gfx_put(bb, x + out_col, y + out_row, px);
                     ++out_col;
                     acc_x += step_x;
-                    if (acc_x >= 0 || ++guard > 0x1000) break;
+                    if (acc_x >= 0) break;
                 }
                 acc_x -= step_x;
                 acc_x -= 100000;
-                if (src_col + 1 < w) ++src_col; // inc ebx
             }
             ++out_row;
             acc_y += step_y;
-            if (acc_y >= 0 || out_row >= dst_h) break;
+            if (acc_y >= 0) break;
         }
         acc_y -= step_y;
         acc_y -= 100000;
-        if (src_row + 1 < h) ++src_row;
     }
 }
 
