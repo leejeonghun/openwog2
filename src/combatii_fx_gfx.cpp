@@ -99,10 +99,10 @@ void CombatII::blit_scale_expand(int x, int y, const uint8_t* data, int dst_w, i
 
 // sub_5F611(eax = x, edx = y, ecx = target width, [esp+8] = target height,
 //           ebx = [w][h] + pixels): shrink only.
-//   For every source column/row it subtracts 100000 from acc and writes one destination pixel
-//   only when the result is >= 0 (otherwise it adds step and moves on). The written side never
-//   restores acc, so the original rounding quirk (an occasional duplicated neighbouring row)
-//   is preserved.
+//   For every source row (0..h-1) and column (0..w-1) it subtracts 100000 from acc and draws when
+//   the result is >= 0 (otherwise it adds step and moves on). The source pointer advances through
+//   all w*h pixels regardless of whether each row/col is drawn or skipped, and the original does
+//   not clamp output to dst_w/dst_h (off-screen pixels are clipped by fx_gfx_put).
 void CombatII::blit_scale_shrink(int x, int y, const uint8_t* data, int dst_w, int dst_h) {
     if (!data || dst_w <= 0 || dst_h <= 0) return;
     uint8_t* bb = video_.get_backbuffer();
@@ -111,34 +111,32 @@ void CombatII::blit_scale_shrink(int x, int y, const uint8_t* data, int dst_w, i
     const int h = fx_gfx_word(data + 2);
     if (w <= 0 || h <= 0 || w > SCREEN_W || h > SCREEN_H) return;
     const uint8_t* src = data + 4;
-    const int step_x = w * 100000 / dst_w;
-    const int step_y = h * 100000 / dst_h;
+    const uint32_t dh = (uint32_t)(dst_h & 0xFFFF);
+    if (dh == 0) return;
+    const int32_t step_x = (int32_t)((uint32_t)w * 100000u / (uint32_t)dst_w);
+    const int32_t step_y = (int32_t)((uint32_t)h * 100000u / dh);
     if (step_x <= 0 || step_y <= 0) return;
 
-    int acc_y = step_y;
-    int src_row = 0;
+    int32_t acc_y = step_y;
     int out_row = 0;
     for (int r = 0; r < h; ++r) {
         acc_y -= 100000;
-        if (acc_y >= 0) {                       // loc_5F672: emit this row as a destination row
-            int acc_x = step_x;
+        if (acc_y >= 0) {                       // loc_5F672: emit source row r as a destination row
+            int32_t acc_x = step_x;
             int out_col = 0;
+            const uint8_t* srow = src + (size_t)r * (size_t)w;
             for (int c = 0; c < w; ++c) {
                 acc_x -= 100000;
                 if (acc_x >= 0) {
-                    const uint8_t px = src[(size_t)src_row * (size_t)w + (size_t)c];
-                    // The original has no clip and overruns the columns for a very small target,
-                    // so the port clamps to the target width only here.
-                    if (px != 0xFF && out_col < dst_w) fx_gfx_put(bb, x + out_col, y + out_row, px);
+                    const uint8_t px = srow[c];
+                    if (px != 0xFF) fx_gfx_put(bb, x + out_col, y + out_row, px);
                     ++out_col;
                 } else {
                     acc_x += step_x;
                 }
             }
             ++out_row;
-            if (out_row >= dst_h) break;
-        } else {                                // skip one source row
-            if (src_row + 1 < h) ++src_row;
+        } else {                                // skip source row r
             acc_y += step_y;
         }
     }

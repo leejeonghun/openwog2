@@ -6,12 +6,12 @@
 //   1. sub_1FEA4 loads MAGICSPR\<spell>.nsp into the unk_F0DAA table.
 //   2. 1033B sets the timer period, then every frame repeats this sequence in the original order:
 //        sub_10AEB (map/FPM) -> sub_12D65 (top tiles + 18605 effects) = battle_fx_world_12d65()
-//        -> sub_5F570/5F611 (effect frame)               = battle_fx_blit_scaled()
-//        -> sub_12E01 (sprite transfer)                  = battle_fx_flush()
+//        -> sub_5F570/5F611/5EE51/1FFFE (effect frames) = battle_fx_blit_scaled() / battle_fx_blit()
+//        -> sub_12E01 (non-water units over effect)        = render_battle_units_12e01()
 //        -> sub_454D5 (dim, markers, highlights, HP, HUD) = battle_fx_overlay()
 //        -> sub_5E9E8 (transfer) -> sub_499E4 (tick)     = battle_fx_commit() / wait_game_tick()
-//      sub_12D65 has no 122C4/12567 unit pass, so these frames draw no normal/attacking/water
-//      units and no weather. Only step 2 of 276B9 uses 454B3 first and then 12D65 again
+//      sub_12D65 has no 122C4/12567 unit pass and sub_12E01 skips water units (unk_E4962) and
+//      weather (4512E). Only step 2 of 276B9 uses 454B3 first and then 12D65 again
 //      (battle_fx_world_454b3_12d65); 26E1F uses battle_fx_present_12d65() for the whole frame.
 //   3. The screen shake alternates the low word of dword_BA838 (camera fine offset) between 0 and
 //      0FFFCh (-4); the port keeps it in cam_fine_y_, the same field the other drivers use.

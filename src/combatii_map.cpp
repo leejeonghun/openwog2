@@ -2241,9 +2241,18 @@ const uint8_t* CombatII::battle_move_shade_lut() {
 // queue; overlay_only skips the sub_10AEB FPM/base-tile part and redraws only the sub_12D65
 // top tiles/effects over an existing 454B3 frame.
 void CombatII::render_battle_map(bool magic_pass, bool overlay_only, bool skip_move_range){
+    render_battle_map_pass(magic_pass, overlay_only, skip_move_range, false);
+}
+
+void CombatII::render_battle_units_12e01() {
+    render_battle_map_pass(false, true, true, true);
+}
+
+void CombatII::render_battle_map_pass(bool magic_pass, bool overlay_only, bool skip_move_range,
+                                      bool units_only_12e01){
     // sub_50216's spawn-drop sprites are collected here but drawn only after the map+weather
     // pass by render_battle_drop_layer().
-    drop_draws_.clear();
+    if (!units_only_12e01) drop_draws_.clear();
     // Sprites queued for the gap between sub_10AEB (base tiles) and sub_12BEE (tops + units).
     // 26B1F's confuse frame 0, sub_56BD4's chain and sub_229CC's early diamond frames belong
     // under the units, so they are drawn here in call order rather than through the
@@ -2253,7 +2262,7 @@ void CombatII::render_battle_map(bool magic_pass, bool overlay_only, bool skip_m
             battle_fx_draw_magic_effect(d);
         magic_fx_under_units_draws_.clear();
     };
-    if (!overlay_only) {
+    if (!units_only_12e01 && !overlay_only) {
         // Always draw FPM behind tiles when available (sub_10AEB order: sub_5EAE3 FPM first, then tiles
         // via sub_10010).
         // The FPM layer is drawn first so gaps between tiles show the background, as in sub_10AEB.
@@ -2297,8 +2306,8 @@ void CombatII::render_battle_map(bool magic_pass, bool overlay_only, bool skip_m
     // sub_454B3: sub_10AEB (base) -> [sub_1547F when word_FA8BC != 0] -> sub_12BEE (tops + units).
     // The move-range shading must sit between the base tiles and the tops/units so unit sprites
     // are never dimmed. sub_12D65 has neither, so magic_pass skips it.
-    if (!magic_pass && !skip_move_range) render_player_move_range();
-    if (!overlay_only) under_units_blit();
+    if (!units_only_12e01 && !magic_pass && !skip_move_range) render_player_move_range();
+    if (!units_only_12e01 && !overlay_only) under_units_blit();
     // Build one merged Y-sorted draw list (top tiles + units); the original uses a stable foot_y
     // sort so units and roofs occlude each other correctly.
     std::vector<DrawEntry> draw_list;
@@ -2309,41 +2318,48 @@ void CombatII::render_battle_map(bool magic_pass, bool overlay_only, bool skip_m
     int draw_seq = 0;   // insertion order inside one sub_12BEE row/list
     // sub_10C7D starts the row pointer at (camY*mapW + camX); sub_10CBD queues 13 columns and
     // sub_12BEE repeats 17 rows, so the original window is exactly cam..cam+12 x cam..cam+16.
-    int top_start_tx = cam_tile_x_;
-    int top_start_ty = cam_tile_y_;
-    int top_end_tx = cam_tile_x_ + 13;
-    int top_end_ty = cam_tile_y_ + 17;
-    for(int ty=top_start_ty; ty<top_end_ty; ty++){
-        for(int tx=top_start_tx; tx<top_end_tx; tx++){
-            if(tx<0||tx>=(int)map_w_||ty<0||ty>=(int)map_h_) continue;
-            uint32_t idx = ty * map_w_ + tx;
-            if(idx >= map_w_*(map_h_+6)) continue;
-            uint16_t t_idx = layer_top_tiles_[idx];
-            if(t_idx==0xFFFF) continue;
-            // sub_10A0F: top tiles are resolved to the current animation frame too.
-            const int rt_idx = battle_top_tile_frame((int)t_idx + 1);
-            if(rt_idx < 0 || (size_t)rt_idx >= top_tile_sprites_.size()) continue;
-            auto &sp = top_tile_sprites_[(size_t)rt_idx];
-            int sx=(tx - cam_tile_x_)*TOWN_TILE_W + cam_fine_x_ + TILE_ANCHOR_X;
-            int sy=(ty - cam_tile_y_)*TOWN_TILE_H + cam_fine_y_ + TILE_ANCHOR_Y + sp.yoff;
-            int right = sx + sp.w;
-            int bottom = sy + sp.h;
-            if(right <=1 || sx >= 318 || bottom <=1 || sy >= 197 || sp.h >=100) continue;
-            int foot_y = ty*TOWN_TILE_H + sp.foot;
-            DrawEntry e;
-            e.x = sx; e.y = sy; e.foot = foot_y; e.type = 0; e.idx = rt_idx;
-            e.order_row = ty;
-            e.order_list = 0;       // sub_10CBD queues top tiles into dword_8B2E4 first
-            e.order_x = sx;
-            e.order_owner = -1;
-            e.order_seq = draw_seq++;
-            draw_list.push_back(e);
+    if (!units_only_12e01) {
+        int top_start_tx = cam_tile_x_;
+        int top_start_ty = cam_tile_y_;
+        int top_end_tx = cam_tile_x_ + 13;
+        int top_end_ty = cam_tile_y_ + 17;
+        for(int ty=top_start_ty; ty<top_end_ty; ty++){
+            for(int tx=top_start_tx; tx<top_end_tx; tx++){
+                if(tx<0||tx>=(int)map_w_||ty<0||ty>=(int)map_h_) continue;
+                uint32_t idx = ty * map_w_ + tx;
+                if(idx >= map_w_*(map_h_+6)) continue;
+                uint16_t t_idx = layer_top_tiles_[idx];
+                if(t_idx==0xFFFF) continue;
+                // sub_10A0F: top tiles are resolved to the current animation frame too.
+                const int rt_idx = battle_top_tile_frame((int)t_idx + 1);
+                if(rt_idx < 0 || (size_t)rt_idx >= top_tile_sprites_.size()) continue;
+                auto &sp = top_tile_sprites_[(size_t)rt_idx];
+                int sx=(tx - cam_tile_x_)*TOWN_TILE_W + cam_fine_x_ + TILE_ANCHOR_X;
+                int sy=(ty - cam_tile_y_)*TOWN_TILE_H + cam_fine_y_ + TILE_ANCHOR_Y + sp.yoff;
+                int right = sx + sp.w;
+                int bottom = sy + sp.h;
+                if(right <=1 || sx >= 318 || bottom <=1 || sy >= 197 || sp.h >=100) continue;
+                int foot_y = ty*TOWN_TILE_H + sp.foot;
+                DrawEntry e;
+                e.x = sx; e.y = sy; e.foot = foot_y; e.type = 0; e.idx = rt_idx;
+                e.order_row = ty;
+                e.order_list = 0;       // sub_10CBD queues top tiles into dword_8B2E4 first
+                e.order_x = sx;
+                e.order_owner = -1;
+                e.order_seq = draw_seq++;
+                draw_list.push_back(e);
+            }
         }
     }
     // Append units to the same draw_list, but tag each entry with the sub_12BEE row/list so
     // the final sort can keep shadows and top tiles ahead of every unit in the same row.
     // sub_12D65 never calls sub_12567, so the magic pass has no unit entries at all.
-    if (!magic_pass && !units_.empty()) {
+    // sub_12E01 calls sub_122C4 + sub_12567 for 17 rows without sub_10CBD/18605/unk_E4962.
+    if ((units_only_12e01 || !magic_pass) && !units_.empty()) {
+        const int u_min_x = std::max(0, cam_tile_x_ - 5);
+        const int u_max_x = cam_tile_x_ + 13 + ((cam_tile_x_ + 12 < (int)map_w_) ? 1 : 0);
+        const int u_min_y = cam_tile_y_;
+        const int u_max_y = cam_tile_y_ + 17;
         // The original selects the sprite from three record bytes:
         //   [unit+0x60] type code, [unit+0x63] facing, [unit+0x64] pose
         //   entry = unk_D66A8 + 572*slot + 13*(11*facing + pose), entry[9..12] = sprite pointer
@@ -2376,12 +2392,16 @@ void CombatII::render_battle_map(bool magic_pass, bool overlay_only, bool skip_m
             // meaning.
             // During a sub_46A11 dissolve the unit is drawn even though it is no longer active.
             if (!u.active && u.death_dissolve == 0) continue;
+            if (units_only_12e01 && u.death_dissolve > 0) continue;
             // sub_50216 gate: draw only while the drop counter (E5A50) is in 0..7; while it is < 0
             // (waiting) nothing is drawn, and drop_wait > 0 also hides the normal sprite.
             if (u.drop_wait > 0) continue;
             // sub_11EE4 released this unit's CC998 footprint for an effect that draws the unit
             // itself (3AEE8's io.nsp poses); sub_12567 queues only grid occupants.
             if (u.fx_sprite_hidden) continue;
+            if (units_only_12e01) {
+                if (u.y < u_min_y || u.y >= u_max_y || u.x < u_min_x || u.x >= u_max_x) continue;
+            }
             // Add the [unit+0x65]/[unit+0x66] walk sub-pixel offsets directly (sub_16A6D).
             // sub_12F2A: var_18 = sub_10971+0Ch (+16), var_1C = sub_10988-2 (+2).
             // The x_off/y_off of entry[4]/[5] are added later, in the draw step.
@@ -2399,11 +2419,15 @@ void CombatII::render_battle_map(bool magic_pass, bool overlay_only, bool skip_m
                 if (attr <= 0x63 && (attr & 0xF) == 8)   // loc_1264C: dl < 64h, low nibble 8
                     unit_list = 6;
             }
+            // sub_12E01 never flushes the E4962 water-unit queue.
+            if (units_only_12e01 && unit_list == 6) continue;
+            const int unit_pass = (units_only_12e01 && u.sprite_type < 0x12C) ? 1 : 0;
             auto unit_push = [&](DrawEntry e) {
                 // Shadows go to the same per-row list as the top tiles (dword_8B2E4), but
                 // after them; the sprite/overlay goes to the normal/attacking/water list.
                 e.order_row = (e.type == 6) ? u.y : (unit_list == 6 ? 0x7FFFFFFF : u.y);
                 e.order_list = (e.type == 6) ? 1 : unit_list;
+                e.order_pass = unit_pass;
                 e.order_x = sx;
                 e.order_owner = (int)i;
                 e.order_seq = draw_seq++;
@@ -2419,6 +2443,7 @@ void CombatII::render_battle_map(bool magic_pass, bool overlay_only, bool skip_m
                     DrawEntry& e = draw_list[k];
                     e.order_row = (unit_list == 6) ? 0x7FFFFFFF : u.y;
                     e.order_list = unit_list;
+                    e.order_pass = unit_pass;
                     e.order_x = sx;
                     e.order_owner = (int)i;
                     e.order_seq = draw_seq++;
@@ -2440,27 +2465,31 @@ void CombatII::render_battle_map(bool magic_pass, bool overlay_only, bool skip_m
             //   counter 7, so that one frame falls through to the normal map path; counter 6
             //   clears the grid cell and only the drop sprite remains.
             if (u.drop_step >= 0) {
-                load_event_syb();
-                const int dx = 7 - u.drop_step;          // dx = drop counter
-                if (dx < 0 || dx > 7) continue;          // sub_50216: only out-of-range skips all
-                static const std::vector<NC2Frame> kEmptySyb;
-                const std::vector<NC2Frame>& syb = event_syb_ ? *event_syb_ : kEmptySyb;
-                // sub_50216 anchors both sprites at sub_10971+0Ch / sub_10988-2 and never adds
-                // [65h]/[66h]; sx/sy already carry the walk offsets, so subtract them here.
-                const int drop_x = sx - u.walk_off_x;
-                const int drop_y = sy - u.walk_off_y;
-                auto drop_push = [&](DrawEntry e) {
-                    drop_draws_.push_back(e);
-                };
-                if (dx > 1) {                             // dx 0/1: silhouette skipped, pillar drawn
-                    const NC2Frame* sf = nc2_frame_for(u.sprite_type, u.facing & 3, 0);
-                    if (sf) drop_push({drop_x, drop_y, foot_y, 3, 9 - dx, sf});
+                if (units_only_12e01) {
+                    if (!u.drop_in_cc998) continue;
+                } else {
+                    load_event_syb();
+                    const int dx = 7 - u.drop_step;          // dx = drop counter
+                    if (dx < 0 || dx > 7) continue;          // sub_50216: only out-of-range skips all
+                    static const std::vector<NC2Frame> kEmptySyb;
+                    const std::vector<NC2Frame>& syb = event_syb_ ? *event_syb_ : kEmptySyb;
+                    // sub_50216 anchors both sprites at sub_10971+0Ch / sub_10988-2 and never adds
+                    // [65h]/[66h]; sx/sy already carry the walk offsets, so subtract them here.
+                    const int drop_x = sx - u.walk_off_x;
+                    const int drop_y = sy - u.walk_off_y;
+                    auto drop_push = [&](DrawEntry e) {
+                        drop_draws_.push_back(e);
+                    };
+                    if (dx > 1) {                             // dx 0/1: silhouette skipped, pillar drawn
+                        const NC2Frame* sf = nc2_frame_for(u.sprite_type, u.facing & 3, 0);
+                        if (sf) drop_push({drop_x, drop_y, foot_y, 3, 9 - dx, sf});
+                    }
+                    if ((size_t)u.drop_step < syb.size() && !syb[u.drop_step].pixels.empty()) {
+                        const NC2Frame& ds = syb[u.drop_step];
+                        drop_push({drop_x, drop_y, foot_y, 2, 0, &ds});   // xo/yo are applied by the type-2 draw
+                    }
+                    if (!u.drop_in_cc998) continue;           // spawn drop: no normal map-pass entry
                 }
-                if ((size_t)u.drop_step < syb.size() && !syb[u.drop_step].pixels.empty()) {
-                    const NC2Frame& ds = syb[u.drop_step];
-                    drop_push({drop_x, drop_y, foot_y, 2, 0, &ds});   // xo/yo are applied by the type-2 draw
-                }
-                if (!u.drop_in_cc998) continue;           // spawn drop: no normal map-pass entry
                 // Mode-4 retreat at counter 7: let the normal map pass draw the unit and its
                 // status overlay below the collected drop sprites. drop_in_cc998 is cleared when
                 // the counter reaches 6, so later frames take the branch above.
@@ -2693,11 +2722,14 @@ void CombatII::render_battle_map(bool magic_pass, bool overlay_only, bool skip_m
     // (E4960) is drawn after the row loop.  Keep that insertion order instead of a single
     // foot_y sort: a shadow must never overtake its sprite, and a water unit must not be
     // interleaved with the land rows.
-    battle_map_effect_register_18555();
-    battle_map_effect_layer_18605(draw_list, draw_seq);
+    if (!units_only_12e01) {
+        battle_map_effect_register_18555();
+        battle_map_effect_layer_18605(draw_list, draw_seq);
+    }
     std::stable_sort(draw_list.begin(), draw_list.end(), [](const DrawEntry& a, const DrawEntry& b) {
         if (a.order_row != b.order_row) return a.order_row < b.order_row;
         if (a.order_list != b.order_list) return a.order_list < b.order_list;
+        if (a.order_pass != b.order_pass) return a.order_pass < b.order_pass;
         if (a.order_x != b.order_x) return a.order_x < b.order_x;
         if (a.order_owner != b.order_owner) return a.order_owner < b.order_owner;
         return a.order_seq < b.order_seq;

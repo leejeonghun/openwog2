@@ -489,6 +489,7 @@ struct DrawEntry {
     // shadow -> sprite -> status/decal insertion order inside one unit.
     int order_row = 0;
     int order_list = 0;
+    int order_pass = 0;             // sub_12567: 0 = sprite_type >= 0x12C, 1 = < 0x12C
     int order_x = 0;
     int order_owner = -1;
     int order_seq = 0;
@@ -701,9 +702,9 @@ private:
     void battle_fx_454b3();      // sub_454B3 (incl. fall-through 454D5) -> 12E01, no sub_5E9E8
     void battle_fx_world_12d65();        // sub_10AEB + sub_12D65 (no unit pass, no weather)
     void battle_fx_world_454b3_12d65();  // sub_454B3 then sub_12D65 over it (276B9 step 2)
-    void battle_fx_present_12d65();      // 10AEB+12D65 -> 12E01 -> 454D5 -> 5E9E8
+    void battle_fx_present_12d65();      // 10AEB+12D65 -> magic flush -> 12E01 -> 454D5 -> 5E9E8
     void battle_fx_world_keep(); // sub_454B3 without clearing the backbuffer (equip screens sub_48BC1/48863)
-    void battle_fx_flush();      // sub_12E01: send queued spell sprites (5F570/5EE51/5F305)
+    void battle_fx_flush();      // send queued spell sprites (5F570/5F611/5EE51/5F305)
     void battle_fx_overlay();    // sub_454D5: dim -> sub_12161 -> sub_44DCC -> sub_13546 -> sub_45431
     void battle_fx_message_window(); // sub_5046B message head, after sub_454D5 (sub_4559F order)
     void battle_fx_commit(bool capture_dump = true); // sub_5E9E8 (send including the dialogue box)
@@ -988,6 +989,11 @@ private:
     //   directly and never calls sub_454B3).
     void render_battle_map(bool magic_pass = false, bool overlay_only = false,
                            bool skip_move_range = false);
+    // sub_12E01: draw unit shadows, normal units and attacking units (excluding water units,
+    // top tiles and sub_18605 map effects) over the already-drawn sub_12D65/magic pass.
+    void render_battle_units_12e01();
+    void render_battle_map_pass(bool magic_pass, bool overlay_only, bool skip_move_range,
+                                bool units_only_12e01);
     // sub_50216: draw the spawn-drop sprites collected by render_battle_map after the
     // map+weather pass, matching sub_4559F -> sub_50216.
     void render_battle_drop_layer();

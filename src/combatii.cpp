@@ -267,13 +267,14 @@ void CombatII::battle_fx_world_454b3_12d65() {
     render_battle_map(true, true);                                  // sub_12D65 over it
 }
 
-// One sub_12D65 frame plus the effect transfer/present steps (12E01 -> 454D5 -> 5E9E8).
+// One sub_12D65 frame plus the effect flush, sub_12E01 unit pass, and 454D5/5E9E8 tail
+// (sub_10AEB -> sub_12D65 -> magic -> sub_12E01 -> sub_454D5 -> sub_5E9E8).
 void CombatII::battle_fx_present_12d65() {
     battle_hud_time_ = battle_time_;                                // present_cutscene_frame
-    battle_fx_world_12d65();
-    battle_fx_flush();                                              // sub_12E01
+    battle_fx_world_12d65();                                        // sub_10AEB + sub_12D65
+    battle_fx_flush();                                              // magic sprites before sub_12E01
+    render_battle_units_12e01();                                    // sub_12E01 (non-water units over magic)
     battle_fx_overlay();                                            // sub_454D5
-    render_sprites();                                               // 15D0A family (outside 454D5)
     battle_fx_commit();                                             // sub_5E9E8
     magic_fx_draws_.clear();
 }
