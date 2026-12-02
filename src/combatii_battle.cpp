@@ -10128,7 +10128,14 @@ int CombatII::battle_spell_2c566(int unit_index, int k, int tx, int ty) {
     }
     // 2C566: 28B24 push radius = k+3 (unlike 2k+3 in 2A1C6).
     if (battle_spell_diamond(unit_index, tx, ty, k + 3, 1) <= 0) return 3;
-    battle_spell_announce(unit_index, battle_spell_name_);
+    battle_spell_announce(unit_index, battle_spell_name_);       // 28B24 -> sub_28889
+    if (should_exit_) return 0;
+    // loc_2C5A2 (ASM 39215-39231): the handler itself runs 4F460("b-hole.ssp", 32h), then
+    // 4F460("bolt3.ssp", 33h), then sub_26E1F, and only after that 12124 and the 1DB1D
+    // death loop. battle_cast_magic must not run battle_magic_fx for q1 47 as well.
+    const int r_code = 47 * 3 + k;
+    battle_spell_load_ssps(r_code);
+    (void)battle_fx_driver(r_code, unit_index, tx, ty);
     if (should_exit_) return 0;
     reset_unit_pose(units_[(size_t)unit_index]);                 // sub_12124 before the loop
     for (size_t slot = 0; slot < battle_target_list_.size(); ++slot) {
@@ -11422,7 +11429,8 @@ int CombatII::battle_cast_magic(int unit_index, int r_code, int tx, int ty) {
     // run the 72..74 fx_driver through battle_magic_fx.
     const bool fx_inside_handler =
         (q1_fx == 3 || q1_fx == 6 || q1_fx == 10 || q1_fx == 13 || q1_fx == 17 ||
-         q1_fx == 20 || q1_fx == 24 || q1_fx == 25 || q1_fx == 27 || q1_fx == 45);
+         q1_fx == 20 || q1_fx == 24 || q1_fx == 25 || q1_fx == 27 || q1_fx == 45 ||
+         q1_fx == 47);   // 2C566 loads b-hole/bolt3 and plays 26E1F in the handler
     if (!fx_inside_handler) {
         battle_magic_fx(r_code, unit_index, fx_tx, fx_ty);
         if (should_exit_ || (size_t)unit_index >= units_.size()) return 0;
@@ -13259,12 +13267,13 @@ void CombatII::battle_damage_fx_step_and_draw(std::vector<BattleDamageFx>& fx, i
 
 void CombatII::battle_damage_fx_prepare(int caster_index, int ti, int slot, int fin,
                                         std::vector<BattleDamageFx>& fx,
-                                        int record_slot, bool apply_knockback) {
+                                        int record_slot, bool apply_knockback,
+                                        bool require_live) {
     if (caster_index < 0 || (size_t)caster_index >= units_.size()) return;
     if (ti < 0 || (size_t)ti >= units_.size()) return;
     auto& A = units_[(size_t)caster_index];
     auto& T = units_[(size_t)ti];
-    if (!T.active || T.hp <= 0) return;
+    if (require_live && (!T.active || T.hp <= 0)) return;
     const int old_raw = battle_hp_raw(T);
     int new_raw = old_raw - fin;
     if (new_raw > battle_max_hp_raw(T)) new_raw = battle_max_hp_raw(T);
@@ -13482,16 +13491,16 @@ int CombatII::battle_weapon_34c48(int unit_index) {
         const int ti = targets[slot];
         if (ti < 0 || (size_t)ti >= units_.size()) continue;
         auto& T = units_[(size_t)ti];
-        if (!T.active || T.hp <= 0) continue;
         const int base = battle_damage(unit_index, ti, 0, 0, 0);
         const int tmp = 4 * base + 0x1770;
         const int fin = battle_weapon_2caca(unit_index, tmp);
         if (battle_trace_) fprintf(stderr, "COMBAT: 34c48 unit=%d -> target=%d base=%d tmp=%d final=%d\n",
                                     A.id, T.id, base, tmp, fin);
-        // loc_354CA passes ebx=0 to 45BFB/45ED2 for every target, but sub_287AF plays slot i
-        // for the i-th target. Slot 0 therefore keeps the last target's number, and only the
-        // slot-0 (first) target applies the recorded knockback.
-        battle_damage_fx_prepare(unit_index, ti, (int)slot, fin, fx, 0, false);
+        // loc_354CA (ASM 50411-50433) has no active/HP test: every F0648 slot gets the 45BFB
+        // record (ebx=0), the HP subtract and 45ED2 (ebx=0), even an already dead one.
+        battle_damage_fx_prepare(unit_index, ti, (int)slot, fin, fx, 0, false, false);
+        // 45ED2 ignores its target pointer and only writes velocity slot 0, so one call
+        // reproduces the repeated ebx=0 call for every target.
         if (slot == 0) setup_knockback_hit(T, A.facing & 3); // sub_45ED2(ebx=0)
     }
     battle_damage_fx_play(fx, targets);                     // sub_287AF + 12124

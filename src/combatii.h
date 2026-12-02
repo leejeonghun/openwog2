@@ -2696,7 +2696,8 @@ private:
     void battle_damage_fx_prepare(int caster_index, int ti, int slot, int fin,
                                   std::vector<BattleDamageFx>& fx,
                                   int record_slot = -1,
-                                  bool apply_knockback = true); // 45BFB + [48h] -= fin + 45ED2
+                                  bool apply_knockback = true,
+                                  bool require_live = true); // 45BFB + [48h] -= fin + 45ED2
     void battle_damage_fx_play(std::vector<BattleDamageFx>& fx,
                                const std::vector<int>& targets); // 287AF 24 frames + 12124 + 499DA(24h)
     void battle_damage_fx_triggers(const std::vector<int>& targets, int caster_index); // 1ED45

@@ -933,6 +933,12 @@ void CombatII::free_battle_map() {
     map_base_anim_frame_.clear();
     map_top_anim_frame_.clear();
     map_w_ = map_h_ = tile_count_ = 0;
+    // sub_105AD's trailer/FPM block: drop the decoded/raw canvas and the embedded FPM name and
+    // bias so the previous battle's background cannot survive into the next map.
+    fpm_data_.clear();
+    fpm_decoded_.clear();
+    map_trailer_.fpm_base_name.clear();
+    map_trailer_.fpm_bias = -1;
 }
 
 bool CombatII::load_battle_map(const std::string& map_filename, bool use_sce_unit_records) {
