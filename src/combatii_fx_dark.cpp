@@ -259,7 +259,8 @@ int CombatII::battle_fx_276b9(int unit_index, int tx, int ty, int k) {
         cam_fine_y_ = ((i >> 1) & 1) ? 0 : -4;                     // low word of dword_BA838
         battle_fx_world_12d65();                                   // sub_10AEB + sub_12D65
         blit(i >> 2, w, h, true);                                  // sub_5F570
-        battle_fx_flush();                                         // sub_12E01
+        battle_fx_flush();                                         // sub_12E01 (queued sprites)
+        render_battle_units_12e01();                               // sub_12E01 (units over the effect)
         battle_fx_overlay();                                       // sub_454D5
         battle_fx_commit();                                        // sub_5E9E8
         wait_game_tick();                                          // sub_499E4
@@ -279,7 +280,8 @@ int CombatII::battle_fx_276b9(int unit_index, int tx, int ty, int k) {
         battle_fx_world_454b3_12d65();                             // sub_454B3 + sub_12D65
         w += 3; h += 3;                                            // the original adds 3 before the blit
         blit(di % 3 + 4, w, h, false);                             // sub_5F570
-        battle_fx_flush();                                         // sub_12E01
+        battle_fx_flush();                                         // sub_12E01 (queued sprites)
+        render_battle_units_12e01();                               // sub_12E01 (units over the effect)
         battle_fx_overlay();                                       // sub_454D5
         battle_fx_commit();                                        // sub_5E9E8
         wait_game_tick();                                          // sub_499E4
@@ -347,7 +349,8 @@ int CombatII::battle_fx_2799a(int unit_index, int tx, int ty, int k, int cam_x, 
         cam_fine_y_ = (int16_t)(((i >> 1) & 1) ? 0 : -4);
         battle_fx_world_12d65();                                   // sub_10AEB + sub_12D65
         blit(i >> 2, s, true);                                     // sub_5F570
-        battle_fx_flush();                                         // sub_12E01
+        battle_fx_flush();                                         // sub_12E01 (queued sprites)
+        render_battle_units_12e01();                               // sub_12E01 (units over the effect)
         battle_fx_overlay();                                       // sub_454D5
         battle_fx_commit();                                        // sub_5E9E8
         wait_game_tick();                                          // sub_499E4
@@ -360,7 +363,8 @@ int CombatII::battle_fx_2799a(int unit_index, int tx, int ty, int k, int cam_x, 
         battle_fx_world_12d65();                                   // sub_10AEB + sub_12D65
         s += 3;
         blit(i % 2 + 4, s, false);                                 // sub_5F570
-        battle_fx_flush();                                         // sub_12E01
+        battle_fx_flush();                                         // sub_12E01 (queued sprites)
+        render_battle_units_12e01();                               // sub_12E01 (units over the effect)
         battle_fx_overlay();                                       // sub_454D5
         battle_fx_commit();                                        // sub_5E9E8
         wait_game_tick();                                          // sub_499E4
@@ -437,7 +441,8 @@ int CombatII::battle_fx_27c5a(int unit_index, int tx, int ty, int k, int cam_x, 
         cam_fine_y_ = (int16_t)(((i >> 1) & 1) ? 0 : -4);
         battle_fx_world_12d65();                                   // sub_10AEB + sub_12D65
         place_all(0, size);                                        // sub_5F570 x5
-        battle_fx_flush();                                         // sub_12E01
+        battle_fx_flush();                                         // sub_12E01 (queued sprites)
+        render_battle_units_12e01();                               // sub_12E01 (units over the effect)
         battle_fx_overlay();                                       // sub_454D5
         battle_fx_commit();                                        // sub_5E9E8
         wait_game_tick();                                          // sub_499E4
@@ -453,7 +458,8 @@ int CombatII::battle_fx_27c5a(int unit_index, int tx, int ty, int k, int cam_x, 
         pal_shift_fade(di);                                        // sub_5FD1C
         battle_fx_world_12d65();                                   // sub_10AEB + sub_12D65
         place_all((fc % 3) + 4, size);                             // sub_5F570 x5
-        battle_fx_flush();                                         // sub_12E01
+        battle_fx_flush();                                         // sub_12E01 (queued sprites)
+        render_battle_units_12e01();                               // sub_12E01 (units over the effect)
         battle_fx_overlay();                                       // sub_454D5
         battle_fx_commit();                                        // sub_5E9E8
         ++fc;

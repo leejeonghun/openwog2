@@ -10135,6 +10135,8 @@ int CombatII::battle_spell_2c566(int unit_index, int k, int tx, int ty) {
     // death loop. battle_cast_magic must not run battle_magic_fx for q1 47 as well.
     const int r_code = 47 * 3 + k;
     battle_spell_load_ssps(r_code);
+    // sub_2C566 ignores sub_26E1F's result and falls through to 12124 + the 1DB1D loop, so a
+    // missing b_hole.nsp plays no effect here (no generic caster->target interpolation).
     (void)battle_fx_driver(r_code, unit_index, tx, ty);
     if (should_exit_) return 0;
     reset_unit_pose(units_[(size_t)unit_index]);                 // sub_12124 before the loop
@@ -13365,12 +13367,15 @@ int CombatII::battle_weapon_2caf7_loop(int unit_index, int mul, int add) {
         const int ti = targets[slot];
         if (ti < 0 || (size_t)ti >= units_.size()) continue;
         auto& T = units_[(size_t)ti];
-        if (!T.active || T.hp <= 0) continue;
+        // sub_2CAF7's loop has no active/HP test: every slot in F0648 gets 45BFB, the
+        // [+48h] subtract and 45ED2, dead or alive. Keep the same order by passing
+        // require_live=false instead of skipping here.
         const int base = battle_damage(unit_index, ti, 0, 0, 0); // sub_1D770(ebx=0, ecx=0)
         const int fin = add + base;
         if (battle_trace_) fprintf(stderr, "COMBAT: 2caf7 unit=%d -> target=%d base=%d final=%d\n",
                                     A.id, T.id, base, fin);
-        battle_damage_fx_prepare(unit_index, ti, (int)slot, fin, fx);
+        // 45BFB/45ED2 index their slot arrays with ebx = edi (the F0648 slot), unlike 34C48.
+        battle_damage_fx_prepare(unit_index, ti, (int)slot, fin, fx, -1, true, false);
     }
     A.combat_value_44 = orig44; // restore [44h]
 

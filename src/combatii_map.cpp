@@ -937,8 +937,9 @@ void CombatII::free_battle_map() {
     // bias so the previous battle's background cannot survive into the next map.
     fpm_data_.clear();
     fpm_decoded_.clear();
-    map_trailer_.fpm_base_name.clear();
-    map_trailer_.fpm_bias = -1;
+    // Reset the whole trailer, not just the FPM name/bias: valid/slots_valid/weather_slots/
+    // mapeffc would otherwise survive a failed load and be read by the next battle.
+    map_trailer_ = MapTrailer{};
 }
 
 bool CombatII::load_battle_map(const std::string& map_filename, bool use_sce_unit_records) {
@@ -2427,14 +2428,17 @@ void CombatII::render_battle_map_pass(bool magic_pass, bool overlay_only, bool s
             }
             // sub_12E01 never flushes the E4962 water-unit queue.
             if (units_only_12e01 && unit_list == 6) continue;
-            const int unit_pass = (units_only_12e01 && u.sprite_type < 0x12C) ? 1 : 0;
+            // sub_12567 runs its two passes for every caller (sub_12BEE and sub_12E01):
+            // pass 0 queues sprite_type >= 12Ch, pass 1 queues < 12Ch. The pass is the
+            // outermost loop there, so it is part of the normal render too.
+            const int unit_pass = (u.sprite_type < 0x12C) ? 1 : 0;
             auto unit_push = [&](DrawEntry e) {
                 // Shadows go to the same per-row list as the top tiles (dword_8B2E4), but
                 // after them; the sprite/overlay goes to the normal/attacking/water list.
                 e.order_row = (e.type == 6) ? u.y : (unit_list == 6 ? 0x7FFFFFFF : u.y);
                 e.order_list = (e.type == 6) ? 1 : unit_list;
                 e.order_pass = unit_pass;
-                e.order_x = sx;
+                e.order_x = u.x;    // sub_12567 inserts by tile column, not by pixel x
                 e.order_owner = (int)i;
                 e.order_seq = draw_seq++;
                 draw_list.push_back(e);
@@ -2450,7 +2454,7 @@ void CombatII::render_battle_map_pass(bool magic_pass, bool overlay_only, bool s
                     e.order_row = (unit_list == 6) ? 0x7FFFFFFF : u.y;
                     e.order_list = unit_list;
                     e.order_pass = unit_pass;
-                    e.order_x = sx;
+                    e.order_x = u.x;    // same tile-column key as the unit's own entries
                     e.order_owner = (int)i;
                     e.order_seq = draw_seq++;
                 }
@@ -2548,7 +2552,8 @@ void CombatII::render_battle_map_pass(bool magic_pass, bool overlay_only, bool s
                     de.nc2 = &dissolve_frames.back();
                     de.order_row = (unit_list == 6) ? 0x7FFFFFFF : u.y;
                     de.order_list = unit_list;
-                    de.order_x = sx;
+                    de.order_pass = unit_pass;   // same key as the unit's other entries
+                    de.order_x = u.x;
                     de.order_owner = (int)i;
                     de.order_seq = draw_seq++;
                     draw_list.push_back(de);
