@@ -1200,12 +1200,16 @@ bool CombatII::battle_resolve_attack(int attacker_index, int target_index, bool 
         const auto& target = units_[(size_t)target_index];
         const int distance = std::abs(attacker.x - target.x) + std::abs(attacker.y - target.y);
         const int attacker_wc = weapon_class(attacker);
+        // Same-cell targets are not rejected by sub_40BFA/sub_1DDF0. With byte_E518D set,
+        // sub_1201D(self, self) reports hostile, sub_1A1F8 adds the actor itself to F0648
+        // and the attack rolls against it at distance 0; the hostility test above is the
+        // gate that admits it, and no distance test may reject it again here.
         if (!attacker.active || !target.active ||
             !battle_armies_hostile(battle_effective_army(attacker), battle_effective_army(target),
                                    battle_hostility_inverted_) ||
              (allow_ranged_ai
                  ? (attacker.hp <= 0 || target.hp <= 0 ||
-                   !ai_uses_class40dfd_path(attacker_wc) || distance <= 0 ||
+                   !ai_uses_class40dfd_path(attacker_wc) ||
                    std::max(std::abs(attacker.x - target.x), std::abs(attacker.y - target.y)) >
                        battle_40dfd_scan_radius(battle_ai_gauge_baseline_, attacker_wc,
                                                 attacker.combat_class))
