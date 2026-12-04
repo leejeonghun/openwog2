@@ -150,7 +150,8 @@ int CombatII::battle_ai_mobility_selector(const CombatUnitPlacement& u) const {
 // candidate direction in sub_3D7B2, otherwise the actor's current facing). Every cell
 // must pass the padded bounds, signed cost>0 and self-excluding occupancy tests.
 bool CombatII::battle_ai_candidate_tile_legal_1x1(int x, int y, int unit_index,
-                                                  int mobility_selector, int facing) const {
+                                                  int mobility_selector, int facing,
+                                                  bool allow_self) const {
     if (mobility_selector < 0 || mobility_selector >= kMobilityGridCount) return false;
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return false;
     if (map_w_ == 0 || map_h_ == 0 || tile_attr_.empty()) return false;
@@ -173,7 +174,9 @@ bool CombatII::battle_ai_candidate_tile_legal_1x1(int x, int y, int unit_index,
             const int8_t cost = (int8_t)kMobilityCostGrids[mobility_selector][attr];
             if (cost <= 0) return false; // `cmp byte,0; jle fail` (0 and 0xFF both rejected)
             const int occupant = battle_unit_index_at_footprint(cx, cy);
-            if (occupant >= 0 && occupant != unit_index) return false;
+            // sub_16699 compares the raw CC998 slot with 0: any occupant fails, the actor
+            // included unless a caller released its footprint first (sub_11EE4).
+            if (occupant >= 0 && (occupant != unit_index || !allow_self)) return false;
         }
     }
     return true;
@@ -225,7 +228,7 @@ bool CombatII::battle_ai_no_target_home_candidate(int unit_index, int& out_x, in
     // sub_3E251 returns the reference cell when the radius-9 diamond is empty. That is a
     // valid tail destination in the original, but not a legal move target here.
     if ((out_x == actor_x && out_y == actor_y) ||
-        !battle_ai_candidate_tile_legal_1x1(out_x, out_y, unit_index, mobility)) {
+        !battle_ai_candidate_tile_legal_1x1(out_x, out_y, unit_index, mobility, -1, false)) {
         if (reject_reason) *reject_reason = "no legal 3D7B2/diamond candidate";
         return false;
     }
@@ -1522,13 +1525,14 @@ bool CombatII::battle_ai_3e65e_select(int unit_index, int budget,
     int dx = 0, dy = 0;
     while (battle_ai_wc5_dia_next(dia, dx, dy)) {
         if (dx < 0 || dy < 0 || dx >= (int)map_w_ || dy >= (int)map_h_) continue;
-        if (dx == actor_x && dy == actor_y) continue;
-        // sub_11DB2 padded edge + occupant.
+        // sub_11DB2 padded edge + occupant. Neither the actor's own tile nor an occupant
+        // equal to the actor is skipped: sub_1201D(self, self) is `army xor byte_E518D`, so
+        // with hostility inverted the actor scores itself through sub_3CA3C.
         const uint32_t xu = (uint32_t)(dx & 0xFFFF), yu = (uint32_t)(dy & 0xFFFF);
         if (((xu - 2) & 0xFFFFu) >= map_w_ - 4) continue;
         if (((yu - 4) & 0xFFFFu) >= map_h_ - 8) continue;
         const int occupant = battle_unit_index_at(dx, dy);
-        if (occupant < 0 || occupant == unit_index) continue;
+        if (occupant < 0) continue;
         const auto& other = units_[(size_t)occupant];
         if (!other.active || other.hp <= 0) continue;
         if (!battle_armies_hostile(battle_effective_army(other),
@@ -1931,6 +1935,9 @@ int CombatII::battle_ai_tact_3e739(int unit_index, int mode, int sec, int diff_b
         if (h < 0 || (size_t)h >= units_.size()) continue;
         const auto hp = hostile_xy(h);
         ai_diamond_each(hp.first, hp.second, mode + 3, [&](int x, int y, int) {
+            // `xor eax,eax / mov ax,x / sub eax,2 / cmp eax,W-4 / jge` (bytes at 3E89E):
+            // the zero-extended 32-bit x-2 stays positive for x = 0,1 (0xFFFE/0xFFFF), so
+            // the signed jge skips them. x must be in [2,W-3] and y in [4,H-5].
             if (x < 2 || x >= map_w - 2 || y < 4 || y >= map_h - 4) return;
             const size_t idx = (size_t)y * (size_t)map_w + (size_t)x;
             const int cur = e8[idx] & 0xFFFF;
@@ -1973,9 +1980,11 @@ int CombatII::battle_ai_tact_3e739(int unit_index, int mode, int sec, int diff_b
     if (battle_ai_165c2_ok(dest_x, dest_y, unit_index, e8, toward)) {
         out_facing = toward;
     } else if ((face & 1) == 0) {
-        out_facing = (nhp.second < dest_y) ? 2 : toward;
+        // loc_3EAAE: only the strict y condition overrides; otherwise the phase D si (0/1)
+        // selected with sub_165C2 stays. The port previously stored the rejected `toward`.
+        out_facing = (nhp.second < dest_y) ? 2 : face;
     } else {
-        out_facing = (nhp.first > dest_x) ? 3 : toward;
+        out_facing = (nhp.first > dest_x) ? 3 : face;
     }
     out_hostile = nearest;
     return 1;
@@ -2053,9 +2062,10 @@ int CombatII::battle_ai_flee_3ef12(int unit_index, int radius, int diff_budget,
     if (battle_ai_165c2_ok(dest_x, dest_y, unit_index, e8, toward)) {
         out_facing = toward;
     } else if ((face & 1) == 0) {
-        out_facing = (h0y < dest_y) ? 2 : toward;
+        // loc_3F0A2: only the strict y condition overrides; otherwise the phase 2 si stays.
+        out_facing = (h0y < dest_y) ? 2 : face;
     } else {
-        out_facing = (h0x > dest_x) ? 3 : toward;
+        out_facing = (h0x > dest_x) ? 3 : face;
     }
     return 1;
 }
@@ -2176,10 +2186,13 @@ int CombatII::battle_ai_1a7ba_distance(int unit_index, int x0, int y0, int d, in
     const int X = x0 + kStepX[(d + 2) & 3];  // back to the hostile cell
     const int Y = y0 + kStepY[(d + 2) & 3];
     const int raw0 = attr_at(X, Y);
-    const int coarse0 = raw0 >= 0x64 ? raw0 - 0x64 : raw0;
+    const int coarse0 = raw0 > 0x64 ? raw0 - 0x64 : raw0;  // `cmp al,64h; jbe` keeps 0x64
     const int base = coarse0 & 0xF0;           // var_10
     const int base_hi = (base + 0x10) & 0xFF;  // var_8
-    int x1 = X, y1 = Y, slotA = 0, slotB = 0, slotC = 0;
+    // The band starts from the argument cell (hostile + one step in d), not from the
+    // back-stepped hostile cell used for the sub_1093D attribute read (var_1C/var_20 are
+    // overwritten by sub_49ABC, but off_1A79A reads the untouched arg slots var_2C/var_30).
+    int x1 = x0, y1 = y0, slotA = 0, slotB = 0, slotC = 0;
     if (d == 0)      { x1 -= 1; y1 -= 1; slotA = x1;     slotC = 6; }
     else if (d == 1) { slotB = y1 + 1;    x1 += 1;       slotC = 6; }
     else if (d == 2) { slotA = x1 - 1;    y1 += 1;       slotC = 4; }
@@ -2192,7 +2205,7 @@ int CombatII::battle_ai_1a7ba_distance(int unit_index, int x0, int y0, int d, in
         int cx, cy;
         while (ai_band_next(it, cx, cy)) {
             const int raw = attr_at(cx, cy);
-            const int al = raw >= 0x64 ? raw - 0x64 : raw;
+            const int al = raw > 0x64 ? raw - 0x64 : raw;  // `cmp al,64h; jbe`
             if (al == 0) break;
             if (al == varC + 8) break;
             if (al < varC) { if (base_hi != var4) break; }
@@ -2206,9 +2219,9 @@ int CombatII::battle_ai_1a7ba_distance(int unit_index, int x0, int y0, int d, in
             bx = cx; by = cy; chain = dist;
         }
         if (d == 0)      { x1 += 1; slotA = x1; }
-        else if (d == 1) { y1 -= 1; slotB = y1; }
+        else if (d == 1) { slotB = y1; y1 -= 1; }   // loc_1AA8B: slotB = old y1
         else if (d == 2) { slotA = x1; x1 += 1; }
-        else             { y1 -= 1; slotB = y1; }
+        else             { y1 -= 1; slotB = y1; }   // loc_1AAA2: slotB = new y1
     }
     return chain;
 }
@@ -2324,10 +2337,11 @@ int CombatII::battle_ai_3ca3c_cell(int unit_index, int wc, int hx, int hy,
             const int X = x0 + kStepX[(d + 2) & 3];    // back to the hostile cell
             const int Y = y0 + kStepY[(d + 2) & 3];
             const int raw0 = attr_at(X, Y);
-            const int coarse0 = raw0 >= 0x64 ? raw0 - 0x64 : raw0;
+            const int coarse0 = raw0 > 0x64 ? raw0 - 0x64 : raw0;  // `cmp al,64h; jbe` keeps 0x64
             const int base = coarse0 & 0xF0;           // var_10
             const int base_hi = (base + 0x10) & 0xFF;  // var_8
-            int x1 = X, y1 = Y, slotA = 0, slotB = 0, slotC = 0;
+            // Start from the argument cell (hostile + step), not the back-stepped hostile cell.
+            int x1 = x0, y1 = y0, slotA = 0, slotB = 0, slotC = 0;
             if (d == 0)      { x1 -= 1; y1 -= 1; slotA = x1;     slotC = 6; }
             else if (d == 1) { slotB = y1 + 1;    x1 += 1;       slotC = 6; }
             else if (d == 2) { slotA = x1 - 1;    y1 += 1;       slotC = 4; }
@@ -2340,7 +2354,7 @@ int CombatII::battle_ai_3ca3c_cell(int unit_index, int wc, int hx, int hy,
                 int cx, cy;
                 while (ai_band_next(it, cx, cy)) {
                     const int raw = attr_at(cx, cy);
-                    const int al = raw >= 0x64 ? raw - 0x64 : raw;
+                    const int al = raw > 0x64 ? raw - 0x64 : raw;  // `cmp al,64h; jbe`
                     if (al == 0) break;
                     if (al == varC + 8) break;
                     if (al < varC) { if (base_hi != var4) break; }
@@ -2355,9 +2369,9 @@ int CombatII::battle_ai_3ca3c_cell(int unit_index, int wc, int hx, int hy,
                     }
                 }
                 if (d == 0)      { x1 += 1; slotA = x1; }
-                else if (d == 1) { y1 -= 1; slotB = y1; }
+                else if (d == 1) { slotB = y1; y1 -= 1; }   // loc_1AA8B: slotB = old y1
                 else if (d == 2) { slotA = x1; x1 += 1; }
-                else             { y1 -= 1; slotB = y1; }
+                else             { y1 -= 1; slotB = y1; }   // loc_1AAA2: slotB = new y1
             }
         };
         // Wc 0x11/0x12/0x13: strict sub_13CBD maximum with sub_11DB2 other-unit rejection.
@@ -2395,7 +2409,9 @@ int CombatII::battle_ai_3ca3c_cell(int unit_index, int wc, int hx, int hy,
                 for (int i = nb - 1; i >= 0; --i) {                 // reverse order
                     const int cnt = count_3c9ac(bufx[i], bufy[i], d1, rng);
                     if (di >= cnt) continue;                        // strict maximum
-                    if (battle_ai_165c2_ok(bufx[i], bufy[i], unit_index, e8, f)) {
+                    // loc_3CEE2 loads the same var_40 direction into both sub_3C9AC (ecx)
+                    // and sub_165C2 (ebx): d1 = (f + 2) & 3, not the loop facing f.
+                    if (battle_ai_165c2_ok(bufx[i], bufy[i], unit_index, e8, d1)) {
                         di = cnt; sxx = bufx[i]; syy = bufy[i]; sslot = f;
                     }
                 }
@@ -2548,8 +2564,10 @@ int CombatII::battle_ai_3d3e5_cell(int unit_index, int wc, int hx, int hy,
                 continue;
             }
             const int occ = battle_unit_index_at(ncx, ncy);
-            const bool ok = (wc == 4) ? (occ < 0)                     // sub_11DB2 rejects nonzero
-                                      : (occ < 0 || occ == unit_index); // sub_165C2
+            // sub_3D3E5 releases the actor footprint in its head (sub_11EE4) and rewrites
+            // the actor tile with budget+1 (sub_13D02), so sub_11DB2 returns 0 on the actor's
+            // own tile and the wc == 4 arm accepts it like sub_165C2 does.
+            const bool ok = (occ < 0 || occ == unit_index);
             if (ok) { best = score; out_dx = ncx; out_dy = ncy; fbest = f; }
             if (wc == 4) break;
             ncx += kStepX[f]; ncy += kStepY[f];
@@ -3882,7 +3900,9 @@ bool CombatII::battle_ai_step(int unit_index) {
             table_metric = 0x7FFE;
             if (unit_index < 0 || (size_t)unit_index >= units_.size() ||
                 !units_[(size_t)unit_index].active || units_[(size_t)unit_index].hp <= 0) return -1;
-            int var_18 = (attack_gauge - 10) / 10;
+            // 40EC4: `call sub_1A0E9; ... sub eax,[esp+40h+var_28+2]` reads the same word
+            // that 40FB9 uses for the gauge gate, i.e. var_24 (10, then 10+30n after a walk).
+            int var_18 = (attack_gauge - attack_var_24) / 10;
             if (var_18 < 0) var_18 = 0;
             int hostile = -1, dx = -1, dy = -1, af = -1, score = -1;
             const int scan_radius = battle_40dfd_scan_radius(attack_gauge, wc, ready.combat_class);
@@ -3965,7 +3985,9 @@ bool CombatII::battle_ai_step(int unit_index) {
         for (int attack_iter = 0; attack_iter < 10; ++attack_iter) {
             // var_18 from 40EC4 stays fixed across this 40BFA attack loop; the 41265
             // fallback must use the same Q*4 diffusion budget, not a post-attack value.
-            const int q_iter = (attack_gauge > 10) ? (attack_gauge - 10) / 10 : 0;
+            const int q_iter = (attack_gauge > attack_var_24)
+                                   ? (attack_gauge - attack_var_24) / 10
+                                   : 0;
             // Units_ can be reallocated during an attack, so look it up again each iteration.
             if (unit_index < 0 || (size_t)unit_index >= units_.size() ||
                 !units_[(size_t)unit_index].active || units_[(size_t)unit_index].hp <= 0)
@@ -3991,7 +4013,9 @@ bool CombatII::battle_ai_step(int unit_index) {
             bool early_di2 = false;
             int early_target = -1, early_dx = -1, early_dy = -1, early_af = -1;
             int early_metric = 0x7FFE;
-            const int q_early = (attack_gauge > 10) ? (attack_gauge - 10) / 10 : 0;
+            const int q_early = (attack_gauge > attack_var_24)
+                                    ? (attack_gauge - attack_var_24) / 10
+                                    : 0;
             const int map_radius_early = (wc == 5)
                 ? ((ready.combat_class == 0x15 || ready.combat_class == 0x16) ? 5 : 7)
                 : (wc == 0x0B ? 9 : (wc == 0x0C ? 3 : ((wc == 0x12 || wc == 0x13) ? 5 : 7)));
@@ -4033,7 +4057,7 @@ bool CombatII::battle_ai_step(int unit_index) {
             bool flee_move = false;
             if (!early_di2 && warp_max_dist == 0 && (wc == 5 || wc == 0x0F)) {
                 int fx = -1, fy = -1, ff = -1;
-                int flee_q = (attack_gauge - 10) / 10;
+                int flee_q = (attack_gauge - attack_var_24) / 10;
                 if (flee_q < 0) flee_q = 0;
                 if (battle_ai_flee_3ef12(unit_index, (wc == 5) ? 3 : 1, flee_q * 4,
                                          fx, fy, ff) == 1) {
@@ -4076,6 +4100,21 @@ bool CombatII::battle_ai_step(int unit_index) {
                         if (battle_trace_)
                             fprintf(stderr, "COMBAT: AI %s unit=%d early di=2 wins over table 3EBB4 (early=%d table=%d)\n",
                                     ai_tag, ready.id, early_metric, table_metric);
+                    }
+                    // loc_411A0 -> loc_411D8: the table selection failed (ebp == 0, di == -1).
+                    // With [+6Ch] < 5 and wc == 5 the original ends silently here after at
+                    // most one [+57h] += 0x14 charge; it never reaches loc_4121E (sub_3F247)
+                    // or loc_41265 (the sub_3E251/sub_3DF3B approach fallback).
+                    if (target < 0 && !table_selected && !sel_di2 && k6c < 5 && wc == 5) {
+                        auto& u8 = units_[(size_t)unit_index];
+                        if ((int)u8.combat_value_54 == attack_gauge &&
+                            u8.combat_acc57 < 0x1F4)
+                            u8.combat_acc57 = (uint16_t)(u8.combat_acc57 + 0x14);
+                        if (battle_trace_)
+                            fprintf(stderr, "COMBAT: warning: AI %s unit=%d selection failed: loc_411D8 wc5 k=%u ends silently (gauge=%d [+54h]=%d acc=%u)\n",
+                                    ai_tag, u8.id, k6c, attack_gauge, (int)u8.combat_value_54,
+                                    (unsigned)u8.combat_acc57);
+                        return true;
                     }
                     // 4121E: with di == -1, var_4 != 0 and sub_3E18B > 0, run sub_3F247
                     // (r = var_4, EDD72 = Q*4). Success sets di = 2 and af = -1 and leaves
@@ -4127,21 +4166,21 @@ bool CombatII::battle_ai_step(int unit_index) {
                             sel_stay = (fb_x == ux && fb_y == uy);
                             target = fb_target;
                         } else {
-                            // loc_411D8: when the table selection fails (ebp == 0, di == -1)
-                            // and [+6Ch] >= 5, end through 4121E..41504 (sub_3F415).
-                            // Otherwise, with k < 5, wc == 5, gauge == [+54h] and
-                            // [+57h] < 0x1F4, charge [+57h] += 0x14 and end at 4150D.
-                            auto& u8 = units_[(size_t)unit_index];
-                            if (k6c < 5 && wc == 5 && u8.combat_acc57 < 0x1F4 &&
-                                (int)u8.combat_value_54 == attack_gauge) {
-                                u8.combat_acc57 = (uint16_t)(u8.combat_acc57 + 0x14);
+                            // loc_4129C: sub_3E18B == -1 or [+6Ch] == 6 goes to loc_41504
+                            // (sub_3F415(edx = 0)); a failed sub_3DF3B goes to loc_4150D
+                            // (silent, no sub_3F415). loc_411D8 already ran above.
+                            if (watch_state > 0 || (watch_state == 0 && k6c != 6)) {
                                 if (battle_trace_)
-                                    fprintf(stderr, "COMBAT: warning: AI %s unit=%d selection failed: loc_411D8 [+57h]+=20 (gauge=%d [+54h]=%d acc=%u), turn ends (no sub_3F415)\n",
-                                            ai_tag, u8.id, attack_gauge, (int)u8.combat_value_54,
-                                            (unsigned)u8.combat_acc57);
+                                    fprintf(stderr, "COMBAT: warning: AI %s unit=%d 41265 fallback failed (state=%d k=%u) -> loc_4150D silent end\n",
+                                            ai_tag, units_[(size_t)unit_index].id, watch_state, k6c);
                                 return true;
                             }
-                            break;
+                            battle_ai_gauge_baseline_ = (int16_t)attack_gauge;
+                            battle_ai_turn_end_3f415(unit_index, 0); // loc_41504
+                            if (battle_trace_)
+                                fprintf(stderr, "COMBAT: AI %s unit=%d 4129C state/k route -> sub_3F415(0), turn ends\n",
+                                        ai_tag, units_[(size_t)unit_index].id);
+                            return true;
                         }
                     }
                 }
@@ -4223,13 +4262,16 @@ bool CombatII::battle_ai_step(int unit_index) {
                     // loc_4142F walk arm: sub_1620A walks the whole restored path without
                     // budget truncation and writes the ending facing af into [+63h]; with
                     // dest == pos it is a zero-step turn.
-                    int var_18_now = (attack_gauge - 10) / 10; // 40EC4 Q (idiv trunc)
+                    int var_18_now = (attack_gauge - attack_var_24) / 10; // 40EC4 Q (idiv trunc)
                     if (var_18_now < 0) var_18_now = 0;
                     // Decision diffusion for the S settlement (sub_14FA4 re-spread, actor = 4Q),
                     // built before moving.
                     const std::vector<int> walk_grid =
                         battle_ai_build_diffusion(unit_index, var_18_now * 4);
                     if (walk_grid.empty()) break;
+                    // loc_412FE: an empty sub_13B37 route sets di = -2 and skips the whole
+                    // move/settlement, falling straight through to the loc_414B7 attack.
+                    bool skip_move = false;
                     if (sel_dx == actor_x && sel_dy == actor_y) {
                         // Zero-step turn: only the facing changes; the 4142F settlement and
                         // triggers still run. S = 4Q - E8[self] = 0 leaves the charge at
@@ -4252,19 +4294,35 @@ bool CombatII::battle_ai_step(int unit_index) {
                             ref_y = (int)(int8_t)units_[(size_t)target].y;
                         }
                         std::vector<std::pair<int,int>> full_path;
+                        int route_fail = 0;
                         if (!battle_ai_route_walk_path(unit_index, mobility, var_18_now * 4,
                                                        route_x, route_y, true, ref_x, ref_y,
-                                                       route_facing, full_path, nullptr, false))
-                            break; // 13B37 -> loc_412FE di = -2
-                        if (route_facing >= 0) sel_af = route_facing;
-                        if (!battle_ai_play_walk(unit_index, full_path,
-                                                 route_facing >= 0 ? route_facing : sel_af))
-                            break;
-                        if (unit_index < 0 || (size_t)unit_index >= units_.size() ||
-                            !units_[(size_t)unit_index].active ||
-                            units_[(size_t)unit_index].id != attacker_id)
-                            return true;
+                                                       route_facing, full_path, nullptr, false,
+                                                       &route_fail)) {
+                            if (route_fail == 1) {
+                                // sub_1499C and sub_15342 both failed -> `jz loc_4150D`,
+                                // a silent end with no sub_3F415.
+                                if (battle_trace_)
+                                    fprintf(stderr, "COMBAT: AI %s unit=%d 41308 1499C/15342 failed to (%d,%d), silent end\n",
+                                            ai_tag, attacker_id, route_x, route_y);
+                                return true;
+                            }
+                            // sub_13B37 != 0: loc_412FE di = -2, then loc_413B4 -> loc_414B7
+                            // performs the in-place attack.
+                            skip_move = true;
+                        }
+                        if (!skip_move) {
+                            if (route_facing >= 0) sel_af = route_facing;
+                            if (!battle_ai_play_walk(unit_index, full_path,
+                                                     route_facing >= 0 ? route_facing : sel_af))
+                                break;
+                            if (unit_index < 0 || (size_t)unit_index >= units_.size() ||
+                                !units_[(size_t)unit_index].active ||
+                                units_[(size_t)unit_index].id != attacker_id)
+                                return true;
+                        }
                     }
+                    if (!skip_move) {
                     battle_after_move(unit_index); // sub_5401B + region
                     if (should_exit_ || unit_index < 0 ||
                         (size_t)unit_index >= units_.size() ||
@@ -4333,6 +4391,7 @@ bool CombatII::battle_ai_step(int unit_index) {
                         }
                         attack_var_24 = 10 + 30 * hostile_count;
                     }
+                    }   // if (!skip_move)
                 }
                 // loc_414B7: re-gate sub_40BFA after the move; the walk settlement may have dropped
                 // the gauge.
@@ -4361,6 +4420,88 @@ bool CombatII::battle_ai_step(int unit_index) {
                     fprintf(stderr, "COMBAT: AI %s unit=%d flee-move re-loop (gauge=%d var_C=%d)\n",
                             ai_tag, attacker_id, attack_gauge, attack_var_c);
                 continue;
+            }
+            // sub_40BFA head (dasm 65502..65523, 65629..65651): sub_3F321 decides between
+            // the normal weapon attack (0), the forced-weapon sub_3FFD4 path (1), magic
+            // sub_432A0 (2) and no action (-1). Only branch 0 (and a 3FFD4 result of 0/-1)
+            // falls through to the weapon attack; -2 ends at loc_4150D and -1/1 go to the
+            // loc_414E1 gauge bookkeeping.
+            bool weapon_attack = true;
+            {
+                CombatUnitPlacement& ua = units_[(size_t)unit_index];
+                const int bfa_state = battle_ai_3f321_state(ua);
+                int bfa_ret = bfa_state;
+                if (bfa_state == 1) {
+                    const int r = battle_ai_3ffd4(unit_index);
+                    if (should_exit_) return true;
+                    if (unit_index < 0 || (size_t)unit_index >= units_.size() ||
+                        !units_[(size_t)unit_index].active)
+                        return true;
+                    if (r == 2) {
+                        // loc_40C48 -> eax = -2 -> loc_4150D (silent, no sub_3F415).
+                        if (battle_trace_)
+                            fprintf(stderr, "COMBAT: AI %s unit=%d 40BFA 3F321=1 3FFD4=2 (waiting for TP) -> silent end\n",
+                                    ai_tag, attacker_id);
+                        return true;
+                    }
+                    bfa_ret = 1;
+                    weapon_attack = (r != 1);   // r == 1: the weapon action is spent
+                } else if (bfa_state == 2) {
+                    // loc_40DA7: up to 9 sub_432A0 attempts; `cmp di,2` then the dx==9 test.
+                    int tries = 0, r = 0;
+                    while (tries < 9) {
+                        r = battle_ai_mage_432a0(unit_index);
+                        if (should_exit_) return true;
+                        if (unit_index < 0 || (size_t)unit_index >= units_.size() ||
+                            !units_[(size_t)unit_index].active)
+                            return true;
+                        if (r > 0) break;
+                        ++tries;
+                    }
+                    if (tries == 9) bfa_ret = -1;
+                    else if (r == 2) bfa_ret = -2;
+                    else bfa_ret = r;
+                    if (bfa_ret == -2) {
+                        if (battle_trace_)
+                            fprintf(stderr, "COMBAT: AI %s unit=%d 40BFA 3F321=2 432A0=2 -> silent end\n",
+                                    ai_tag, attacker_id);
+                        return true;   // loc_4150D
+                    }
+                    weapon_attack = false;
+                } else if (bfa_state != 0) {
+                    bfa_ret = -1;          // loc_40DD6: -1, then loc_414E1
+                    weapon_attack = false;
+                }
+                if (battle_trace_)
+                    fprintf(stderr, "COMBAT: AI %s unit=%d 40BFA 3F321=%d ret=%d weapon_attack=%d gauge=%d\n",
+                            ai_tag, attacker_id, bfa_state, bfa_ret, weapon_attack ? 1 : 0,
+                            (int)battle_ai_gauge_baseline_);
+                // 414D4..414DF: `cmp eax,-1 / jnz 414E1` then `movsx eax,di; cmp eax,-2`
+                // sends sub_40BFA == -1 with di == -2 (no move this selection) straight to
+                // loc_41504 (sub_3F415(edx = 0)) instead of the 414E1 gauge bookkeeping.
+                if (!weapon_attack && bfa_ret == -1 && di == -2) {
+                    battle_ai_turn_end_3f415(unit_index, 0); // loc_41504
+                    if (battle_trace_)
+                        fprintf(stderr, "COMBAT: AI %s unit=%d 40BFA ret=-1 di=-2 -> sub_3F415(0), turn ends\n",
+                                ai_tag, attacker_id);
+                    return true;
+                }
+                // sub_1A0E9 at loc_414E1 re-reads the shared gauge after 3FFD4/module casts.
+                if (!weapon_attack) {
+                    attack_gauge = (int)battle_ai_gauge_baseline_;
+                    if (attack_gauge < attack_var_c) {
+                        battle_ai_turn_end_3f415(unit_index, 0); // loc_41504
+                        if (battle_trace_)
+                            fprintf(stderr, "COMBAT: AI %s unit=%d 40BFA ret=%d gauge=%d < var_C=%d -> sub_3F415(0), turn ends\n",
+                                    ai_tag, attacker_id, bfa_ret, attack_gauge, attack_var_c);
+                        return true;
+                    }
+                    attack_var_c += 4;
+                    if (battle_trace_)
+                        fprintf(stderr, "COMBAT: AI %s unit=%d 40BFA ret=%d re-loop (gauge=%d var_C=%d)\n",
+                                ai_tag, attacker_id, bfa_ret, attack_gauge, attack_var_c);
+                    continue;
+                }
             }
             const int attack_target = battle_ai_40bfa_pick_target(unit_index, target);
             if (attack_target < 0 || (size_t)attack_target >= units_.size()) break;

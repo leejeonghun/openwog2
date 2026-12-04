@@ -1375,8 +1375,11 @@ private:
     // facing is sub_16699's third argument (the candidate direction from sub_3D7B2's
     // loop, not the actor's current facing); -1 keeps the actor facing for callers
     // outside sub_3D7B2. Only large units differ.
+    // allow_self=false reproduces sub_16699's raw CC998 test, which rejects any occupant
+    // including the actor. sub_3E251 calls sub_16699 without releasing the actor footprint,
+    // so it must pass false; sub_3CA3C/sub_3D7B2 call sub_11EE4 first and keep the default.
     bool battle_ai_candidate_tile_legal_1x1(int x, int y, int unit_index, int mobility_selector,
-                                            int facing = -1) const;
+                                            int facing = -1, bool allow_self = true) const;
     // Diagnostic for the home-referenced path of sub_3E251 only (radius-9 diamond, sub_1AC08/1AC59/
     // 1AD2E plus sub_49ADF scoring). With no [+73h] target and no [+71h] watch it picks a legal
     // candidate around home and synthesizes no movement. On true, out_* holds the best candidate
@@ -1471,11 +1474,16 @@ private:
     // calls 14FA4. out_facing takes the caller's af as input and is updated from the 14FA4
     // return. dest == actor gives out_walk={actor} and true (the caller handles the zero-step
     // turn).
+    // out_fail distinguishes the two original failure exits when non-null:
+    //   0 = route built, 1 = sub_1499C and sub_15342 both failed (sub_40295: loc_40876
+    //   sub_3F415(u,1); sub_40DFD: loc_4150D silent), 2 = sub_13B37 reported an empty route
+    //   (loc_412FE / loc_406D1: di = -2, no move this iteration).
     bool battle_ai_route_walk_path(int unit_index, int mobility, int budget,
                                    int& dest_x, int& dest_y, bool use_wave,
                                    int ref_x, int ref_y, int& out_facing,
                                    std::vector<std::pair<int,int>>& out_walk,
-                                   int* out_cost = nullptr, bool trace = true) const;
+                                   int* out_cost = nullptr, bool trace = true,
+                                   int* out_fail = nullptr) const;
     // Port of the WC1 sub_3CA3C best-score search. For every hostile tile inside the budget
     // diamond (y-x order) it scans the four adjacent cells in facing order 0,1,2,3 (S,W,N,E).
     // The inner loop takes, per hostile, the strict maximum (first wins ties) among cells that
