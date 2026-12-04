@@ -181,7 +181,7 @@ int CombatII::battle_fx_5666e(int unit_index, int tx, int ty, int k) {
                 continue;
             }
             // loc_567B7: dword [+06]>>16 = base(+08); dword [+0A]>>16 = frame(+0C)
-            battle_fx_blit(p.base + p.frame, p.x, p.y);
+            battle_fx_blit_1fffe(p.base + p.frame, p.x, p.y);            // sub_1FFFE
             ++p.frame;
             if (p.frame == p.cycle) {                // period over -> kill the slot
                 fx_kill(i);
@@ -251,7 +251,7 @@ int CombatII::battle_fx_56896(int unit_index, int tx, int ty, int k) {
                 else if (r == 1) fx_spawn(i, fx_rand_mod(320), fx_rand_mod(200), 5, 8, 1);
                 continue;
             }
-            battle_fx_blit(p.base + p.frame, p.x, p.y);
+            battle_fx_blit_1fffe(p.base + p.frame, p.x, p.y);            // sub_1FFFE
             ++p.frame;
             if (p.frame == p.cycle) {
                 fx_kill(i);
@@ -267,7 +267,7 @@ int CombatII::battle_fx_56896(int unit_index, int tx, int ty, int k) {
                         fx_spawn(i, fx_rand_mod(320), fx_rand_mod(200), 0x0D, 7, 1);
                     continue;
                 }
-                battle_fx_blit(p.base + p.frame, p.x, p.y);
+                battle_fx_blit_1fffe(p.base + p.frame, p.x, p.y);        // sub_1FFFE
                 p.x = (int16_t)(p.x + 2);
                 ++p.frame;
                 if (p.frame == p.cycle) {
@@ -342,9 +342,9 @@ int CombatII::battle_fx_56bd4(int unit_index, int tx, int ty, int k) {
             FxParticle& p = fx_slot[i];
             if (p.state != 1) continue;
             const int f = p.base + p.frame;
-            battle_fx_blit_under_units(f, p.x, p.y);
-            battle_fx_blit_under_units(f, p.x + 0x78, p.y);
-            battle_fx_blit_under_units(f, p.x + 0xF0, p.y);
+            battle_fx_blit_under_units_1fffe(f, p.x, p.y);
+            battle_fx_blit_under_units_1fffe(f, p.x + 0x78, p.y);
+            battle_fx_blit_under_units_1fffe(f, p.x + 0xF0, p.y);
             ++p.age;
             if (p.age > 0x28) { fx_kill(i); continue; }
             ++p.frame;
@@ -363,7 +363,7 @@ int CombatII::battle_fx_56bd4(int unit_index, int tx, int ty, int k) {
                 else if (r == 1) fx_spawn(i, fx_rand_mod(320), fx_rand_mod(200), 5, 8, 1);
                 continue;
             }
-            battle_fx_blit(p.base + p.frame, p.x, p.y);
+            battle_fx_blit_1fffe(p.base + p.frame, p.x, p.y);            // sub_1FFFE
             ++p.frame;
             if (p.frame == p.cycle) {
                 fx_kill(i);
@@ -379,7 +379,7 @@ int CombatII::battle_fx_56bd4(int unit_index, int tx, int ty, int k) {
                     fx_spawn(i, fx_rand_mod(320), fx_rand_mod(200), 0x0D, 7, 1);
                 continue;
             }
-            battle_fx_blit(p.base + p.frame, p.x, p.y);
+            battle_fx_blit_1fffe(p.base + p.frame, p.x, p.y);            // sub_1FFFE
             p.x = (int16_t)(p.x + 2);
             ++p.frame;
             if (p.frame == p.cycle) {

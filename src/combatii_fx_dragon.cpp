@@ -8,9 +8,9 @@
 //   (1) sub_61147(eax=0, edx=0x32) builds the colour-0 LUT and sets
 //       dword_128558 = 100-0x32 = 50 (tint brightness 50%).
 //   (2) Copy the 14 bytes at off_1FD2A into the 7-word frame counter table (var_14):
-//       {0, 1, 2, 3, 5, 0, 0x64}. The two leading dwords
-//       (`dd offset byte_10000` / `dd offset loc_30000+2`) read as words 0, 1, 2, 3,
-//       `dd 5` covers entries 4 and 5, and the low word of `dd 0C80064h` is entry 6.
+//       {0, 1, 2, 3, 4, 5, 0}. In IDA's listing, `dd offset byte_10000` (0, 1),
+//       `dd offset loc_30000+2` (2, 3), `align 4` (word 4 at 0x1FD32) and `dd 5` (5, 0)
+//       span the 14 bytes at COMBATII.EXE 0x1FD2A (file 0x2612A).
 //   (3) sub_1FEA4("b_dragon.nsp") -> sub_1033B(5, 0x100) ->
 //       sub_5FA2C(0, 0x100, master, 0x5A = 90%) -> sub_4F4CD(0x32).
 //   (4) Fall phase (loc_21C53): var_4 (word) starts at 0xC7 (199) and drops 0x0F per
@@ -49,10 +49,6 @@
 //   - sub_5FA2C takes its percentage in ecx (other callers use `movsx ecx,si`). The first
 //     call reads the `mov ecx,5Ah` (90) left at the function head, which survives
 //     sub_61147/sub_1FEA4/sub_1033B; the restore call passes an explicit 0x64 (100).
-//   - The last var_14 entry 0x64 points at frame 101. If b_dragon.nsp has fewer frames
-//     the port skips that particle (battle_fx_blit range check) and particle 6 never
-//     re-rolls because its counter never reaches 6 - the same word-compare result as
-//     the original.
 #include "combatii.h"
 #include "combatii_internal.h"
 
@@ -62,7 +58,6 @@ int CombatII::battle_fx_21be8(int unit_index, int tx, int ty, int k) {
     (void)ty;
     (void)k;
     if (!battle_nsp_load("b_dragon.nsp") || magic_frames_.empty()) return 0;
-    const int nframes = (int)magic_frames_.size();
 
     // (1) sub_61147(eax=0, edx=0x32) -> shade = 100-0x32 = 50 (tint brightness)
     constexpr int kTint = 0x32;
@@ -89,7 +84,7 @@ int CombatII::battle_fx_21be8(int unit_index, int tx, int ty, int k) {
 
     // (6) initial placement of 7 particles: var_24 = x (20..299), var_34 = y (40..184)
     int16_t px[7], py[7];
-    int16_t pframe[7] = {0, 1, 2, 3, 5, 0, 0x64};                // copy of the 14 bytes at off_1FD2A
+    int16_t pframe[7] = {0, 1, 2, 3, 4, 5, 0};                   // copy of the 14 bytes at off_1FD2A
     for (int i = 0; i < 7; ++i) {
         py[i] = (int16_t)(combat_rand(0x91) + 0x28);             // var_34: 499BD(91h)+28h
         px[i] = (int16_t)(combat_rand(0x118) + 0x14);            // var_24: 499BD(118h)+14h
@@ -114,10 +109,7 @@ int CombatII::battle_fx_21be8(int unit_index, int tx, int ty, int k) {
             cam_fine_y_ = (int16_t)((cam_fine_y_ == 0) ? -6 : 0); // dword_BA838
             // loc_21D99: sub_1FFFE(frame = var_14[i]+1, x = var_24[i], y = var_34[i])
             const int f = pframe[i] + 1;
-            if (f >= 0 && f < nframes) {
-                const MagicFxFrame& fr = magic_frames_[(size_t)f];
-                battle_fx_blit(f, px[i] + fr.xo, py[i] + fr.yo);
-            }
+            battle_fx_blit_1fffe(f, px[i], py[i]);               // sub_1FFFE
         }
         battle_fx_present_454d5();                               // sub_454D5 + sub_5E9E8 (second overlay)
         wait_game_tick();                                        // sub_10364 wait

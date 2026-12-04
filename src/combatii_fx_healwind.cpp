@@ -70,7 +70,7 @@ int CombatII::battle_fx_25c88(int unit_index, int tx, int ty, int k) {
             int fr = level * 5 + (age[i] >> 1);
             if (fr < 0) fr = 0;
             if (fr >= nframes) fr = nframes - 1;
-            battle_fx_blit(fr, px[i], py[i]);                             // sub_1FFFE
+            battle_fx_blit_1fffe(fr, px[i], py[i]);                       // sub_1FFFE
         }
         battle_fx_present_454b3();                                        // sub_454B3 + sub_5E9E8
         wait_game_tick();                                                 // sub_499E4
@@ -163,7 +163,9 @@ int CombatII::battle_fx_25dfe(int unit_index, int k) {
         const int central = n_target % 3;                                      // remainder of `idiv 3`
         const MagicFxFrame& cfr = magic_frames_[(size_t)(central < nframes ? central : 0)];
         // Centre sprite: 1FFFE(eax = 0xAB, edx = centre y).
-        if (central < nframes) battle_fx_blit(central, 0xAB + cfr.xo, sprite_y + cfr.yo);
+        if (central < nframes) battle_fx_blit_1fffe(central, 0xAB, sprite_y);
+        // Track esi from the last drawn entry (central initially, overwritten per drawn slot).
+        const MagicFxFrame* last = &cfr;
 
         // Revive exactly one empty slot (loc_25F89 leaves for loc_25FFD).
         for (int i = 0; i < slot_count; ++i) {
@@ -180,18 +182,18 @@ int CombatII::battle_fx_25dfe(int unit_index, int k) {
             const size_t si = (size_t)i;
             if (vx[si] == 0 || vy[si] == 0) continue;                          // dead slot
             if (py[si] > 0xBE || py[si] < 5 || px[si] < 5 || px[si] > 0x13B) {
-                // loc_260CE: respawn at once - move by the entry's xo/yo and advance nTarget/pal_pct.
+                // loc_260CE: respawn at once - move by the last drawn entry's xo/yo (esi) and advance nTarget/pal_pct.
                 vx[si] = 0;
                 vy[si] = 0;
-                px[si] = 0xAB + cfr.xo;                                        // [+4]
-                py[si] = 0x65 + cfr.yo;                                        // [+6]
+                px[si] = 0xAB + last->xo;                                      // [+4]
+                py[si] = 0x65 + last->yo;                                      // [+6]
                 ++n_target;                                                    // `inc [esp+0x564]`
                 if (pal_pct != 0x60) pal_pct += 4 - stages;                    // [esp+0x568] += 4-(k+1)
             } else {
                 const int f = ((n_target + i) % 5) + 3;                        // (nTarget+i)%5 + 3
                 if (f < nframes) {
-                    const MagicFxFrame& fr = magic_frames_[(size_t)f];
-                    battle_fx_blit(f, px[si] + fr.xo, py[si] + fr.yo);         // 1FFFE(eax=X, edx=Y)
+                    last = &magic_frames_[(size_t)f];
+                    battle_fx_blit_1fffe(f, px[si], py[si]);                   // 1FFFE(eax=X, edx=Y)
                 }
                 px[si] += vx[si];
                 py[si] += vy[si];

@@ -293,7 +293,7 @@ int CombatII::battle_fx_25047(int unit_index, int tx, int ty, int k) {
         for (int i = 0; i < 10; ++i) {
             int px, py;
             ring_point(angles[i], radius, cx, cy, px, py);
-            if (f < nframes) battle_fx_blit(f, px, py);
+            if (f < nframes) battle_fx_blit_1fffe(f, px, py);
             if (variant1) {
                 angles[i] += 0x0A;                                       // loc_25192 rotate
                 if (angles[i] >= kAngleMax) angles[i] = 0;
@@ -308,7 +308,7 @@ int CombatII::battle_fx_25047(int unit_index, int tx, int ty, int k) {
     game_timer_set(5);                                                   // sub_1033B(5)
     for (int i = 0; i < 15 && !should_exit_; ++i) {
         const int f = (i % 6) + 0x0C;
-        if (f < nframes) battle_fx_blit(f, cx, cy);
+        if (f < nframes) battle_fx_blit_1fffe(f, cx, cy);
         battle_fx_present_454b3();
         wait_game_tick();
     }
@@ -316,81 +316,83 @@ int CombatII::battle_fx_25047(int unit_index, int tx, int ty, int k) {
     return 1;
 }
 
-// sub_25254(eax/edx=unit tile): wideheal.nsp expanding ring (wide heal 1).
-//   Ten angles; radius var_8 grows from 0 to 0xA0 by +2 while each angle rotates by +0x0A.
-//   Frame = (screen y/2) % 5, with 4F4CD(0x32) every 8 frames; 1FFCD once the radius reaches
-//   0xA0.
+// sub_25254(eax/edx=target tile): wideheal.nsp expanding ring (wide heal 1).
+//   Ten angles; radius [esp+0x54] grows from 0 to 0xA0 by +2 while each angle rotates by +0x0A.
+//   Frame = (radius/2) % 5, with 4F4CD(0x32) whenever post-increment radius % 8 == 0;
+//   1FFCD once the radius reaches 0xA0.
 int CombatII::battle_fx_25254(int unit_index, int tx, int ty, int k) {
-    (void)tx; (void)ty; (void)k;
+    (void)k;
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return 0;
     if (!battle_nsp_load("wideheal.nsp") || magic_frames_.empty()) return 0;
     const int nframes = (int)magic_frames_.size();
     const CombatUnitPlacement& caster = units_[(size_t)unit_index];
-    camera_center_on((int)(int8_t)caster.x, (int)(int8_t)caster.y);      // sub_1124A
-    int cx = 0, cy = 0;
-    unit_screen_center(caster, cx, cy);                                  // 10971+0Ch / 10988
-    cx += 12;
+    const bool tile_ok = (tx >= 0 && ty >= 0 && tx < (int)map_w_ && ty < (int)map_h_);
+    const int ax = tile_ok ? tx : (int)(int8_t)caster.x;
+    const int ay = tile_ok ? ty : (int)(int8_t)caster.y;
+    camera_center_on(ax, ay);                                            // sub_1124A
+    const int cx = (ax - cam_tile_x_) * TOWN_TILE_W + cam_fine_x_ + TILE_ANCHOR_X + 12; // 10971+0Ch
+    const int cy = (ay - cam_tile_y_) * TOWN_TILE_H + cam_fine_y_ + TILE_ANCHOR_Y;      // 10988
     game_timer_set(5);                                                   // sub_1033B(5)
     int angles[10];
     for (int i = 0; i < 10; ++i) angles[i] = i * kAngleStep;
     int radius = 0;
     while (radius < 0xA0 && !should_exit_) {                             // `cmp var_8,0A0h; jge`
         battle_fx_454b3();                                               // sub_454B3 (454D5 fall-through)
-        const int f = ((cy / 2) % 5);                                     // sar 11h -> /2, idiv 5
+        const int f = (radius / 2) % 5;                                  // [esp+54h] sar 1, idiv 5
         for (int i = 0; i < 10; ++i) {
             int px, py;
             ring_point(angles[i], radius, cx, cy, px, py);
-            if (f < nframes) battle_fx_blit(f, px, py);
+            if (f < nframes) battle_fx_blit_1fffe(f, px, py);
             angles[i] += 0x0A;
             if (angles[i] >= kAngleMax) angles[i] = 0;
         }
         radius += 2;                                                     // 454D5(var_8+2)
         battle_fx_present_454d5();                                       // 454D5 again over the ring
         wait_game_tick();
-        if ((cy % 8) == 0) sfx(0x32);                                    // `idiv 8; test edx,edx` after 499E4
+        if ((radius % 8) == 0) sfx(0x32);                                // [esp+54h] idiv 8 after 499E4
     }
     battle_nsp_release();                                                // sub_1FFCD
     return 1;
 }
 
-// sub_253DC(eax/bl=caster tile): wideheal.nsp random embers (wide heal 2).
-//   Runs 18 (var_2C[0x12]) slots for 100 frames (0x64). An empty slot respawns with
-//   life = 499BD(0Ch)+4 and speed = 499BD(0Ah)-5 at the caster centre; each frame moves y by the
-//   speed (upward when negative) and decrements life. A slot is released when y passes 199
-//   (0C7h) or life runs out. Frame = (life%5)+5, with 4F4CD(0x32) every 10 frames.
+// sub_253DC(eax/edx=target tile): wideheal.nsp fountain embers (wide heal 2).
+//   Runs 18 slots for 100 frames (0x64). While frame < 0x48, an empty slot respawns at
+//   (10971(tx)+0Ch, 10988(ty)) with vy = 499BD(0Ch)+4 and vx = 499BD(0Ah)-5. Each frame
+//   moves y -= vy, x += vx, --vy (parabolic arc) and releases when y > 199 (0C7h).
+//   Frame = (frame % 5) + 5 via 1FFFE, with 4F4CD(0x32) every 10 frames.
 int CombatII::battle_fx_253dc(int unit_index, int tx, int ty, int k) {
     (void)k;
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return 0;
     if (!battle_nsp_load("wideheal.nsp") || magic_frames_.empty()) return 0;
     const int nframes = (int)magic_frames_.size();
-    camera_center_on(tx, ty);                                            // sub_1124A
-    int cx = 0, cy = 0;
-    const int ti = (tx >= 0 && ty >= 0) ? battle_unit_index_at(tx, ty) : -1;
-    if (ti >= 0 && (size_t)ti < units_.size()) unit_screen_center(units_[(size_t)ti], cx, cy);
-    else {
-        cx = (tx - cam_tile_x_) * TOWN_TILE_W + cam_fine_x_ + TILE_ANCHOR_X + 12;
-        cy = (ty - cam_tile_y_) * TOWN_TILE_H + cam_fine_y_ + TILE_ANCHOR_Y + 8;
-    }
+    const CombatUnitPlacement& caster = units_[(size_t)unit_index];
+    const bool tile_ok = (tx >= 0 && ty >= 0 && tx < (int)map_w_ && ty < (int)map_h_);
+    const int ax = tile_ok ? tx : (int)(int8_t)caster.x;
+    const int ay = tile_ok ? ty : (int)(int8_t)caster.y;
+    camera_center_on(ax, ay);                                            // sub_1124A
+    const int cx = (ax - cam_tile_x_) * TOWN_TILE_W + cam_fine_x_ + TILE_ANCHOR_X + 12; // 10971+0Ch
+    const int cy = (ay - cam_tile_y_) * TOWN_TILE_H + cam_fine_y_ + TILE_ANCHOR_Y;      // 10988
     game_timer_set(5);                                                   // sub_1033B(5)
     constexpr int kSlots = 0x12;                                         // 18
-    struct Spark { int alive = 0, x = 0, y = 0, life = 0, speed = 0; };
+    struct Spark { int16_t alive = 0, x = 0, y = 0, vx = 0, vy = 0; };
     Spark sp[kSlots];
     for (int frame = 0; frame < 0x64 && !should_exit_; ++frame) {        // `cmp di,64h`
         battle_fx_454b3();                                               // loc_2544A: sub_454B3
+        const int f = (frame % 5) + 5;                                   // ASM 25460..2547B
         for (int i = 0; i < kSlots; ++i) {
             if (!sp[i].alive && frame < 0x48) {                          // new ember (loc_2547D)
                 sp[i].alive = 1;
-                sp[i].x = cx;
-                sp[i].y = cy;
-                sp[i].life = combat_rand(0x0C) + 4;                      // 499BD(12)+4
-                sp[i].speed = combat_rand(10) - 5;                       // 499BD(10)-5
+                sp[i].x = (int16_t)cx;
+                sp[i].y = (int16_t)cy;
+                sp[i].vy = (int16_t)(combat_rand(0x0C) + 4);             // 499BD(12)+4
+                sp[i].vx = (int16_t)(combat_rand(10) - 5);               // 499BD(10)-5
             }
-            if (!sp[i].alive) continue;
-            sp[i].y += sp[i].speed;
-            --sp[i].life;
-            if (sp[i].y > 0xC7 || sp[i].life <= 0) { sp[i].alive = 0; continue; }
-            const int f = (sp[i].life % 5) + 5;
-            if (f < nframes) battle_fx_blit(f, sp[i].x, sp[i].y);
+            sp[i].y = (int16_t)(sp[i].y - sp[i].vy);                     // sub ebx, edx
+            sp[i].x = (int16_t)(sp[i].x + sp[i].vx);                     // add ebx, edx
+            sp[i].vy = (int16_t)(sp[i].vy - 1);                          // dec edx
+            if (sp[i].y > 0xC7) sp[i].alive = 0;                         // `cmp bx, 0C7h; jle`
+            if (sp[i].alive == 1 && f < nframes)
+                battle_fx_blit_1fffe(f, sp[i].x, sp[i].y);               // sub_1FFFE
         }
         battle_fx_present_454d5();
         wait_game_tick();
@@ -400,21 +402,24 @@ int CombatII::battle_fx_253dc(int unit_index, int tx, int ty, int k) {
     return 1;
 }
 
-// sub_25591(eax=cx, dx=cy): wideheal.nsp five-layer expanding ring (wide heal 3).
-//   Keeps a 50-entry angle table (five groups of ten, 0x40 apart). Ring r starts when the
-//   frame counter passes r*10, grows from radius 0 to 0xA0 by 7,5,5,5,5 and rotates +5 (ring 1)
-//   or +4 (the others) per frame. Frame = 0x0A + (4 - radius/0x1E) per ring, i.e. 0x0E..0x09
-//   as that ring expands. Runs 0x96 frames with 4F4CD(0x32) every 10.
+// sub_25591(eax=tx, dx=ty): wideheal.nsp five-layer expanding ring (wide heal 3).
+//   Keeps a 50-entry angle table (five groups of ten, 0x40 apart). Ring 0 runs from frame 0,
+//   and rings 1..4 start when the frame counter passes r*10, growing from radius 0 to 0xA0
+//   by 7,5,5,5,5 and rotating +5 (ring 0) or +4 (the others) per frame.
+//   Frame = 0x0A + (4 - radius/0x1E) per ring, i.e. 0x0E..0x09 as that ring expands.
+//   Runs 0x96 frames with 4F4CD(0x32) every 10.
 int CombatII::battle_fx_25591(int unit_index, int tx, int ty, int k) {
-    (void)tx; (void)ty; (void)k;
+    (void)k;
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return 0;
     if (!battle_nsp_load("wideheal.nsp") || magic_frames_.empty()) return 0;
     const int nframes = (int)magic_frames_.size();
     const CombatUnitPlacement& caster = units_[(size_t)unit_index];
-    camera_center_on((int)(int8_t)caster.x, (int)(int8_t)caster.y);      // sub_1124A
-    int cx = 0, cy = 0;
-    unit_screen_center(caster, cx, cy);
-    cx += 12;                                                            // 10971+0Ch
+    const bool tile_ok = (tx >= 0 && ty >= 0 && tx < (int)map_w_ && ty < (int)map_h_);
+    const int ax = tile_ok ? tx : (int)(int8_t)caster.x;
+    const int ay = tile_ok ? ty : (int)(int8_t)caster.y;
+    camera_center_on(ax, ay);                                            // sub_1124A
+    const int cx = (ax - cam_tile_x_) * TOWN_TILE_W + cam_fine_x_ + TILE_ANCHOR_X + 12; // 10971+0Ch
+    const int cy = (ay - cam_tile_y_) * TOWN_TILE_H + cam_fine_y_ + TILE_ANCHOR_Y;      // 10988
     game_timer_set(5);                                                   // sub_1033B(5)
     constexpr int kRings = 5, kPerRing = 10;
     int angles[kRings * kPerRing];
@@ -422,18 +427,18 @@ int CombatII::battle_fx_25591(int unit_index, int tx, int ty, int k) {
     for (int r = 0; r < kRings; ++r)
         for (int i = 0; i < kPerRing; ++i) angles[r * kPerRing + i] = i * kAngleStep;
     static const int kGrow[kRings] = {7, 5, 5, 5, 5};                    // var_30/var_30+2/var_2C/...
-    static const int kSpin[kRings] = {5, 4, 4, 4, 4};                    // ring 1 adds 5, the rest 4
+    static const int kSpin[kRings] = {5, 4, 4, 4, 4};                    // ring 0 adds 5, the rest 4
     for (int t = 0; t < 0x96 && !should_exit_; ++t) {                    // `cmp bx,96h`
         battle_fx_454b3();                                               // loc_2567F: sub_454B3
         for (int r = 0; r < kRings; ++r) {
-            if (t <= r * 10) continue;                                   // loc_257A2 etc.: jle threshold
+            if (r > 0 && t <= r * 10) continue;                          // ring 0 always runs; 1..4 wait for t > r*10
             // Frame is recomputed from this ring's current radius (loc_2567F/257A2/258C3/
             // 259E4/25B07): 0x0A + (4 - radius/0x1E).
             const int f = 0x0A + (4 - radius[r] / 0x1E);
             for (int i = 0; i < kPerRing; ++i) {
                 int px, py;
                 ring_point(angles[r * kPerRing + i], radius[r], cx, cy, px, py);
-                if (f >= 0 && f < nframes) battle_fx_blit(f, px, py);
+                if (f >= 0 && f < nframes) battle_fx_blit_1fffe(f, px, py);
                 angles[r * kPerRing + i] += kSpin[r];                    // angle +5 / +4
                 if (angles[r * kPerRing + i] >= kAngleMax) angles[r * kPerRing + i] = 0;
             }
@@ -584,16 +589,16 @@ int CombatII::battle_fx_26584(int unit_index, int tx, int ty, int k) {
     cy += 6;                                                             // `add edx,6`
     sfx(0x32);                                                           // sub_4F4CD(0x32)
     game_timer_set(0x0A);                                                // sub_1033B(0Ah)
-    const int dir = (k / 3) & 0x7;                                       // original esi = direction (0..6)
+    const int dir = (int)(int16_t)(k & 0xFFFF);                            // original esi = level (0..2)
     for (int t = 0; t < 0x1E && !should_exit_; ++t) {                    // `cmp cx,1Eh`
         const int phase = t % 7;
         const int f = dir * 7 + phase;                                   // `imul eax,ebx(7); + dl`
         const bool units_after_effect = (phase >= 5);                    // `cmp dl,4; jbe`
         if (units_after_effect && f < nframes)
-            battle_fx_blit_under_units(f, cx, cy);                       // sub_1FFFE before sub_12BEE
+            battle_fx_blit_under_units_1fffe(f, cx, cy);                 // sub_1FFFE before sub_12BEE
         render_battle_map(false, false, true);                           // sub_10AEB + sub_12BEE
         if (!units_after_effect) {
-            if (f < nframes) battle_fx_blit(f, cx, cy);                  // sub_1FFFE over the units
+            if (f < nframes) battle_fx_blit_1fffe(f, cx, cy);            // sub_1FFFE over the units
             battle_fx_flush();                                           // sub_12E01
         }
         battle_hud_time_ = battle_time_;                                 // 454D5 frame time
@@ -672,11 +677,14 @@ int CombatII::battle_fx_26810(int unit_index, int tx, int ty, int k) {
     sfx(0x32);                                                           // sub_4F4CD(0x32)
     game_timer_set(4);                                                   // sub_1033B(4)
     const int shade = 0x28;                                              // 611AA(ebx=28h)
-    const int dir = (k / 3) & 0x3;                                       // variant (edi), groups of 4
+    const int dir = (int)(int16_t)(k & 0xFFFF);                            // variant (edi), groups of 4
     for (int t = 0; t < 0x1E && !should_exit_; ++t) {                    // `cmp cx,1Eh`
         const int f = dir * 4 + (t % 4);                                 // `idiv 4` -> remainder
-        if (f < nframes) battle_fx_blit_tinted_unclipped(f, cx, cy, shade,
-                                                         {0x00, 0x57});  // word_1FE6E
+        if (f >= 0 && f < nframes) {
+            const MagicFxFrame& fr = magic_frames_[(size_t)f];
+            battle_fx_blit_tinted_unclipped(f, cx + fr.xo, cy + fr.yo, shade,
+                                            {0x00, 0x57});               // sub_5F29D + word_1FE6E
+        }
         battle_fx_present_454b3();
         wait_game_tick();
     }

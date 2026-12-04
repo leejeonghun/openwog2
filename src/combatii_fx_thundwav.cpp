@@ -43,8 +43,9 @@ inline void thundwav_camera(int facing, int tx, int ty, int n,
 
 } // namespace
 
-// sub_23ABA (eax = caster): draws two thundwav.nsp frames (f%6 and f+6) for 54 frames (0x36),
-//   pushing them 10h/18h towards the facing every 9 frames.
+// sub_23ABA (eax = caster): draws two thundwav.nsp frames (sub9%6 and sub9+6, where sub9 is
+//   the 9-frame move counter var_8 0..8) for 54 frames (0x36), pushing them 10h/18h towards
+//   the facing every 9 frames.
 //   Base point is (10971(unit.x)+0Ch, 10988(unit.y)) with the facing offset applied once up
 //   front and again every 9 frames inside the loop (off_23A9A/off_23AAA).
 int CombatII::battle_fx_23aba(int unit_index, int tx, int ty, int k) {
@@ -77,12 +78,12 @@ int CombatII::battle_fx_23aba(int unit_index, int tx, int ty, int k) {
     game_timer_set(5);                                                     // sub_1033B(5)
     int sub9 = 0;                                                          // var_8
     for (int f = 0; f < 0x36 && !should_exit_; ++f) {                      // cmp cx,36h
-        const int fa = f % 6;                                              // idiv 6 remainder
-        const int fb = f + 6;                                              // lea ebx,[ecx+6]
-        if (fa < nframes) battle_fx_blit(fa, sx, sy);                      // sub_1FFFE
-        if (fb < nframes) battle_fx_blit(fb, sx, sy);
+        const int fa = sub9 % 6;                                           // idiv 6 remainder of var_8
+        const int fb = sub9 + 6;                                           // lea ebx,[ecx+6]
+        if (fa < nframes) battle_fx_blit_1fffe(fa, sx, sy);                // sub_1FFFE
+        if (fb < nframes) battle_fx_blit_1fffe(fb, sx, sy);
         if (++sub9 == 9) { sub9 = 0; advance(); }                           // cmp dx,9
-        battle_fx_present_454b3();                                               // 454B3 + 5E9E8
+        battle_fx_present_454b3();                                         // 454B3 + 5E9E8
         wait_game_tick();                                                  // 499E4
         if (f % 10 == 0) sfx(0x32);                                        // idiv 0Ah
     }
@@ -152,8 +153,8 @@ int CombatII::battle_fx_23c36(int unit_index, int tx, int ty, int k) {
         for (int j = 0; j < 6; ++j) {                                      // loc_23E4C
             const int fa = phase % 6;                                      // esi = var_10 (0..2)
             const int fb = phase + 6;                                      // add esi,6
-            if (fa < nframes) battle_fx_blit(fa, xs[j], ys[j]);            // sub_1FFFE
-            if (fb < nframes) battle_fx_blit(fb, xs[j], ys[j]);
+            if (fa < nframes) battle_fx_blit_1fffe(fa, xs[j], ys[j]);      // sub_1FFFE
+            if (fb < nframes) battle_fx_blit_1fffe(fb, xs[j], ys[j]);
         }
         if (++phase == 3) { phase = 0; ++stepi; }                          // loc_23ECC
         battle_fx_present_454b3();

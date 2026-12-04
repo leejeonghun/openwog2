@@ -13,8 +13,8 @@
 //   IDA shows the same slots as overlapping words (var_C2/var_C0/var_BE/var_BC ...); with
 //   these offsets var_C4+2b is point Y[b] and var_90+2b is point X[b].
 //   The inline copy (`lea edi,[esp+var_28]; mov esi,off_1FD9A; movsd; movsd; movsw`) is
-//   10 bytes = age[5] only: off_1FD9A points into unk_A0005, an uninitialised runtime area
-//   with no static value. The spawn loop fills every coordinate/flag array, so nothing is lost.
+//   10 bytes = age[5] = {5, 0x0A, 0x0F, 0x14, 8} (COMBATII.EXE 0x1FD9A / file 0x2619A; IDA
+//   displays 0x000A0005 as `offset unk_A0005`). The spawn loop fills spawn_x/spawn_y.
 //
 //   (1) sub_61147 (tint shade) -> sub_1FEA4("icedrago.nsp") -> sub_1033B(5).
 //   (2) Intro: x fixed at 0x2D; y starts at 0xC7 and drops by 0x0F while y > -0x64,
@@ -79,8 +79,8 @@ int CombatII::battle_fx_22d18(int unit_index, int tx, int ty, int k) {
     // ---- stack arrays (offsets in the header) ----
     int16_t point_y[25] = {};    // var_C4 : 10i + 2b
     int16_t point_x[25] = {};    // var_90 : 10i + 2b
-    int16_t point_live[25] = {};// var_5C
-    int16_t age[5] = {};         // var_28 (original copies 10 bytes from off_1FD9A; unset, so 0)
+    int16_t point_live[25] = {}; // var_5C
+    int16_t age[5] = {5, 0x0A, 0x0F, 0x14, 8}; // var_28: off_1FD9A (COMBATII.EXE 0x1FD9A / file 0x2619A)
     int16_t spawn_x[5] = {};     // var_1C
     int16_t spawn_y[5] = {};     // var_10 (negative)
     int budget = 0x28;           // var_4
@@ -115,8 +115,7 @@ int CombatII::battle_fx_22d18(int unit_index, int tx, int ty, int k) {
             cam_fine_y_ = (cam_fine_y_ == 0) ? (int16_t)-6 : (int16_t)0;  // dword_BA838 toggle
             if (spawn_y[i] > -0x1E && spawn_y[i] < 0xC8) {         // -1Eh < Y < 0C8h
                 if (1 < nframes) {
-                    const MagicFxFrame& fr = magic_frames_[1];    // unk_F0DB6 = frame 1
-                    battle_fx_blit(1, spawn_x[i] + fr.xo, spawn_y[i] + fr.yo);  // sub_1FFFE
+                    battle_fx_blit_1fffe(1, spawn_x[i], spawn_y[i]);  // sub_1FFFE (unk_F0DB6 = frame 1)
                 }
             }
         }
@@ -144,12 +143,14 @@ int CombatII::battle_fx_22d18(int unit_index, int tx, int ty, int k) {
             }
         }
 
-        // Draw the 25 points (loc_22FE9): frame = (i % 5) + 2
+        // Draw the 25 points (loc_22FE9): frame = (i % 5) + 2.
+        // Note: the original has no point_live check (it reads uninitialized stack coordinates);
+        // skipping point_live <= 0 avoids C++ zero-initialization drawing unspawned points at (0,0).
         for (int i = 0; i < 0x19 && !should_exit_; ++i) {
+            if (point_live[i] <= 0) continue;
             const int f = (i % 5) + 2;                            // `idiv 5` remainder + 2
             if (point_y[i] > -0x1E && point_y[i] < 0xC8 && f < nframes) {
-                const MagicFxFrame& fr = magic_frames_[(size_t)f];
-                battle_fx_blit(f, point_x[i] + fr.xo, point_y[i] + fr.yo);   // sub_1FFFE
+                battle_fx_blit_1fffe(f, point_x[i], point_y[i]);  // sub_1FFFE
             }
         }
         battle_fx_present_454d5();                               // sub_454D5 + sub_5E9E8 (second overlay)

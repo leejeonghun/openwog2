@@ -2462,9 +2462,11 @@ private:
     // battle_fx_blit_tinted_unclipped: sub_5F29D (same LUT, but walks the framebuffer stride
     // without the 13Fh/C7h clip, like the original).
     void battle_fx_blit(int frame, int x, int y);
+    void battle_fx_blit_1fffe(int frame, int x, int y);                  // sub_1FFFE: 5EE51 + frame xo/yo
     // sub_1FFFE between sub_10AEB (map) and sub_12BEE (tops + units): the next
     // render_battle_map() draws this frame over the base tiles and below the units (26B1F).
     void battle_fx_blit_under_units(int frame, int x, int y);
+    void battle_fx_blit_under_units_1fffe(int frame, int x, int y);      // sub_1FFFE in sub_10AEB->12BEE gap
     void battle_fx_blit_clipped_under_units(int frame, int x, int y); // 5EFB9, sub_10AEB->12BEE gap
     // sub_5EDDE: queue a page-3 LUT rectangle so it dims the frame 454B3 already drew before
     // sprites queued later. fx_shade_lut_build must have built the page first.

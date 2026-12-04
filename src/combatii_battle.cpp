@@ -10595,7 +10595,8 @@ bool CombatII::battle_fx_projectile_2016a(int unit_index, int tx, int ty, int su
     for (int guard = 0; guard < 0x100 && !should_exit_; ++guard) {
         const int nx = x + (ex - x) / 5;                            // remaining distance / 5
         const int ny = y + (ey - y) / 5;
-        magic_fx_x_ = nx; magic_fx_y_ = ny;
+        magic_fx_x_ = nx + magic_frames_[(size_t)frame].xo;
+        magic_fx_y_ = ny + magic_frames_[(size_t)frame].yo;
         present_cutscene_frame();                                   // sub_454B3 + sub_5E9E8
         const bool reached = (nx == ex && ny == ey);
         const bool near = ((dir == 0 || dir == 2) ? std::abs(ny - ey) : std::abs(nx - ex)) <= 6;
@@ -10607,7 +10608,8 @@ bool CombatII::battle_fx_projectile_2016a(int unit_index, int tx, int ty, int su
     game_timer_set(9);                                             // sub_1033B(9)
     for (int i = 16; i < (int)magic_frames_.size() && !should_exit_; ++i) {
         magic_fx_frame_ = i;                                        // impact frame
-        magic_fx_x_ = ex; magic_fx_y_ = ey;
+        magic_fx_x_ = ex + magic_frames_[(size_t)i].xo;
+        magic_fx_y_ = ey + magic_frames_[(size_t)i].yo;
         present_cutscene_frame();
         wait_game_tick();
     }
@@ -10996,6 +10998,12 @@ void CombatII::battle_fx_blit(int frame, int x, int y) {
     magic_fx_draws_.push_back(MagicFxDraw{frame, x, y, -1, 0, 0});       // sub_5EE51
 }
 
+void CombatII::battle_fx_blit_1fffe(int frame, int x, int y) {
+    if (frame < 0 || (size_t)frame >= magic_frames_.size()) return;
+    const MagicFxFrame& fr = magic_frames_[(size_t)frame];
+    battle_fx_blit(frame, x + fr.xo, y + fr.yo);                         // sub_1FFFE: 5EE51 + xo/yo
+}
+
 // sub_1FFFE drawn between sub_10AEB (map) and sub_12BEE (tops + units). The original
 // 26B1F blits confuse.nsp frame 0 there, so the unit sprites cover it; queueing it through
 // battle_fx_blit would draw it on top. render_battle_map() consumes the queue in call order
@@ -11004,6 +11012,12 @@ void CombatII::battle_fx_blit(int frame, int x, int y) {
 void CombatII::battle_fx_blit_under_units(int frame, int x, int y) {
     if (frame < 0 || (size_t)frame >= magic_frames_.size()) return;
     magic_fx_under_units_draws_.push_back(MagicFxDraw{frame, x, y, -1, 0, 0});
+}
+
+void CombatII::battle_fx_blit_under_units_1fffe(int frame, int x, int y) {
+    if (frame < 0 || (size_t)frame >= magic_frames_.size()) return;
+    const MagicFxFrame& fr = magic_frames_[(size_t)frame];
+    battle_fx_blit_under_units(frame, x + fr.xo, y + fr.yo);             // sub_1FFFE in 10AEB->12BEE gap
 }
 
 // sub_5EFB9 between sub_10AEB and sub_12BEE (sub_59675's bstar frames): same gap as above but

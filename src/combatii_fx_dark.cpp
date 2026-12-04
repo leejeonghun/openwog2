@@ -76,7 +76,7 @@ int CombatII::battle_fx_26c9a(int unit_index, int tx, int ty, int k) {
         if (pass == 1) break;                                     // cmp di,1 -> 26E0A
         game_timer_set(0x10);                                     // sub_1033B(10h)
         for (int i = 0; i < nframes && !should_exit_; ++i) {
-            battle_fx_blit(i, cx, cy - 0x20);                     // sub_1FFFE + sub_5EE51
+            battle_fx_blit_1fffe(i, cx, cy - 0x20);               // sub_1FFFE
             battle_fx_present_454b3();                            // sub_454B3 -> 1FFFE -> 5E9E8
             wait_game_tick();                                     // sub_499E4
             if (i == 5) {                                         // frame 5: two extra ticks plus sound

@@ -324,6 +324,9 @@ void CombatII::pal_cycle_step() {
 }
 
 // sub_6004E: re-read every registered cycle slot's range from the current DAC.
+//   Note: ASM 60055..60071 computes the destination buffer base using slot[byte_128568].start
+//   instead of slot[cx].start (apparently an original typo unlike sub_60275); the port uses
+//   palette-sized per-slot buffers and resyncs each slot s cleanly.
 void CombatII::pal_cycle_resync() {
     for (auto& s : pal_cycle_slots_) {
         wait_retrace(1);                            // sub_5F945 waits before reading DAC
@@ -428,8 +431,8 @@ void CombatII::battle_fx_white_flash(int up_step, int down_step) {
     battle_fx_white_flash_down(down_step);
 }
 
-// sub_5FA2C(eax = start, edx = mul<<16, ebx = buffer, ecx = end): DAC[i] = buffer[i] * mul / 100.
-//   Leaves the end index in byte_755E8 (the ramp position marker) -> pal_ramp_mark_.
+// sub_5FA2C(eax = start, edx = end(exclusive), ebx = buffer, ecx = mul): DAC[i] = buffer[i] * mul / 100.
+//   Leaves the low byte of mul in byte_755E8 (brightness marker) -> pal_ramp_mark_.
 void CombatII::pal_scale_range(int start, int end, const uint8_t* src, int mul_pct) {
     if (!src) return;
     if (start < 0) start = 0;
@@ -441,7 +444,7 @@ void CombatII::pal_scale_range(int start, int end, const uint8_t* src, int mul_p
                           (uint8_t)(src[i * 3 + 1] * mul / 100),
                           (uint8_t)(src[i * 3 + 2] * mul / 100));
     }
-    pal_ramp_mark_ = end;                       // byte_755E8
+    pal_ramp_mark_ = (uint8_t)mul_pct;          // byte_755E8
 }
 
 // sub_5FC21(eax = start, edx = end(exclusive), ebx = source palette, ecx = delta buffer):
