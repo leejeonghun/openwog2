@@ -3846,9 +3846,9 @@ bool CombatII::battle_ai_step(int unit_index) {
         // The [+6Ch] table (sub_40DFD off_40DE1) dispatches k=0/1 -> sub_3E65E(Q+var_8),
         // k=2/5 -> sub_3EADD, k=4 -> sub_3ED51, k=3 -> sub_3EBB4 (wc5 through sub_3D3E5
         // loc_3D6E8, wc >= 6 through sub_3CA3C + [+46h]) and k=6 -> sub_3EE2B (sub_1D124
-        // wc5 LOS, wcB,C line_scan; on failure loc_41504 sub_3F415(edx=0) burns 40 and
-        // ends the turn). Every sub_1D124 arm is ported except wc0xA/0x14+, which do
-        // nothing in the original either.
+        // wc5 LOS, wcB,C line_scan; on failure the shared loc_411D8 -> 4121E -> 41265 ->
+        // 4129C path decides the finish, with loc_41504 burning 40 at most once). Every
+        // sub_1D124 arm is ported except wc0xA/0x14+, which do nothing in the original either.
         // The pre-table early selection for k=3 (sub_3F184 / sub_3EBB4 with
         // r = var_4+var_8 and edi = 2) and the sub_3E18B state path are wired below; the
         // r14 table call remains the final choice when those produce no di=2 target.
@@ -3888,7 +3888,6 @@ bool CombatII::battle_ai_step(int unit_index) {
             fprintf(stderr, "COMBAT: AI %s unit=%d +6Ch==6 sub_3EE2B table arm (1D124 wc arms)\n",
                     ai_tag, ready.id);
         }
-        bool k6_fail_end = false; // k=6 selection failure ends at loc_41504 (sub_3F415 edx=0)
         bool table_selected = false;  // original ebp != 0 (excludes the nearest fallback)
         int table_metric = 0x7FFE;    // word_F1BA4
         auto find_ranged_target = [&]() {
@@ -3921,15 +3920,13 @@ bool CombatII::battle_ai_step(int unit_index) {
                 if (battle_ai_jump_3ee2b(unit_index, var_18 * 4, dx, dy, af, hostile)) {
                     selected = true;
                 } else {
-                    // sub_3F415(u, edx = 0): applies the [6Dh] != 4 defence flag, TP cost and wait
-                    // recovery.
-                    battle_ai_gauge_baseline_ = (int16_t)attack_gauge;
-                    battle_ai_turn_end_3f415(unit_index, 0);
-                    attack_gauge = (int)battle_ai_gauge_baseline_;
-                    k6_fail_end = true;
+                    // loc_411D8: the original settles nothing here. The shared 4121E ->
+                    // 41265 -> 4129C path below owns the single loc_41504 sub_3F415 call
+                    // (when the state fallback does not take over), so charging here would
+                    // spend TP twice on the 4129C arm.
                     if (battle_trace_)
-                        fprintf(stderr, "COMBAT: warning: AI %s unit=%d +6Ch==6 sub_3EE2B failed: sub_3F415 charge (gauge=%d), turn ends\n",
-                                ai_tag, ready.id, attack_gauge);
+                        fprintf(stderr, "COMBAT: AI %s unit=%d +6Ch==6 sub_3EE2B failed -> loc_411D8 (no charge here)\n",
+                                ai_tag, ready.id);
                 }
             } else if (k6c == 2 || k6c == 5) {
                 selected = battle_ai_jump_approach(unit_index, 2, scan_radius, var_18 * 4,
@@ -4527,7 +4524,6 @@ bool CombatII::battle_ai_step(int unit_index) {
             if (attack_gauge < attack_var_c) break; // `cmp ax,cx; jl 41504`
             attack_var_c += 4; // `mov edi,ecx; add edi,4`
         }
-        if (k6_fail_end) return true; // loc_41504 -> loc_4150D already applied sub_3F415
         if (ranged_attacks > 0) {
             if (battle_trace_)
                 fprintf(stderr, "COMBAT: AI %s unit=%d ranged loop done attacks=%d gauge=%d var_C=%d\n",
