@@ -697,8 +697,8 @@ void CombatII::battle_ai_wc5_state_init(Wc5Score& st, int score_init,
     st.b74 = actor;
 }
 
-// sub_1BA9C. Conditional when F0B8A==2, the row-0 quirk when ==3, otherwise -2 always.
-// The gate is x in [2,W-3], y in [4,H-5].
+// sub_1BA9C. Conditional when F0B8A==2, the -1 gate when ==3, otherwise -2 always.
+// The gate is x in [2,W-3], y in [4,H-5]. Both conditional modes read and write cell idx.
 void CombatII::battle_ai_wc5_mark_cell(std::vector<int>& grid, Wc5Score& st,
                                         int x, int y) const {
     if (map_w_ == 0 || map_h_ == 0) return;
@@ -708,24 +708,20 @@ void CombatII::battle_ai_wc5_mark_cell(std::vector<int>& grid, Wc5Score& st,
     const size_t idx = (size_t)yu * map_w_ + xu;
     if (idx >= grid.size()) return;
     if (st.b8a == 2) {
-        const int v = (idx + 1 < grid.size()) ? grid[idx + 1] : -1;
-        if (v > -15028) {
+        const int v = grid[idx];
+        if (v > -14900) {
             if (v <= -10) {
                 battle_ai_wc5_diff_write(grid, x, y, -2);
                 return;
             }
         }
-        const int v2 = (idx + 1 < grid.size()) ? grid[idx + 1] : -1;
-        if (v2 < -1) return;
+        if (grid[idx] < -1) return;
         battle_ai_wc5_diff_write(grid, x, y, -2);
         return;
     }
     if (st.b8a == 3) {
-        const int v = (x + 1 >= 0 && (size_t)(x + 1) < grid.size())
-                          ? grid[(size_t)(x + 1)]
-                          : -1;
-        if (v < -1) return;
-        if (x >= 0 && (size_t)x < grid.size()) grid[(size_t)x] = -2;
+        if (grid[idx] < -1) return;
+        grid[idx] = -2;
         return;
     }
     battle_ai_wc5_diff_write(grid, x, y, -2);
@@ -851,7 +847,7 @@ void CombatII::battle_ai_wc5_m_bb62(std::vector<int>& grid, Wc5Score& st,
         while (wc5_s16(var_24) < wc5_s16(var_18)) {
             int ecx = wc5_s16(edi), si = 0;
             for (;;) {
-                battle_ai_wc5_mark_cell(grid, st, saved_eax, wc5_s16(ecx));
+                battle_ai_wc5_mark_cell(grid, st, wc5_s16(var_28), wc5_s16(ecx));
                 si = wc5_s16(si + 1);
                 ecx = wc5_s16(ecx + var_10);
                 if (!(wc5_s16(si) < wc5_s16(ebx))) break;
@@ -881,7 +877,7 @@ void CombatII::battle_ai_wc5_m_bb62(std::vector<int>& grid, Wc5Score& st,
         while (wc5_s16(var_4) < wc5_s16(var_18)) {
             int si = wc5_s16(edi), ecx = 0;
             for (;;) {
-                battle_ai_wc5_mark_cell(grid, st, saved_eax, wc5_s16(si));
+                battle_ai_wc5_mark_cell(grid, st, wc5_s16(var_28), wc5_s16(si));
                 ecx = wc5_s16(ecx + 1);
                 si = wc5_s16(si + var_c);
                 if (!(wc5_s16(ecx) < wc5_s16(ebx))) break;
@@ -1074,7 +1070,7 @@ void CombatII::battle_ai_wc5_m_c1b2(std::vector<int>& grid, Wc5Score& st,
             int si = 0;
             for (;;) {
                 if (!(wc5_s16(si) < wc5_s16(ebx))) break;
-                battle_ai_wc5_mark_cell(grid, st, wc5_s16(eax0), wc5_s16(ecx));
+                battle_ai_wc5_mark_cell(grid, st, wc5_s16(var_18), wc5_s16(ecx));
                 si = wc5_s16(si + 1);
                 ecx = wc5_s16(ecx + 1);
             }
@@ -1118,7 +1114,7 @@ void CombatII::battle_ai_wc5_m_c1b2(std::vector<int>& grid, Wc5Score& st,
             si = 0;
             for (;;) {
                 if (!(wc5_s16(si) < wc5_s16(ebx))) break;
-                battle_ai_wc5_mark_cell(grid, st, wc5_s16(eax0), wc5_s16(ecx));
+                battle_ai_wc5_mark_cell(grid, st, wc5_s16(var_18), wc5_s16(ecx));
                 si = wc5_s16(si + 1);
                 ecx = wc5_s16(ecx + 1);
             }
@@ -1187,9 +1183,9 @@ void CombatII::battle_ai_wc5_m_c31a(std::vector<int>& grid, int eax0, int edx0,
             int var_1c = var_48, var_30 = 0;
             while (wc5_s16(di) > wc5_s16(var_30)) {
                 if (battle_ai_wc5_diff_read(grid, wc5_s16(var_1c),
-                                            wc5_s16(var_30)) == -5)
+                                            wc5_s16(var_c)) == -5)
                     battle_ai_wc5_diff_write(grid, wc5_s16(var_1c),
-                                             wc5_s16(var_30), ebp);
+                                             wc5_s16(var_c), ebp);
                 var_1c = wc5_s16(var_1c + 1);
                 var_30 = wc5_s16(var_30 + 1);
             }
@@ -1201,14 +1197,14 @@ void CombatII::battle_ai_wc5_m_c31a(std::vector<int>& grid, int eax0, int edx0,
             var_40 = wc5_s16(var_40 + 1);
         }
     } else {
-        int var_34 = wc5_s16(edx0 - 1), var_4c = wc5_s16(ecx0 + 1), var_10 = 0;
+        int var_34 = wc5_s16(edx0 - 1), var_4c = wc5_s16(eax0 + 1), var_10 = 0;
         while (wc5_s16(var_10) < wc5_s16(var_54)) {
             int var_28 = var_34, var_24 = 0;
             while (wc5_s16(di) > wc5_s16(var_24)) {
                 if (battle_ai_wc5_diff_read(grid, wc5_s16(var_4c),
-                                            wc5_s16(var_24)) == -5)
+                                            wc5_s16(var_28)) == -5)
                     battle_ai_wc5_diff_write(grid, wc5_s16(var_4c),
-                                             wc5_s16(var_24), ebp);
+                                             wc5_s16(var_28), ebp);
                 var_28 = wc5_s16(var_28 + 1);
                 var_24 = wc5_s16(var_24 + 1);
             }
@@ -1271,7 +1267,7 @@ void CombatII::battle_ai_wc5_1c685(std::vector<int>& grid, Wc5Iter& it,
     uint8_t raw = 0;
     if (sx >= 0 && sy >= 0 && sx < (int)map_w_ && sy < (int)map_h_)
         raw = tile_attr_[(size_t)sy * map_w_ + (size_t)sx];
-    uint8_t ah = raw >= 0x64 ? (uint8_t)(raw - 0x64) : raw;
+    uint8_t ah = raw > 0x64 ? (uint8_t)(raw - 0x64) : raw;
     const uint8_t bucket = (uint8_t)(ah & (uint8_t)~0x0Fu);
     const uint8_t var_10 = bucket, var_8 = (uint8_t)(bucket + 8);
     const uint8_t var_c = (uint8_t)(bucket + 0x10), var_4 = (uint8_t)(bucket + 0x18);
@@ -1290,7 +1286,7 @@ void CombatII::battle_ai_wc5_1c685(std::vector<int>& grid, Wc5Iter& it,
             uint8_t r = 0;
             if (vx >= 0 && vy >= 0 && vx < (int)map_w_ && vy < (int)map_h_)
                 r = tile_attr_[(size_t)vy * map_w_ + (size_t)vx];
-            uint8_t al = r >= 0x64 ? (uint8_t)(r - 0x64) : r;
+            uint8_t al = r > 0x64 ? (uint8_t)(r - 0x64) : r;
             if (al == 0 || al == var_4) {
                 battle_ai_wc5_diff_write(grid, vx, vy, -5);
                 continue;
@@ -1318,7 +1314,7 @@ void CombatII::battle_ai_wc5_1c685(std::vector<int>& grid, Wc5Iter& it,
     uint8_t araw = 0;
     if (adj_x >= 0 && adj_y >= 0 && adj_x < (int)map_w_ && adj_y < (int)map_h_)
         araw = tile_attr_[(size_t)adj_y * map_w_ + (size_t)adj_x];
-    const uint8_t aah = araw >= 0x64 ? (uint8_t)(araw - 0x64) : araw;
+    const uint8_t aah = araw > 0x64 ? (uint8_t)(araw - 0x64) : araw;
     if (aah == 0 || aah > var_c)
         battle_ai_wc5_m_c1b2(grid, st, adj_x, adj_y, f, rng);
     battle_ai_wc5_diff_write(grid, adj_x, adj_y, -2);
@@ -1330,7 +1326,7 @@ void CombatII::battle_ai_wc5_1c685(std::vector<int>& grid, Wc5Iter& it,
         uint8_t brav = 0;
         if (x >= 0 && y >= 0 && x < (int)map_w_ && y < (int)map_h_)
             brav = tile_attr_[(size_t)y * map_w_ + (size_t)x];
-        const uint8_t bl = brav >= 0x64 ? (uint8_t)(brav - 0x64) : brav;
+        const uint8_t bl = brav > 0x64 ? (uint8_t)(brav - 0x64) : brav;
         int si = battle_ai_wc5_diff_read(grid, x, y);
         if (si == -2) continue;
         if (bl == 0 || (bl & 0x0Fu) == 8) {
@@ -1394,7 +1390,7 @@ void CombatII::battle_ai_wc5_1c685(std::vector<int>& grid, Wc5Iter& it,
             st.b82 = wc5_s16(y);
             continue;
         }
-        if (si < -15028) {
+        if (si < -14900) {
             si = wc5_s16(-(si + 0x3A98));
             battle_ai_wc5_diff_write(grid, x, y, si);
         } else if (si < -5) {
