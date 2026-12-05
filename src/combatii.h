@@ -1444,13 +1444,15 @@ private:
     bool battle_ai_15342_fallback(int unit_index, int dest_x, int dest_y,
                                   const std::vector<int>& grid,
                                   int& out_x, int& out_y) const;
-    // sub_15523(actor): greedy ascent from dest back toward the actor, always taking the strict
-    // maximum E8 neighbour. Neighbour order follows 49ABC per quadrant (NE/E [W,S,E,N],
-    // SE [W,N,E,S], SW [E,N,W,S], NW/W [E,S,W,N], N [S,E,N,W], S [N,E,S,W]), first win.
-    // When E8[neighbour] == marker (the actor cell) it returns 1 with route (dest-first, actor
-    // cell excluded) and EDD76 (reverse of the first step through 49ABC: 0=S, 1=W, 2=N, 3=E).
+    // sub_15523(actor): greedy ascent from dest back toward the actor. At each cell it takes
+    // the first strict maximum of E8[neighbour]-E8[cur] in the quadrant order (NE/E
+    // [W,S,E,N], SE [W,N,E,S], SW [E,N,W,S], NW/W [E,S,W,N], N [S,E,N,W], S [N,E,S,W]);
+    // best/dir start at 0/order[0], so a flat or falling neighbourhood steps along order[0].
+    // E8[cur] == marker at the top of the loop (15668) starts the 1568E x-first march to the
+    // actor tile, pushing every tile it passes (actor cell excluded). Returns 1 with route
+    // (dest-first) and EDD76 (reverse of the first step through 49ABC: 0=S, 1=W, 2=N, 3=E).
     // dest == actor gives route={actor}, EDD76=[+63h] and returns 2. Returns 0 when the dest
-    // occupant is not the actor, when the ascent fails, or when it exceeds 0xA0.
+    // occupant is not the actor or when the 0xA0 push fails.
     int battle_ai_15523_route(int unit_index, int dest_x, int dest_y,
                               const std::vector<int>& grid, int marker,
                               std::vector<std::pair<int,int>>& route,

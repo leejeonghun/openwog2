@@ -297,47 +297,60 @@ std::vector<int> CombatII::battle_ai_build_diffusion(int unit_index, int budget,
     if (actor_x < 0 || actor_y < 0 || actor_x >= map_w || actor_y >= map_h) return grid;
     grid.assign((size_t)map_w * (size_t)map_h_, -1); // E8F46+2 = 0xFFFF
     std::vector<char> visited((size_t)map_w * (size_t)map_h_, (char)0xFF); // unk_E65B0 = 0xFF
-    // sub_14032 blocker set per actor effective army ([+0Eh] based):
-    // 1/2 -> {3,4}, 3 -> {1,2,4}, 4 -> {1,2,3}, 9 -> {8}, no marking otherwise.
+    // sub_14032 blocker triple per actor effective army ([+0Eh] based):
+    // 1/2 -> {3,4,4}, 3 -> {1,2,4}, 4 -> {1,2,3}. Army 9 gets the 8,8,8 triple only in
+    // sub_143F3 (loc_144B2); sub_14032 has no 9 arm and jumps to loc_14194, so both the
+    // marking pass and sub_13FB5 are skipped for it (`jmp loc_14194` skips the call).
+    int tri[3] = { 0, 0, 0 };
+    int ntri = 3;
+    switch (actor_eff) {
+        case 1: case 2: tri[0] = 3; tri[1] = 4; tri[2] = 4; break;
+        case 3: tri[0] = 1; tri[1] = 2; tri[2] = 4; break;
+        case 4: tri[0] = 1; tri[1] = 2; tri[2] = 3; break;
+        case 9: tri[0] = 8; tri[1] = 8; tri[2] = 8; break;
+        default: ntri = 0; break;
+    }
+    const bool mark_blockers = actor_eff >= 1 && actor_eff <= 4 && ntri > 0;
     auto is_blocker_army = [&](int cell_eff) {
-        switch (actor_eff) {
-            case 1:
-            case 2: return cell_eff == 3 || cell_eff == 4;
-            case 3: return cell_eff == 1 || cell_eff == 2 || cell_eff == 4;
-            case 4: return cell_eff == 1 || cell_eff == 2 || cell_eff == 3;
-            case 9: return cell_eff == 8;
-            default: return false;
-        }
+        for (int k = 0; k < ntri; ++k)
+            if (tri[k] == cell_eff) return true;
+        return false;
     };
-    static constexpr int kDirX[4] = { 0, -1, 0, 1 }; // S,W,N,E (order does not affect values)
+    // sub_143F3 handles the four neighbours as S, E, N, W (6437..6607). The LIFO queue
+    // means the last pushed direction (W) is expanded first.
+    static constexpr int kDirX[4] = { 0, 1, 0, -1 }; // S,E,N,W
     static constexpr int kDirY[4] = { 1, 0, -1, 0 };
     // sub_14032 walks CC998, not the unit list: every footprint cell of a hostile
     // blocker is stored as -(army+1), and the four neighbours of each such cell get
     // E65B0 = 0xF9 when they are otherwise unreached.
-    for (int cy = 0; cy < map_h; ++cy) {
-        for (int cx = 0; cx < map_w; ++cx) {
-            const int occ = battle_unit_index_at_footprint(cx, cy);
-            if (occ < 0) continue;
-            const auto& u = units_[(size_t)occ];
-            if (!u.active || u.hp <= 0) continue;
-            const int cell_eff = battle_effective_army(u);
-            if (!is_blocker_army(cell_eff)) continue;
-            const int idx = cy * map_w + cx;
-            grid[(size_t)idx] = -(cell_eff + 1); // `inc esi; neg esi`
-            for (int d = 0; d < 4; ++d) {
-                const int nx = cx + kDirX[d], ny = cy + kDirY[d];
-                if (nx < 0 || ny < 0 || nx >= map_w || ny >= map_h) continue;
-                const int nidx = ny * map_w + nx;
-                if (grid[(size_t)nidx] == -1) visited[(size_t)nidx] = (char)0xF9;
+    if (mark_blockers) {
+        for (int cy = 0; cy < map_h; ++cy) {
+            for (int cx = 0; cx < map_w; ++cx) {
+                const int occ = battle_unit_index_at_footprint(cx, cy);
+                if (occ < 0) continue;
+                const auto& u = units_[(size_t)occ];
+                if (!u.active || u.hp <= 0) continue;
+                const int cell_eff = battle_effective_army(u);
+                if (!is_blocker_army(cell_eff)) continue;
+                const int idx = cy * map_w + cx;
+                grid[(size_t)idx] = -(cell_eff + 1); // `inc esi; neg esi`
+                // The original marks N,W,E,S; each mark is an independent 0xF9 write,
+                // so the loop order above does not change the result.
+                for (int d = 0; d < 4; ++d) {
+                    const int nx = cx + kDirX[d], ny = cy + kDirY[d];
+                    if (nx < 0 || ny < 0 || nx >= map_w || ny >= map_h) continue;
+                    const int nidx = ny * map_w + nx;
+                    if (grid[(size_t)nidx] == -1) visited[(size_t)nidx] = (char)0xF9;
+                }
             }
         }
-    }
-    // sub_13FB5 two-cell border set to -1 at the end of sub_14032. Already -1 from the
-    // init, but a blocker on the border overwrote it; E65B0 is left untouched.
-    for (int y = 0; y < map_h; ++y) {
-        for (int x = 0; x < map_w; ++x) {
-            if (x < 2 || y < 2 || x >= map_w - 2 || y >= map_h - 2)
-                grid[(size_t)y * (size_t)map_w + (size_t)x] = -1;
+        // sub_13FB5 two-cell border set to -1 at the end of sub_14032. Already -1 from the
+        // init, but a blocker on the border overwrote it; E65B0 is left untouched.
+        for (int y = 0; y < map_h; ++y) {
+            for (int x = 0; x < map_w; ++x) {
+                if (x < 2 || y < 2 || x >= map_w - 2 || y >= map_h - 2)
+                    grid[(size_t)y * (size_t)map_w + (size_t)x] = -1;
+            }
         }
     }
     // sub_1430E: seed every cell of the actor's D66A8 footprint. The original walks
@@ -349,11 +362,15 @@ std::vector<int> CombatII::battle_ai_build_diffusion(int unit_index, int budget,
         foot_w = foot_h = 1;
     }
     const int start_idx = actor_y * map_w + actor_x;
-    std::vector<int> stack;
-    auto push_bounded = [&](int nidx) {
-        // sub_13AB1: past 0xA0 entries drop the whole queue and reset count to 0.
+    // sub_13AB1 packs {x, y, remaining} into one dword for dword_E8CC0. The remaining value
+    // is the one captured at push time: loc_145DB restores it from the node with
+    // `mov word ptr [esp+var_38+2], cx`, never from the current E8 cell.
+    struct SpreadNode { int x, y, rem; };
+    std::vector<SpreadNode> stack;
+    auto push_bounded = [&](int x, int y, int rem) {
+        // sub_13AB1: at 0xA0 entries drop the whole queue, reset the count and return -1.
         if (stack.size() >= 0xA0) { stack.clear(); return; }
-        stack.push_back(nidx);
+        stack.push_back({ x, y, rem });
     };
     bool seeded = false;
     for (int row = 0; row < foot_h; ++row) {
@@ -364,42 +381,50 @@ std::vector<int> CombatII::battle_ai_build_diffusion(int unit_index, int budget,
             if (cx < 0 || cx >= map_w) continue;
             const int idx = cy * map_w + cx;
             grid[(size_t)idx] = budget;
-            push_bounded(idx);
+            push_bounded(cx, cy, budget);
             seeded = true;
         }
     }
     if (!seeded) {
         grid[(size_t)start_idx] = budget;
-        push_bounded(start_idx);
+        push_bounded(actor_x, actor_y, budget);
     }
     while (!stack.empty()) {
-        const int cur = stack.back();
+        const SpreadNode node = stack.back();
         stack.pop_back();
-        const int cx = cur % map_w, cy = cur / map_w;
-        const int remain = grid[(size_t)cur];
-        if (remain <= 0) continue; // `test di,di; jle` (0 is stored but not spread)
+        const int cx = node.x, cy = node.y;
+        const int remain = node.rem;
+        if (remain <= 0) continue; // every cost is >= 1, so each branch would end below 0
         for (int d = 0; d < 4; ++d) {
             const int nx = cx + kDirX[d], ny = cy + kDirY[d];
-            // sub_143F3 neighbour bounds: x in [2,w-3], y in [2,h-3] (south y+1<=h-3,
-            // north y-1>=2, and likewise for the columns).
-            if (nx < 2 || ny < 2 || nx >= map_w - 2 || ny >= map_h - 2) continue;
-            const int nidx = ny * map_w + nx;
+            // sub_143F3 bounds check only the axis the step moves along: south needs
+            // y+1 < h-2, east x+1 < w-2, north y-1 >= 2, west x-1 >= 2.
+            if (nx < 0 || ny < 0 || nx >= map_w || ny >= map_h) continue; // port guard
+            const bool in_range = (d == 0) ? (ny < map_h - 2)
+                                : (d == 1) ? (nx < map_w - 2)
+                                : (d == 2) ? (ny >= 2)
+                                           : (nx >= 2);
+            if (!in_range) continue;
             const size_t ti = (size_t)ny * (size_t)map_w + (size_t)nx;
             if (ti >= tile_attr_.size()) continue;
             const int attr = (int)tile_attr_[ti];
             if (attr < 0 || attr >= kMobilityGridStride) continue;
             const int step_cost = (int)(int8_t)kMobilityCostGrids[mobility][attr];
             if (step_cost <= 0) continue; // `test di,di; jle`
-            const int base = grid[(size_t)nidx];
-            // A destination holding the blocker sentinel (-(army+1) <= -2) is not
-            // updated, matching `cmp di,[var_8/var_18/var_1C]; jz skip` in the original
-            // spread loop. -1 (unreached) is updated.
-            if (base <= -2) continue;
+            const int base = grid[ti];
+            // `cmp di,[var_8/var_18/var_1C]; jz skip`: only the three blocker sentinels
+            // are frozen; -1 (unreached) is updated.
+            bool sentinel = false;
+            for (int k = 0; k < ntri; ++k)
+                if (base == -(tri[k] + 1)) { sentinel = true; break; }
+            if (sentinel) continue;
             const int now = remain - step_cost;
-            if (now < 0) continue; // `cmp ebp,-1; jle` (remain word)
             if (base >= now) continue; // strict max: `cmp di,ax; jge`
-            grid[(size_t)nidx] = now;
-            if (visited[(size_t)nidx] == (char)0xFF) push_bounded(nidx); // only when E65B0==-1
+            if (now <= -1) continue;   // `cmp ebp,-1; jle` on the new remaining value
+            grid[ti] = now;
+            if (now <= 0) continue;    // 6536: zero is written but never expanded
+            if (visited[ti] != (char)0xFF) continue; // E65B0 must still be unvisited
+            push_bounded(nx, ny, now);
         }
     }
     // unk_E65B0 at sub_143F3 end-state is the visited array as-is (the spread loop only

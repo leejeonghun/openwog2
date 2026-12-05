@@ -229,7 +229,11 @@ bool CombatII::battle_ai_15342_fallback(int unit_index, int dest_x, int dest_y,
             const int metric = val + 4 * (std::abs(x - dest_x) + std::abs(y - dest_y));
             if (metric >= best) continue;
             if (x < 0 || y < 0 || x >= w || y >= h) continue;
-            if (!battle_ai_165c2_ok(x, y, unit_index, grid, (int)actor.facing & 3)) continue; // 165C2
+            // loc_1540D: sub_165C2 is retried with si = 0 then 1; the first passing
+            // direction is adopted (`jz loc_15433` leaves si at the value that passed).
+            int si = 0;
+            while (si < 2 && !battle_ai_165c2_ok(x, y, unit_index, grid, si)) ++si;
+            if (si == 2) continue;
             best = metric;
             out_x = x; out_y = y;
         }
@@ -238,7 +242,11 @@ bool CombatII::battle_ai_15342_fallback(int unit_index, int dest_x, int dest_y,
 }
 
 // sub_15523: greedy ascent from the destination back to the actor. dasm 7872..8120.
-// Neighbours are visited in the quadrant order and the first strict maximum wins.
+// Neighbours are visited in the quadrant order (X[0..3] built at 1559D..15653) and the
+// first strict maximum wins. loc_15744 starts best = 0 and var_4 = 0, so a neighbour that
+// does not improve on E8[cur] is not a failure: the walk still steps along X[0] and keeps
+// going. The only failures are the destination occupancy test, the 0xA0 queue cap
+// (sub_13AB1 returning -1) and the guard below.
 int CombatII::battle_ai_15523_route(int unit_index, int dest_x, int dest_y,
                                     const std::vector<int>& grid, int marker,
                                     std::vector<std::pair<int,int>>& route,
@@ -260,27 +268,47 @@ int CombatII::battle_ai_15523_route(int unit_index, int dest_x, int dest_y,
     if (occupant >= 0 && occupant != unit_index) return 0;
     const int* order = tail_quad_order(dest_x - ax, dest_y - ay);
     int cx = dest_x, cy = dest_y;
-    for (int guard = 0; guard <= kTailCap; ++guard) {
-        route.push_back({ cx, cy });
-        if ((int)route.size() > kTailCap) { route.clear(); return 0; }
+    int step_dx = 0, step_dy = 0;                              // EDD76 = first step direction
+    bool have_step = false;
+    auto push_tile = [&](int x, int y) {                       // sub_13AB1: 0xA0 -> -1
+        if ((int)route.size() >= kTailCap) { route.clear(); return false; }
+        route.push_back({ x, y });
+        return true;
+    };
+    for (int guard = 0; guard < kTailCap * 2; ++guard) {
+        // loc_15668: E8[cur] == marker ends the ascent. 1568E..156F9 then walks the rest
+        // of the way to the actor tile (x first, then y), pushing every tile it passes;
+        // the actor tile itself is not pushed (loc_1589D returns from the compare).
+        if (battle_ai_wc5_diff_read(grid, cx, cy) == marker) {
+            for (;;) {
+                if (cx == ax && cy == ay) {
+                    out_edd76 = tail_reverse_dir(step_dx, step_dy);
+                    return 1;
+                }
+                if (!push_tile(cx, cy)) return 0;
+                if (cx != ax) cx += (cx > ax) ? -1 : 1;
+                else cy += (cy > ay) ? -1 : 1;
+            }
+        }
+        // 15705: push the current tile before searching (13AB1 -1 aborts the route).
+        if (!push_tile(cx, cy)) return 0;
         const int cur_e8 = battle_ai_wc5_diff_read(grid, cx, cy);
-        int best_e8 = 0x80000000, bx = -1, by = -1;
-        for (int i = 0; i < 4; ++i) {                          // si = 0..3, first strict maximum
+        int best_delta = 0, best_i = 0;                        // loc_15744: best = 0, var_4 = 0
+        for (int i = 0; i < 4; ++i) {
             const int d = order[i];
             const int nx = cx + kTailDirX[d], ny = cy + kTailDirY[d];
+            // loc_157B1: the candidate is bounds-checked on the axis it moves along, and
+            // only after its delta beat the running best.
             if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
             const int v = grid[(size_t)ny * (size_t)w + (size_t)nx];
-            if (v > best_e8) { best_e8 = v; bx = nx; by = ny; }
+            if (v - cur_e8 > best_delta) { best_delta = v - cur_e8; best_i = i; }
         }
-        if (bx < 0) { route.clear(); return 0; }
-        if (best_e8 == marker) {                               // reached the actor footprint
-            const int fx = (route.size() == 1) ? (bx - cx) : (route[1].first - route[0].first);
-            const int fy = (route.size() == 1) ? (by - cy) : (route[1].second - route[0].second);
-            out_edd76 = tail_reverse_dir(fx, fy);
-            return 1;
+        const int nd = order[best_i];
+        if (!have_step) {
+            step_dx = kTailDirX[nd]; step_dy = kTailDirY[nd];
+            have_step = true;
         }
-        if (best_e8 <= cur_e8) { route.clear(); return 0; }    // ascent failed (wild jump)
-        cx = bx; cy = by;
+        cx += kTailDirX[nd]; cy += kTailDirY[nd];
     }
     route.clear();
     return 0;
@@ -328,10 +356,12 @@ int CombatII::battle_ai_14fa4_route(int unit_index, int ref_x, int ref_y, int bu
     auto gate = [&](Cell c, int si) {                        // 165C2(cell, facing)
         return c.first >= 0 && battle_ai_165c2_ok(c.first, c.second, unit_index, budget_grid, si);
     };
-    // loc_15003: push the previous route into bucket 0 from the actor end; drop E8 < 0.
-    for (auto it = prior.rbegin(); it != prior.rend(); ++it)
-        if (battle_ai_wc5_diff_read(budget_grid, it->first, it->second) >= 0)
-            bucket_push(0, *it);
+    // loc_15003: push the previous route into bucket 0 from the actor end. A cell with
+    // sub_13CBD < 0 stops the whole seed loop (`jl loc_1504C`), it does not skip it.
+    for (auto it = prior.rbegin(); it != prior.rend(); ++it) {
+        if (battle_ai_wc5_diff_read(budget_grid, it->first, it->second) < 0) break;
+        bucket_push(0, *it);
+    }
     // 1524A/152F0: reverse bucket 0 back into E8CC0 and return the 14F52 facing.
     auto seed_tail = [&](int si) -> int {
         if (buckets[0].empty()) return -1;                   // -1 after 11E04
