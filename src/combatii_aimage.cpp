@@ -1112,7 +1112,11 @@ int CombatII::battle_ai_3d7b2_dest(int unit_index, int hx, int hy, int& out_x,
     int best = 0x7FFF, bx = -1, by = -1;
     auto consider = [&](int x, int y) {
         // No map clamp: the original still evaluates the sub_49ADF distance for cells that
-        // sub_11DB2 reports as empty because they lie outside the padded area.
+        // sub_11DB2 reports as empty because they lie outside the padded area, so an
+        // off-map cell can win here (it has no occupant by definition). Every consumer is
+        // bounds-safe: grid reads go through sub_13CBD (u16 range check -> -128), the
+        // sub_15523/sub_14FA4 route pipeline drops the negative-E8 tail before sub_1620A
+        // walks, and the warp/BFS paths re-check the destination bounds.
         const int dist = std::abs(ax - x) + std::abs(ay - y);
         if (dist >= best) return;
         if (!empty_for_11db2(x, y)) return;

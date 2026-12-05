@@ -1956,10 +1956,13 @@ int CombatII::battle_ai_tact_3e739(int unit_index, int mode, int sec, int diff_b
         if (h < 0 || (size_t)h >= units_.size()) continue;
         const auto hp = hostile_xy(h);
         ai_diamond_each(hp.first, hp.second, mode + 3, [&](int x, int y, int) {
-            // `xor eax,eax / mov ax,x / sub eax,2 / cmp eax,W-4 / jge` (bytes at 3E89E):
-            // the zero-extended 32-bit x-2 stays positive for x = 0,1 (0xFFFE/0xFFFF), so
-            // the signed jge skips them. x must be in [2,W-3] and y in [4,H-5].
-            if (x < 2 || x >= map_w - 2 || y < 4 || y >= map_h - 4) return;
+            // `xor eax,eax / mov ax,x / sub eax,2 / cmp eax,W-4 / jge` (3E89E) reads x as
+            // an unsigned 16-bit word and subtracts in 32 bits, so x = 0,1 give negative
+            // results and the signed jge does not skip them; x >= W-2 is skipped. This
+            // differs from sub_13D02, whose `mov di,bx` leaves x = 0,1 positive and skips
+            // them. A negative port x would be a large u16 in the original and is skipped
+            // by the same comparison, so `x < 0` is the safe equivalent.
+            if (x < 0 || x >= map_w - 2 || y < 4 || y >= map_h - 4) return;
             const size_t idx = (size_t)y * (size_t)map_w + (size_t)x;
             const int cur = e8[idx] & 0xFFFF;
             if (cur >= 0x320) return;
@@ -3868,11 +3871,13 @@ bool CombatII::battle_ai_step(int unit_index) {
         // k=2/5 -> sub_3EADD, k=4 -> sub_3ED51, k=3 -> sub_3EBB4 (wc5 through sub_3D3E5
         // loc_3D6E8, wc >= 6 through sub_3CA3C + [+46h]) and k=6 -> sub_3EE2B (sub_1D124
         // wc5 LOS, wcB,C line_scan; on failure the shared loc_411D8 -> 4121E -> 41265 ->
-        // 4129C path decides the finish, with loc_41504 burning 40 at most once). Every
+        // 4129C path decides the finish, with loc_41504 burning 40 at most once). The table
+        // is only reachable through loc_4106B, i.e. when sub_3E18B reports <= 0. Every
         // sub_1D124 arm is ported except wc0xA/0x14+, which do nothing in the original either.
         // The pre-table early selection for k=3 (sub_3F184 / sub_3EBB4 with
         // r = var_4+var_8 and edi = 2) and the sub_3E18B state path are wired below; the
-        // r14 table call remains the final choice when those produce no di=2 target.
+        // table call remains the final choice (watch_state <= 0 only) when those produce no
+        // di=2 target, while sub_3E18B > 0 calls sub_3E5AB at loc_41010 instead.
         // wc5/0xF still take the sub_3EF12 (push 3/1) retreat selection first (4106B..410AC).
         // The loc_411A0 di decision after selection is ported: di = -2 only when
         // dest == current cell and af == [+63h], otherwise di = 1. di == 1 runs the
@@ -3885,9 +3890,10 @@ bool CombatII::battle_ai_step(int unit_index) {
         // The attack loop (40FB9 + 414B7..414E1 + sub_40BFA) requires gauge >= 0x28 and
         // [+6D] != 4, spends 40 through sub_3C993 per shot and repeats while
         // gauge >= var_C (starting at 10, +4 each round). di == 1 moves first
-        // (loc_413B4: warp or walk plus settlement). On selection failure loc_411D8 ends
-        // through sub_3F415 when [+6Ch] >= 5, and otherwise charges [+57h] += 0x14 when
-        // wc == 5, di == -1, gauge == [+54h] and [+57h] < 0x1F4, then ends the turn.
+        // (loc_413B4: warp or walk plus settlement). loc_411D8 is only reachable from the
+        // watch_state <= 0 table dispatch: [+6Ch] >= 5 goes on to loc_4121E, and below that
+        // the wc == 5, di == -1, gauge == [+54h], [+57h] < 0x1F4 case charges
+        // [+57h] += 0x14 and ends the turn silently.
         const char* const ai_tag = (wc == 5) ? "wc5" : "40dfd";
         int attack_gauge = (int)battle_ai_gauge_baseline_;
         int attack_var_c = 10; // sub_40DFD entry: var_C=10, var_24=10
@@ -4013,8 +4019,9 @@ bool CombatII::battle_ai_step(int unit_index) {
             if (attack_gauge <= attack_var_24 + 0x18) break; // loc_40FB9
             // sub_40BFA gate: sub_1A0E9() >= 0x28 and [+6D] != 4.
             if (attack_gauge < 0x28 || units_[(size_t)unit_index].ai_field_6d == 4) break;
-            // sub_40DFD loc_4106B..410AC: with var_4 == 0 (guard kind 0) and wc in {5,0xF},
-            // pick the sub_3EF12 retreat target (push 3 for wc5, else 1) before the table.
+            // sub_40DFD loc_4106B..410AC: with watch_state <= 0, var_4 == 0 (guard kind 0)
+            // and wc in {5,0xF}, pick the sub_3EF12 retreat target (push 3 for wc5, else 1)
+            // before the table.
             // Success (1) sets di = 1 with that dest/facing and skips the table. After the
             // move, sub_40BFA(actor, var_3C = 0) returns -1, so a gauge below var_C ends
             // through sub_3F415(edx = 0); otherwise var_C += 4 and loc_40EC4 selects again.
@@ -4073,7 +4080,10 @@ bool CombatII::battle_ai_step(int unit_index) {
                             early_dx, early_dy, early_af, early_metric);
             }
             bool flee_move = false;
-            if (!early_di2 && warp_max_dist == 0 && (wc == 5 || wc == 0x0F)) {
+            // loc_4106B..410AC lives on the watch_state <= 0 arm; with sub_3E18B > 0 the
+            // original goes straight to loc_41010 (sub_3E5AB) and never runs sub_3EF12.
+            if (!early_di2 && watch_state <= 0 && warp_max_dist == 0 &&
+                (wc == 5 || wc == 0x0F)) {
                 int fx = -1, fy = -1, ff = -1;
                 int flee_q = (attack_gauge - attack_var_24) / 10;
                 if (flee_q < 0) flee_q = 0;
@@ -4092,17 +4102,51 @@ bool CombatII::battle_ai_step(int unit_index) {
             }
             int target = -1;
             bool state_warp = false;
+            // 41265 fallback leaves var_3C == 0: only 40EC4, the early pick (40FC4),
+            // loc_4105B and loc_41157 write var_3C, so sub_40BFA sees a null target and
+            // returns -1. Keep the fallback unit for the walk reference, but not as a
+            // sub_40BFA attack target.
+            bool bfa_no_target = false;
             if (!flee_move) {
-                if (early_di2 && watch_state > 0) {
-                    // loc_40FC4: with sub_3E18B > 0 and di == 2, var_3C = var_40 and the
-                    // sub_3E5AB/table path is skipped.
-                    target = early_target;
-                    sel_dx = early_dx; sel_dy = early_dy; sel_af = early_af;
-                    sel_is_chain = true;
-                    sel_di2 = true;
-                    if (battle_trace_)
-                        fprintf(stderr, "COMBAT: AI %s unit=%d early di=2 bypasses 3E5AB/table (watch=%d)\n",
-                                ai_tag, ready.id, watch_state);
+                if (watch_state > 0) {
+                    // loc_40FB9 -> 40F61..41010: with sub_3E18B > 0 the off_40DE1 table at
+                    // loc_4106B/410BD is never dispatched. di == 2 keeps the early pick
+                    // (loc_40FC4, var_3C = var_40); otherwise sub_3E5AB approaches the
+                    // watched target and a failure (ebp == 0) falls through to loc_4121E.
+                    sel_dx = sel_dy = sel_af = -1;
+                    sel_is_chain = false;
+                    sel_di2 = false;
+                    sel_stay = false;
+                    table_selected = false;
+                    table_metric = 0x7FFE;
+                    if (early_di2) {
+                        // loc_40FC4: with sub_3E18B > 0 and di == 2, var_3C = var_40 and the
+                        // sub_3E5AB/table path is skipped.
+                        target = early_target;
+                        sel_dx = early_dx; sel_dy = early_dy; sel_af = early_af;
+                        sel_is_chain = true;
+                        sel_di2 = true;
+                        if (battle_trace_)
+                            fprintf(stderr, "COMBAT: AI %s unit=%d early di=2 bypasses 3E5AB/table (watch=%d)\n",
+                                    ai_tag, ready.id, watch_state);
+                    } else {
+                        // loc_41010: sub_3E5AB(actor, &dest, &facing) on the watched unit.
+                        // Success sets di from the dest/pos/facing comparison at
+                        // loc_41054/41064 and var_3C to the target returned by sub_3E21B;
+                        // failure (ebp == 0) falls through to loc_4121E.
+                        int sx = -1, sy = -1, sf = -1;
+                        if (battle_ai_3e5ab(unit_index, q_early * 4, sx, sy, sf)) {
+                            sel_dx = sx; sel_dy = sy; sel_af = sf;
+                            sel_is_chain = true;
+                            target = battle_ai_watch_unit(unit_index);
+                            if (battle_trace_)
+                                fprintf(stderr, "COMBAT: AI %s unit=%d loc_41010 sub_3E5AB watch=%d target=%d dest=(%d,%d) af=%d\n",
+                                        ai_tag, ready.id, watch_state, target, sx, sy, sf);
+                        } else if (battle_trace_) {
+                            fprintf(stderr, "COMBAT: AI %s unit=%d loc_41010 sub_3E5AB failed (watch=%d) -> loc_4121E\n",
+                                    ai_tag, ready.id, watch_state);
+                        }
+                    }
                 } else {
                     target = find_ranged_target();
                     // 41139..41157: compare the k=3 table result (sub_3EBB4) against the
@@ -4119,87 +4163,91 @@ bool CombatII::battle_ai_step(int unit_index) {
                             fprintf(stderr, "COMBAT: AI %s unit=%d early di=2 wins over table 3EBB4 (early=%d table=%d)\n",
                                     ai_tag, ready.id, early_metric, table_metric);
                     }
-                    // loc_411A0 -> loc_411D8: the table selection failed (ebp == 0, di == -1).
-                    // With [+6Ch] < 5 and wc == 5 the original ends silently here after at
-                    // most one [+57h] += 0x14 charge; it never reaches loc_4121E (sub_3F247)
-                    // or loc_41265 (the sub_3E251/sub_3DF3B approach fallback).
-                    if (target < 0 && !table_selected && !sel_di2 && k6c < 5 && wc == 5) {
-                        auto& u8 = units_[(size_t)unit_index];
-                        if ((int)u8.combat_value_54 == attack_gauge &&
-                            u8.combat_acc57 < 0x1F4)
-                            u8.combat_acc57 = (uint16_t)(u8.combat_acc57 + 0x14);
+                }
+                // loc_411A0 -> loc_411D8: the table selection failed (ebp == 0, di == -1).
+                // Only the watch_state <= 0 table dispatch (loc_4106B/411A0) can reach this
+                // point, so `watch_state <= 0` is an implicit control-flow condition here.
+                // The original then ends silently after at most one [+57h] += 0x14 charge;
+                // it never reaches loc_4121E (sub_3F247) or loc_41265 (the
+                // sub_3E251/sub_3DF3B approach fallback).
+                if (target < 0 && !table_selected && !sel_di2 && watch_state <= 0 &&
+                    k6c < 5 && wc == 5) {
+                    auto& u8 = units_[(size_t)unit_index];
+                    if ((int)u8.combat_value_54 == attack_gauge &&
+                        u8.combat_acc57 < 0x1F4)
+                        u8.combat_acc57 = (uint16_t)(u8.combat_acc57 + 0x14);
+                    if (battle_trace_)
+                        fprintf(stderr, "COMBAT: warning: AI %s unit=%d selection failed: loc_411D8 wc5 k=%u ends silently (gauge=%d [+54h]=%d acc=%u)\n",
+                                ai_tag, u8.id, k6c, attack_gauge, (int)u8.combat_value_54,
+                                (unsigned)u8.combat_acc57);
+                    return true;
+                }
+                // 4121E: with di == -1, var_4 != 0 and sub_3E18B > 0, run sub_3F247
+                // (r = var_4, EDD72 = Q*4). Success sets di = 2 and af = -1 and leaves
+                // var_3C at 0, so sub_40BFA returns -1: the warp spends 40 and goes to
+                // the 414E1 timer without attacking.
+                if (target < 0 && !sel_di2 && warp_max_dist != 0 && watch_state > 0) {
+                    int sx = -1, sy = -1;
+                    if (battle_ai_3f247(unit_index, warp_max_dist, q_early * 4, sx, sy)) {
+                        target = -1;
+                        sel_dx = sx; sel_dy = sy; sel_af = -1;
+                        sel_is_chain = true;
+                        sel_di2 = true;
+                        state_warp = true;
                         if (battle_trace_)
-                            fprintf(stderr, "COMBAT: warning: AI %s unit=%d selection failed: loc_411D8 wc5 k=%u ends silently (gauge=%d [+54h]=%d acc=%u)\n",
-                                    ai_tag, u8.id, k6c, attack_gauge, (int)u8.combat_value_54,
-                                    (unsigned)u8.combat_acc57);
-                        return true;
+                            fprintf(stderr, "COMBAT: AI %s unit=%d 4121E state 3F247 ok dest=(%d,%d) af=-1 (no 40BFA target)\n",
+                                    ai_tag, ready.id, sx, sy);
                     }
-                    // 4121E: with di == -1, var_4 != 0 and sub_3E18B > 0, run sub_3F247
-                    // (r = var_4, EDD72 = Q*4). Success sets di = 2 and af = -1 and leaves
-                    // var_3C at 0, so sub_40BFA returns -1: the warp spends 40 and goes to
-                    // the 414E1 timer without attacking.
-                    if (target < 0 && !sel_di2 && warp_max_dist != 0 && watch_state > 0) {
-                        int sx = -1, sy = -1;
-                        if (battle_ai_3f247(unit_index, warp_max_dist, q_early * 4, sx, sy)) {
-                            target = -1;
-                            sel_dx = sx; sel_dy = sy; sel_af = -1;
-                            sel_is_chain = true;
-                            sel_di2 = true;
-                            state_warp = true;
-                            if (battle_trace_)
-                                fprintf(stderr, "COMBAT: AI %s unit=%d 4121E state 3F247 ok dest=(%d,%d) af=-1 (no 40BFA target)\n",
-                                        ai_tag, ready.id, sx, sy);
+                }
+                if (target < 0 && !state_warp) {
+                    // 41265: the second sub_3E18B call. State > 0 runs sub_3E251;
+                    // state 0 runs sub_3DF3B(radius 30) unless [+6Ch] == 6, and state
+                    // -1 goes straight to loc_41504. The fallback's destination is
+                    // routed through 1499C/15342/15523/14FA4 just like the table path.
+                    bool fallback_dest = false;
+                    int fb_x = -1, fb_y = -1, fb_af = -1, fb_hx = -1, fb_hy = -1;
+                    int fb_target = -1;
+                    std::vector<int> fallback_grid =
+                        battle_ai_build_diffusion(unit_index, q_iter * 4);
+                    if (watch_state > 0) {
+                        int rx = -1, ry = -1;
+                        if (!fallback_grid.empty() &&
+                            battle_ai_3e251_dest(unit_index, fb_x, fb_y, rx, ry,
+                                                 &fallback_grid))
+                            fallback_dest = true;
+                        fb_target = battle_ai_watch_unit(unit_index);
+                    } else if (watch_state == 0 && k6c != 6 && !fallback_grid.empty()) {
+                        if (battle_ai_3df3b_dest(unit_index, 0x1E, fb_x, fb_y,
+                                                 fb_hx, fb_hy, &fallback_grid)) {
+                            fallback_dest = true;
+                            fb_target = battle_ai_hostile_unit_at(fb_hx, fb_hy, unit_index);
                         }
                     }
-                    if (target < 0 && !state_warp) {
-                        // 41265: the second sub_3E18B call. State > 0 runs sub_3E251;
-                        // state 0 runs sub_3DF3B(radius 30) unless [+6Ch] == 6, and state
-                        // -1 goes straight to loc_41504. The fallback's destination is
-                        // routed through 1499C/15342/15523/14FA4 just like the table path.
-                        bool fallback_dest = false;
-                        int fb_x = -1, fb_y = -1, fb_af = -1, fb_hx = -1, fb_hy = -1;
-                        int fb_target = -1;
-                        std::vector<int> fallback_grid =
-                            battle_ai_build_diffusion(unit_index, q_iter * 4);
-                        if (watch_state > 0) {
-                            int rx = -1, ry = -1;
-                            if (!fallback_grid.empty() &&
-                                battle_ai_3e251_dest(unit_index, fb_x, fb_y, rx, ry,
-                                                     &fallback_grid))
-                                fallback_dest = true;
-                            fb_target = battle_ai_watch_unit(unit_index);
-                        } else if (watch_state == 0 && k6c != 6 && !fallback_grid.empty()) {
-                            if (battle_ai_3df3b_dest(unit_index, 0x1E, fb_x, fb_y,
-                                                     fb_hx, fb_hy, &fallback_grid)) {
-                                fallback_dest = true;
-                                fb_target = battle_ai_hostile_unit_at(fb_hx, fb_hy, unit_index);
-                            }
-                        }
-                        if (fallback_dest) {
-                            const int ux = (int)(int8_t)units_[(size_t)unit_index].x;
-                            const int uy = (int)(int8_t)units_[(size_t)unit_index].y;
-                            sel_dx = fb_x; sel_dy = fb_y; sel_af = fb_af;
-                            sel_is_chain = true;
-                            sel_di2 = false;
-                            sel_stay = (fb_x == ux && fb_y == uy);
-                            target = fb_target;
-                        } else {
-                            // loc_4129C: sub_3E18B == -1 or [+6Ch] == 6 goes to loc_41504
-                            // (sub_3F415(edx = 0)); a failed sub_3DF3B goes to loc_4150D
-                            // (silent, no sub_3F415). loc_411D8 already ran above.
-                            if (watch_state > 0 || (watch_state == 0 && k6c != 6)) {
-                                if (battle_trace_)
-                                    fprintf(stderr, "COMBAT: warning: AI %s unit=%d 41265 fallback failed (state=%d k=%u) -> loc_4150D silent end\n",
-                                            ai_tag, units_[(size_t)unit_index].id, watch_state, k6c);
-                                return true;
-                            }
-                            battle_ai_gauge_baseline_ = (int16_t)attack_gauge;
-                            battle_ai_turn_end_3f415(unit_index, 0); // loc_41504
+                    if (fallback_dest) {
+                        const int ux = (int)(int8_t)units_[(size_t)unit_index].x;
+                        const int uy = (int)(int8_t)units_[(size_t)unit_index].y;
+                        sel_dx = fb_x; sel_dy = fb_y; sel_af = fb_af;
+                        sel_is_chain = true;
+                        sel_di2 = false;
+                        sel_stay = (fb_x == ux && fb_y == uy);
+                        target = fb_target;
+                        bfa_no_target = true;
+                    } else {
+                        // loc_4129C: sub_3E18B == -1 or [+6Ch] == 6 goes to loc_41504
+                        // (sub_3F415(edx = 0)); a failed sub_3DF3B goes to loc_4150D
+                        // (silent, no sub_3F415). loc_411D8 already ran above.
+                        if (watch_state > 0 || (watch_state == 0 && k6c != 6)) {
                             if (battle_trace_)
-                                fprintf(stderr, "COMBAT: AI %s unit=%d 4129C state/k route -> sub_3F415(0), turn ends\n",
-                                        ai_tag, units_[(size_t)unit_index].id);
+                                fprintf(stderr, "COMBAT: warning: AI %s unit=%d 41265 fallback failed (state=%d k=%u) -> loc_4150D silent end\n",
+                                        ai_tag, units_[(size_t)unit_index].id, watch_state, k6c);
                             return true;
                         }
+                        battle_ai_gauge_baseline_ = (int16_t)attack_gauge;
+                        battle_ai_turn_end_3f415(unit_index, 0); // loc_41504
+                        if (battle_trace_)
+                            fprintf(stderr, "COMBAT: AI %s unit=%d 4129C state/k route -> sub_3F415(0), turn ends\n",
+                                    ai_tag, units_[(size_t)unit_index].id);
+                        return true;
                     }
                 }
             }
@@ -4211,18 +4259,22 @@ bool CombatII::battle_ai_step(int unit_index) {
             // af == [+63h], otherwise di = 1. A non-chain selection (ebp == 0 here) also
             // fires in place. The sub_3EF12 retreat is the exception: the original forces
             // di = 1 there (410B6). The sub_3F184/sub_3EBB4 early and sub_3F247 state paths
-            // force di = 2.
-            const int di = sel_stay
-                               ? -2
-                               : sel_di2
-                                     ? 2
-                                     : flee_move
-                                           ? 1
-                                           : (!sel_is_chain || (sel_dx == actor_x && sel_dy == actor_y &&
-                                                                sel_af >= 0 && sel_af < 4 &&
-                                                                sel_af == actor_facing))
-                                                 ? -2
-                                                 : 1;
+            // force di = 2. loc_412FE later overwrites di with -2 when sub_13B37 reports an
+            // empty route, so di is mutable.
+            int di;
+            if (sel_stay) {
+                di = -2;            // loc_412FE/loc_40589: destination is the current cell
+            } else if (sel_di2) {
+                di = 2;             // loc_40FC4 / loc_4121E state path
+            } else if (flee_move) {
+                di = 1;             // 410B6: sub_3EF12 retreat always moves
+            } else if (!sel_is_chain ||
+                       (sel_dx == actor_x && sel_dy == actor_y && sel_af >= 0 && sel_af < 4 &&
+                        sel_af == actor_facing)) {
+                di = -2;            // loc_411A0: same cell and same facing
+            } else {
+                di = 1;
+            }
             if (battle_trace_ && di == 2)
                 fprintf(stderr, "COMBAT: AI %s unit=%d di=2 dest=(%d,%d) af=%d state_warp=%d (sub_411A0/early)\n",
                         ai_tag, attacker_id, sel_dx, sel_dy, sel_af, state_warp ? 1 : 0);
@@ -4325,9 +4377,12 @@ bool CombatII::battle_ai_step(int unit_index) {
                                             ai_tag, attacker_id, route_x, route_y);
                                 return true;
                             }
-                            // sub_13B37 != 0: loc_412FE di = -2, then loc_413B4 -> loc_414B7
-                            // performs the in-place attack.
+                            // sub_13B37 != 0: loc_412FE sets di = -2, then loc_413B4
+                            // (test di,di / jle) skips the move and settlement and goes to
+                            // loc_414B7, where the in-place attack and the 414D4
+                            // (sub_40BFA == -1, di == -2 -> loc_41504) exit are decided.
                             skip_move = true;
+                            di = -2;
                         }
                         if (!skip_move) {
                             if (route_facing >= 0) sel_af = route_facing;
@@ -4488,6 +4543,12 @@ bool CombatII::battle_ai_step(int unit_index) {
                     weapon_attack = false;
                 } else if (bfa_state != 0) {
                     bfa_ret = -1;          // loc_40DD6: -1, then loc_414E1
+                    weapon_attack = false;
+                }
+                if (weapon_attack && bfa_no_target) {
+                    // loc_40C52: `test ebp,ebp; jz loc_40DD1` -> sub_40BFA returns -1
+                    // (the state 1 / 3FFD4 == 0 path also falls through here).
+                    bfa_ret = -1;
                     weapon_attack = false;
                 }
                 if (battle_trace_)
