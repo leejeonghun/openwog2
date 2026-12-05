@@ -22,8 +22,8 @@
 //   wait_retrace(1) -> pal_load_range(0,0x100,flash) -> video_.present() -> game_timer_set(delay)
 //   -> wait_game_tick() -> wait_retrace(1) -> pal_load_range(0,0x100,&battle_master_palette_[0][0])
 //   -> video_.present().
-//   2D5A3 passes 0Ah and 2D684 passes 14h (2D684's `mov ecx,5` is dead because sub_2D48A
-//   overwrites cl with al).
+//   2D5A3 passes 0Ah and 2D684 passes 14h (sub_2D48A preserves ecx across push/pop, so 2D684's
+//   `mov ecx,5` initializes the post-flash loop counter cx = 5..10).
 //   The original programs VGA 3C8h/3C9h directly, so the flash is visible on the current
 //   frame; the port must present after the DAC write (SDL converts the palette at present
 //   time), otherwise the whole flash is skipped.

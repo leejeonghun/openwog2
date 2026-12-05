@@ -247,7 +247,7 @@ int CombatII::battle_fx_field_engine(int unit_index, int tx, int ty, int count,
             // `cmp y, -1Eh; jle skip`, i.e. y > -30, before the frame's xo/yo are added
             // (loc_20864-loc_208A0, loc_20C5C-loc_20C9E, loc_2102C-loc_2106E).
             if (q.ay > -0x1E && frame >= 0 && frame < nframes)
-                battle_fx_blit(frame, q.ax + 0x0C, q.ay);  // 1FFFE
+                battle_fx_blit_1fffe(frame, q.ax + 0x0C, q.ay);  // sub_1FFFE
             const int old = q.life;
             --q.life;
             const bool respawn = respawn_on_new_zero ? (q.life == 0) : (old == 0);
@@ -331,7 +331,7 @@ int CombatII::battle_fx_21114(int unit_index, int tx, int ty, int energy) {
         if (energy) --ctr[0]; else ++ctr[0];           // loc_21220 (ice --, boom ++)
         for (int i = 4; i >= 0; --i) {                 // loc_21236 (reverse order)
             if (ctr[i] >= 0 && ctr[i] < end_frame && ctr[i] < nframes)
-                battle_fx_blit(ctr[i], px[i], py[i]);  // 1FFFE
+                battle_fx_blit_1fffe(ctr[i], px[i], py[i]);  // sub_1FFFE
             if (i < 4) {                               // cascade into the next group
                 if (energy) { if (ctr[i] < 6) --ctr[i + 1]; }
                 else        { if (ctr[i] > 2) ++ctr[i + 1]; }
@@ -388,7 +388,7 @@ int CombatII::battle_fx_2132b(int unit_index, int tx, int ty, int energy) {
         for (int g = 0; g < 4; ++g) {                  // loc_214A8
             for (int k = 0; k < draw_count; ++k, ++sprite) {
                 if (ctr[g] >= 0 && ctr[g] < end_frame && ctr[g] < nframes)
-                    battle_fx_blit(ctr[g], px[sprite], py[sprite]);
+                    battle_fx_blit_1fffe(ctr[g], px[sprite], py[sprite]); // sub_1FFFE
             }
             draw_count += 2;
             if (g < 3) {
@@ -450,14 +450,14 @@ int CombatII::battle_fx_215fe(int unit_index, int tx, int ty, int energy) {
         // group 0: two sprites (loc_2176E)
         for (int k = 0; k < 2; ++k, ++sprite) {
             if (ctr[0] >= 0 && ctr[0] < end_frame && ctr[0] < nframes)
-                battle_fx_blit(ctr[0], px[sprite], py[sprite]);
+                battle_fx_blit_1fffe(ctr[0], px[sprite], py[sprite]); // sub_1FFFE
         }
         if (energy) { if (ctr[0] < 5) --ctr[1]; } else { if (ctr[0] > 1) ++ctr[1]; }
         // groups 1..9: three sprites each (loc_217EE)
         for (int g = 1; g < 10; ++g) {
             for (int k = 0; k < 3; ++k, ++sprite) {
                 if (ctr[g] >= 0 && ctr[g] < end_frame && ctr[g] < nframes)
-                    battle_fx_blit(ctr[g], px[sprite], py[sprite]);
+                    battle_fx_blit_1fffe(ctr[g], px[sprite], py[sprite]); // sub_1FFFE
             }
             if (g < 9) {
                 if (energy) { if (ctr[g] < 5) --ctr[g + 1]; }

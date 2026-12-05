@@ -376,6 +376,7 @@ int CombatII::battle_fx_5a566(int unit_index, int tx, int ty, int k) {
     game_timer_set(5);                                         // sub_1033B(5)
     // sub_11EE4(caster): both stages redraw the caster with 12F2A, so the map pass must skip it.
     caster.fx_sprite_hidden = true;
+    sfx(0x34);                                                 // sub_4F4CD(34h, 1) after 5FC21
 
     // (2) count 1..5, step 6..13. The original draws `count` copies of frame `step` at
     // size 8*(count-1)+step-5, centered on the frame offset (probe: 1..40 px).

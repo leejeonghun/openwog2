@@ -92,8 +92,14 @@ void CombatII::battle_ai_1419c_tail(int unit_index, std::vector<int>& grid,
     grid.assign((size_t)w * (size_t)h, -1);
     fringe.assign((size_t)w * (size_t)h, (int8_t)-1);
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return;
+    // sub_1419C only has the 1..4 blocker triples. `cmp ax,3 / jbe / cmp ax,4 / jz` falls
+    // through to the epilogue for everything else, army 9 included; the army-9 -> selector 5
+    // + sentinel 8 mapping belongs to sub_143F3/sub_1499C, not this pre-mark pass. The grid
+    // and fringe were already cleared above, so returning here is the original `jmp loc_14194`.
+    const int eff = battle_effective_army(units_[(size_t)unit_index]);
+    if (eff < 1 || eff > 4) return;
     int tri[3] = {0, 0, 0};
-    const int ntri = tail_blocker_triple(battle_effective_army(units_[(size_t)unit_index]), tri);
+    const int ntri = tail_blocker_triple(eff, tri);
     if (ntri == 0) return;
     // 1419C scans CC998 in tile-index order, not occupant order: that way the neighbour
     // marks of an earlier blocker and the own-tile write of a later one stay in ASM order.
@@ -223,7 +229,11 @@ bool CombatII::battle_ai_15342_fallback(int unit_index, int dest_x, int dest_y,
             const int metric = val + 4 * (std::abs(x - dest_x) + std::abs(y - dest_y));
             if (metric >= best) continue;
             if (x < 0 || y < 0 || x >= w || y >= h) continue;
-            if (!battle_ai_165c2_ok(x, y, unit_index, grid, (int)actor.facing & 3)) continue; // 165C2
+            // loc_1540D: sub_165C2 is retried with si = 0 then 1; the first passing
+            // direction is adopted (`jz loc_15433` leaves si at the value that passed).
+            int si = 0;
+            while (si < 2 && !battle_ai_165c2_ok(x, y, unit_index, grid, si)) ++si;
+            if (si == 2) continue;
             best = metric;
             out_x = x; out_y = y;
         }
@@ -232,7 +242,11 @@ bool CombatII::battle_ai_15342_fallback(int unit_index, int dest_x, int dest_y,
 }
 
 // sub_15523: greedy ascent from the destination back to the actor. dasm 7872..8120.
-// Neighbours are visited in the quadrant order and the first strict maximum wins.
+// Neighbours are visited in the quadrant order (X[0..3] built at 1559D..15653) and the
+// first strict maximum wins. loc_15744 starts best = 0 and var_4 = 0, so a neighbour that
+// does not improve on E8[cur] is not a failure: the walk still steps along X[0] and keeps
+// going. The only failures are the destination occupancy test, the 0xA0 queue cap
+// (sub_13AB1 returning -1) and the guard below.
 int CombatII::battle_ai_15523_route(int unit_index, int dest_x, int dest_y,
                                     const std::vector<int>& grid, int marker,
                                     std::vector<std::pair<int,int>>& route,
@@ -254,27 +268,47 @@ int CombatII::battle_ai_15523_route(int unit_index, int dest_x, int dest_y,
     if (occupant >= 0 && occupant != unit_index) return 0;
     const int* order = tail_quad_order(dest_x - ax, dest_y - ay);
     int cx = dest_x, cy = dest_y;
-    for (int guard = 0; guard <= kTailCap; ++guard) {
-        route.push_back({ cx, cy });
-        if ((int)route.size() > kTailCap) { route.clear(); return 0; }
+    int step_dx = 0, step_dy = 0;                              // EDD76 = first step direction
+    bool have_step = false;
+    auto push_tile = [&](int x, int y) {                       // sub_13AB1: 0xA0 -> -1
+        if ((int)route.size() >= kTailCap) { route.clear(); return false; }
+        route.push_back({ x, y });
+        return true;
+    };
+    for (int guard = 0; guard < kTailCap * 2; ++guard) {
+        // loc_15668: E8[cur] == marker ends the ascent. 1568E..156F9 then walks the rest
+        // of the way to the actor tile (x first, then y), pushing every tile it passes;
+        // the actor tile itself is not pushed (loc_1589D returns from the compare).
+        if (battle_ai_wc5_diff_read(grid, cx, cy) == marker) {
+            for (;;) {
+                if (cx == ax && cy == ay) {
+                    out_edd76 = tail_reverse_dir(step_dx, step_dy);
+                    return 1;
+                }
+                if (!push_tile(cx, cy)) return 0;
+                if (cx != ax) cx += (cx > ax) ? -1 : 1;
+                else cy += (cy > ay) ? -1 : 1;
+            }
+        }
+        // 15705: push the current tile before searching (13AB1 -1 aborts the route).
+        if (!push_tile(cx, cy)) return 0;
         const int cur_e8 = battle_ai_wc5_diff_read(grid, cx, cy);
-        int best_e8 = 0x80000000, bx = -1, by = -1;
-        for (int i = 0; i < 4; ++i) {                          // si = 0..3, first strict maximum
+        int best_delta = 0, best_i = 0;                        // loc_15744: best = 0, var_4 = 0
+        for (int i = 0; i < 4; ++i) {
             const int d = order[i];
             const int nx = cx + kTailDirX[d], ny = cy + kTailDirY[d];
+            // loc_157B1: the candidate is bounds-checked on the axis it moves along, and
+            // only after its delta beat the running best.
             if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
             const int v = grid[(size_t)ny * (size_t)w + (size_t)nx];
-            if (v > best_e8) { best_e8 = v; bx = nx; by = ny; }
+            if (v - cur_e8 > best_delta) { best_delta = v - cur_e8; best_i = i; }
         }
-        if (bx < 0) { route.clear(); return 0; }
-        if (best_e8 == marker) {                               // reached the actor footprint
-            const int fx = (route.size() == 1) ? (bx - cx) : (route[1].first - route[0].first);
-            const int fy = (route.size() == 1) ? (by - cy) : (route[1].second - route[0].second);
-            out_edd76 = tail_reverse_dir(fx, fy);
-            return 1;
+        const int nd = order[best_i];
+        if (!have_step) {
+            step_dx = kTailDirX[nd]; step_dy = kTailDirY[nd];
+            have_step = true;
         }
-        if (best_e8 <= cur_e8) { route.clear(); return 0; }    // ascent failed (wild jump)
-        cx = bx; cy = by;
+        cx += kTailDirX[nd]; cy += kTailDirY[nd];
     }
     route.clear();
     return 0;
@@ -322,10 +356,12 @@ int CombatII::battle_ai_14fa4_route(int unit_index, int ref_x, int ref_y, int bu
     auto gate = [&](Cell c, int si) {                        // 165C2(cell, facing)
         return c.first >= 0 && battle_ai_165c2_ok(c.first, c.second, unit_index, budget_grid, si);
     };
-    // loc_15003: push the previous route into bucket 0 from the actor end; drop E8 < 0.
-    for (auto it = prior.rbegin(); it != prior.rend(); ++it)
-        if (battle_ai_wc5_diff_read(budget_grid, it->first, it->second) >= 0)
-            bucket_push(0, *it);
+    // loc_15003: push the previous route into bucket 0 from the actor end. A cell with
+    // sub_13CBD < 0 stops the whole seed loop (`jl loc_1504C`), it does not skip it.
+    for (auto it = prior.rbegin(); it != prior.rend(); ++it) {
+        if (battle_ai_wc5_diff_read(budget_grid, it->first, it->second) < 0) break;
+        bucket_push(0, *it);
+    }
     // 1524A/152F0: reverse bucket 0 back into E8CC0 and return the 14F52 facing.
     auto seed_tail = [&](int si) -> int {
         if (buckets[0].empty()) return -1;                   // -1 after 11E04
@@ -408,9 +444,10 @@ bool CombatII::battle_ai_route_walk_path(int unit_index, int mobility, int budge
                                          int& dest_x, int& dest_y, bool use_wave,
                                          int ref_x, int ref_y, int& out_facing,
                                          std::vector<std::pair<int,int>>& out_walk,
-                                         int* out_cost, bool trace) const {
+                                         int* out_cost, bool trace, int* out_fail) const {
     out_walk.clear();
     if (out_cost) *out_cost = 0;
+    if (out_fail) *out_fail = 0;
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return false;
     const int w = (int)map_w_, h = (int)map_h_;
     if (w == 0 || h == 0) return false;
@@ -423,7 +460,10 @@ bool CombatII::battle_ai_route_walk_path(int unit_index, int mobility, int budge
     std::vector<std::pair<int,int>> route;
     int edd76 = 0;
     std::vector<int> budget_grid = battle_ai_build_diffusion(unit_index, budget);
-    if (budget_grid.empty()) return false;
+    if (budget_grid.empty()) {
+        if (out_fail) *out_fail = 2;                           // no 13B37 route possible
+        return false;
+    }
     if (use_wave) {
         // loc_406DB: 14300(0xD2) -> 1419C -> 1499C -> (on failure) 15342 -> 15523
         // (D2 diffusion) -> 14FA4 (trim and retarget with the budget diffusion).
@@ -432,23 +472,38 @@ bool CombatII::battle_ai_route_walk_path(int unit_index, int mobility, int budge
         battle_ai_1419c_tail(unit_index, grid, fringe);
         if (battle_ai_1499c_wave(unit_index, dest_x, dest_y, grid, fringe, 0xD2) == 0) {
             int fx = -1, fy = -1;
-            if (!battle_ai_15342_fallback(unit_index, dest_x, dest_y, grid, fx, fy)) return false;
+            if (!battle_ai_15342_fallback(unit_index, dest_x, dest_y, grid, fx, fy)) {
+                // `call sub_15342; test ax,ax; jz loc_40876` (sub_40295) / `jz loc_4150D`
+                // (sub_40DFD). The caller maps this to its own turn-ending exit.
+                if (out_fail) *out_fail = 1;
+                return false;
+            }
             dest_x = fx; dest_y = fy;
         }
         const int marker = battle_ai_wc5_diff_read(grid, ax, ay);
-        if (battle_ai_15523_route(unit_index, dest_x, dest_y, grid, marker, route, edd76) == 0)
-            return false;                                     // 13B37: no route -> di = -2
+        if (battle_ai_15523_route(unit_index, dest_x, dest_y, grid, marker, route, edd76) == 0) {
+            if (out_fail) *out_fail = 2;                      // 13B37: empty route -> di = -2
+            return false;
+        }
         const int f14 = battle_ai_14fa4_route(unit_index, ref_x, ref_y, budget, budget_grid,
                                               route, nullptr, trace);
-        if (route.empty()) return false;                      // 13B37
+        if (route.empty()) {
+            if (out_fail) *out_fail = 2;                      // 13B37
+            return false;
+        }
         if (f14 >= 0) out_facing = f14;                       // var_8 handed to 1620A
     } else {
         // Di == 1 (loc_405C4): build the 15523 route only; 14FA4 belongs to loc_406DB.
         const int marker = battle_ai_wc5_diff_read(budget_grid, ax, ay);
-        if (battle_ai_15523_route(unit_index, dest_x, dest_y, budget_grid, marker, route, edd76) == 0)
+        if (battle_ai_15523_route(unit_index, dest_x, dest_y, budget_grid, marker, route, edd76) == 0) {
+            if (out_fail) *out_fail = 2;
             return false;
+        }
     }
-    if (route.empty()) return false;
+    if (route.empty()) {
+        if (out_fail) *out_fail = 2;
+        return false;
+    }
     // E8CC0 holds destination-first push order and 13AFA pops from the back, so reverse it
     // into actor-first order.
     out_walk.push_back({ ax, ay });
@@ -468,7 +523,8 @@ bool CombatII::battle_ai_route_walk_path(int unit_index, int mobility, int budge
 
 // sub_40295 loc_407BF tail (the walk arm).
 // Returns 0 = no walkable route (equivalent to di = -2), 1 = walk/turn done, 2 = the
-// loc_40882 exit (unit gone, terrain death, ...).
+// loc_40882 exit (unit gone, terrain death, ...), 3 = sub_15342 failed after sub_1499C
+// (loc_40876: sub_3F415(u, 1) in the same iteration).
 int CombatII::battle_ai_40295_walk(int unit_index, int dest_x, int dest_y, int facing,
                                    int budget, int ref_hx, int ref_hy, bool use_wave) {
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return 2;
@@ -499,8 +555,18 @@ int CombatII::battle_ai_40295_walk(int unit_index, int dest_x, int dest_y, int f
         // (var_18*4).
         std::vector<std::pair<int,int>> walk_path;
         int walk_cost = 0;
+        int route_fail = 0;
         if (!battle_ai_route_walk_path(unit_index, mobility, budget, dest_x, dest_y, use_wave,
-                                       ref_hx, ref_hy, facing, walk_path, &walk_cost)) {
+                                       ref_hx, ref_hy, facing, walk_path, &walk_cost, true,
+                                       &route_fail)) {
+            if (route_fail == 1) {
+                // sub_1499C failed and sub_15342 found no destination: `jz loc_40876`, so
+                // this same iteration ends through sub_3F415(u, 1) instead of retrying.
+                if (battle_trace_)
+                    fprintf(stderr, "COMBAT: AI unit=%d 40295 walk: 1499C/15342 failed to (%d,%d), turn ends (loc_40876)\n",
+                            actor_id, dest_x, dest_y);
+                return 3;
+            }
             if (battle_trace_)
                 fprintf(stderr, "COMBAT: AI unit=%d 40295 walk: no 15523 route to (%d,%d) (wave=%d budget=%d), di=-2\n",
                         actor_id, dest_x, dest_y, use_wave ? 1 : 0, budget);
@@ -578,17 +644,17 @@ bool CombatII::battle_ai_40295_body(int unit_index, int wc) {
 
     for (int guard = 0; guard < 256; ++guard) {           // loc_402FC
         if (!alive()) return true;
+        // sub_4016A saves and restores edi (`push edi` ... loc_40886 `pop edi`), so the
+        // `movsx eax,di` after the call reads the previous iteration's decision, not the
+        // return value. loc_40323 then sets edi = -1 for this iteration.
+        const int prev_di = di;
         const int v = battle_ai_4016a(unit_index, true);
         if (!alive()) return true;
-        // Every exit of sub_4016A reaches loc_40271 `mov eax,edi`, so its return value is
-        // edi. 40295+80 re-reads that edi (di) with `movsx eax,di; cmp eax,-2`, so di must
-        // be restored from the return value here as well.
-        di = v;
         if (battle_trace_)
             fprintf(stderr, "COMBAT: AI unit=%d 40295 loop: 4016A=%d di=%d TP=%d var_10=%d var_4=%d\n",
-                    units_[(size_t)unit_index].id, v, di, battle_tp(), var_10, battle_ai_var4_);
+                    units_[(size_t)unit_index].id, v, prev_di, battle_tp(), var_10, battle_ai_var4_);
         if (v == -2) return finish(kExitSilent);          // loc_40882
-        if (v == -1 && di == -2) return finish(kExitTurnEnd); // loc_40876
+        if (v == -1 && prev_di == -2) return finish(kExitTurnEnd); // loc_40876
 
         // loc_40323: var_18 = (TP - var_4) / 10 (idiv, truncates toward 0, stored as word)
         const int var18 = (int16_t)((battle_tp() - battle_ai_var4_) / 10);
@@ -752,6 +818,7 @@ bool CombatII::battle_ai_40295_body(int unit_index, int wc) {
                 const int w = battle_ai_40295_walk(unit_index, dest_x, dest_y, af, budget4, ref_hx, ref_hy,
                                                    wave_route);
                 if (w == 2) return finish(kExitSilent);                      // loc_40882
+                if (w == 3) return finish(kExitTurnEnd);                     // loc_40876
                 if (w == 0) di = -2;
             }
         }

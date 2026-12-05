@@ -2562,6 +2562,22 @@ void CombatII::render_battle_map_pass(bool magic_pass, bool overlay_only, bool s
             }
             const NC2Frame* ncf = nc2_frame_for_slot(u.sprite_type, dir, pose, u.slot_hint);
             if (ncf) {
+                // sub_12567 loc_126FE: a unit that has accumulated TP ([57h] != 0) queues its
+                // charge aura (chr_effc frames effc_phase+21h..23h) into the same list just
+                // before its own sprite. The depth comes from the raw cell attribute (the aura
+                // test has no map-kind or flying gate), then a flying unit rises by 0x18.
+                auto push_charge_aura = [&](int dx, int cell_attr) {
+                    if (u.combat_acc57 == 0) return;
+                    const int aura_idx = (int)effc_phase_ + 0x21;
+                    if (aura_idx < 0 || (size_t)aura_idx >= chr_effc_.size()) return;
+                    const TerrainOverlayFrame& aura = chr_effc_[(size_t)aura_idx];
+                    if (aura.rle.empty()) return;
+                    const int aura_depth = (cell_attr > 0x64)
+                                           ? TERRAIN_DEPTH[(cell_attr - 0x65) & 0xF] : 0;
+                    unit_push({sx + dx + aura.x,
+                               sy + aura.y + aura_depth + (u.flying ? -0x18 : 0),
+                               foot_y, 7, 0, nullptr, 0, 0, &aura});
+                };
                 // loc_13165: the preserved record's rider image slot (sub_11B77) drawn after
                 // the unit and decal.
                 auto push_stored_form = [&](int depth) {
@@ -2570,6 +2586,81 @@ void CombatII::render_battle_map_pass(bool magic_pass, bool overlay_only, bool s
                                                            u.facing & 3, (int)u.anim_frame,
                                                            u.stored_77 ? u.stored_77->slot_hint : -1);
                     if (wf) unit_push({sx, sy + depth, foot_y, 2, 0, wf, 0, 0, nullptr});
+                };
+                // sub_12567 (dasm 3690..3749) queues the unit once per cell of the anchor
+                // row that its footprint covers: the E4962 water list takes a cell when that
+                // cell's own attribute is water (loc_1264C), even when the anchor cell is
+                // land. The anchor column keeps var_14 (its own column pixel); every other
+                // column uses var_C = var_14 - 18h, i.e. the previous column's pixel.
+                // sub_11E04 grows the footprint to +col, so col 0 is the anchor and the
+                // previous column of col 1 is the anchor itself. Each water cell also queues
+                // its preserved form (loc_12A73) and status overlay (loc_12B16) after the
+                // sprite, in the same list; the water path has no sink depth or clip line.
+                auto water_cells_push = [&]() {
+                    if (units_only_12e01) return;   // sub_12E01 never flushes E4962
+                    int foot_w = 1, foot_h = 1;
+                    // sub_11E04 writes the grid with the live pose, so the footprint can
+                    // differ from pose 0 (ASMO.BCR is 1x1, 1x2 and 2x1 across its records).
+                    battle_d66a8_footprint_pose(u.sprite_type, u.facing & 3, pose, &foot_w, &foot_h);
+                    (void)foot_h;                   // only the anchor row (footprint row 0) is scanned
+                    for (int col = 1; col < foot_w; ++col) {
+                        const int cx = u.x + col;
+                        // sub_12567 walks only the columns inside its window (var_20..var_28).
+                        if (cx < u_min_x || cx >= u_max_x) continue;
+                        if (cx < 0 || u.y < 0 || cx >= (int)map_w_ || u.y >= (int)map_h_) continue;
+                        if (tile_attr_.empty()) continue;
+                        const int attr = tile_attr_[(size_t)u.y * map_w_ + (size_t)cx];
+                        if (attr > 0x63 || (attr & 0xF) != 8) continue;   // loc_1264C water test
+                        const int cell_dx = (col - 1) * TOWN_TILE_W;       // var_C: previous column
+                        // loc_126FE runs for this cell too, with the cell's own attribute.
+                        {
+                            const size_t before = draw_list.size();
+                            push_charge_aura(cell_dx, attr);
+                            for (size_t k = before; k < draw_list.size(); ++k) {
+                                DrawEntry& ae = draw_list[k];
+                                ae.order_row = 0x7FFFFFFF;
+                                ae.order_list = 6;
+                                ae.order_x = cx;   // sub_12567 inserts by tile column
+                            }
+                        }
+                        DrawEntry e;
+                        e.x = sx + cell_dx;
+                        e.y = sy;
+                        e.foot = foot_y;
+                        e.type = 2;
+                        e.nc2 = ncf;
+                        e.order_row = 0x7FFFFFFF;             // the E4962 list is flushed after 17 rows
+                        e.order_list = 6;
+                        e.order_pass = unit_pass;
+                        e.order_x = cx;                       // sub_12567 inserts by tile column
+                        e.order_owner = (int)i;
+                        e.order_seq = draw_seq++;
+                        draw_list.push_back(e);
+                        // loc_12A73: the preserved form follows this cell's sprite.
+                        {
+                            const size_t before = draw_list.size();
+                            push_stored_form(0);
+                            for (size_t k = before; k < draw_list.size(); ++k) {
+                                DrawEntry& we = draw_list[k];
+                                we.x += cell_dx;
+                                we.order_row = 0x7FFFFFFF;
+                                we.order_list = 6;
+                                we.order_x = cx;
+                            }
+                        }
+                        // loc_12B16: sub_123C1 runs for this cell too, after the stored form.
+                        {
+                            const size_t before = draw_list.size();
+                            status_overlay();
+                            for (size_t k = before; k < draw_list.size(); ++k) {
+                                DrawEntry& oe = draw_list[k];
+                                oe.x += cell_dx;
+                                oe.order_row = 0x7FFFFFFF;
+                                oe.order_list = 6;
+                                oe.order_x = cx;
+                            }
+                        }
+                    }
                 };
                 if (frame_trace && i < 64 &&
                     (trace_face[i] != u.facing || trace_pose[i] != (int)u.anim_frame ||
@@ -2627,6 +2718,8 @@ void CombatII::render_battle_map_pass(bool magic_pass, bool overlay_only, bool s
                         depth = TERRAIN_DEPTH[(attr - 0x65) & 0xF];
                     }
                 }
+                const int aura_cell_attr = (tile_idx >= 0 && !tile_attr_.empty())
+                                           ? tile_attr_[(size_t)tile_idx] : -1;
                 if (!special_terrain) {
                     // Normal path: the sprite position is common (sx/sy already include u65/u66)
                     // and
@@ -2643,12 +2736,16 @@ void CombatII::render_battle_map_pass(bool magic_pass, bool overlay_only, bool s
                     if (DevUtil::terrain_trace() && i < 64)
                         fprintf(stderr, "COMBAT: unit[%zu] type=%d normal shadow=%d\n",
                                 i, u.sprite_type, shadow_spr);
+                    push_charge_aura(0, aura_cell_attr);
                     unit_push({sx, sy, foot_y, 2, 0, ncf, 0, 0, nullptr});
                     push_stored_form(0);
                     // sub_123C1: the status overlay follows the unit frame immediately (same
                     // foot_y);
                     // the original calls it right after sub_12567 pushes the unit entry.
                     status_overlay();
+                    // loc_12B38: the next occupied cell of the same anchor row queues its
+                    // own E4962 entry after this cell's sprite and overlay.
+                    water_cells_push();
                 } else {
                     // Sink path: the clip height is class-specific - class 0: sil_y-y_off+22-depth,
                     // class 1/2: 14-y_off-depth (loc_1302F).
@@ -2666,6 +2763,7 @@ void CombatII::render_battle_map_pass(bool magic_pass, bool overlay_only, bool s
                                 (int)map_trailer_.mapeffc[(tile_attr_[(size_t)tile_idx] - 0x65) & 0xF],
                                 ncf->tile_w);
 
+                    push_charge_aura(0, aura_cell_attr);
                     // sub_12567 loc_12922: `cmp [var_34],0 / jnz loc_12943` - a zero depth forces
                     // the entry's clip byte [+4] to 0 and jumps straight to the decal loop, so the
                     // whole sprite is blitted; only a non-zero depth computes
@@ -2705,6 +2803,9 @@ void CombatII::render_battle_map_pass(bool magic_pass, bool overlay_only, bool s
                     // (large sprites) and base_y+sil_y+22 for class 1/2, i.e. the same clip line
                     // the sprite entry uses (entry[4] = arg_4 - entry_y).
                     status_overlay(depth, sy + (big ? 14 : (int)ncf->sil_y + 22));
+                    // A water cell in the footprint still queues the E4962 entry: the water
+                    // branch (loc_1264C) bypasses the sink/clip path entirely.
+                    water_cells_push();
                 }
                 continue;
             }

@@ -21,8 +21,9 @@
 //         frame = life<0Ah -> 0 / life>26h -> 0 / life<19h -> (life&1)+1 /
 //                 life<23h -> (life&1)+3 / otherwise -> (life&1)+1.
 //       If (life >= 0 && y+yo > -1Eh) draw through 5EE51, then y -= speed, life++.
-//       5E9E8 -> 5FD1C(60h..100h, buf1, pct = 64h/64h = 1%) -> 499E4.
-//       ([var_8] is only a counter incremented by 7Fh and never reaches the palette - skipped.)
+//       5E9E8 -> 5FD1C(60h..100h, buf1, pct) -> 499E4.
+//       (The word at esp+6A8 starts at 64h and becomes 64h + 7Fh*f; that word is both the
+//       counter and the 5FD1C numerator, so pct = (64h + 7Fh*f) / 64h = 1,2,3,4,6,...,88%.)
 //   (5) 5FC21(buf2 shifted by one byte, buf2) -> screen wash delta; 5FD1C(0..100h, delta,
 //       0Ah..64h) is applied ten times (0Ah steps) to tint the whole screen.
 //   (6) 4F4CD(32h) -> 10 frames: 454B3 -> table (10h+esi&1) at (A0h,64h) via 5EE51,
@@ -32,10 +33,12 @@
 //       454B3 -> table (edi&1)+10h at (A0h,64h), table (edi&1)+7 as tint at (A0h,4Ch),
 //       edi<=Ch  -> one more frame ((edi&3)+9) at (A0h,4Ch),
 //       edi<=Fh  -> frame edi as tint at (A0h,4Ch),
-//       edi>=10h -> unit silhouette (5F517, colour 32h) when edi < 15h, else unit frame
+//       edi>=10h -> unit silhouette (5F517, colour 40h-edi) when edi < 15h, else unit frame
 //                   (5F3FD), at (A0h+entry[4], 4Ch+entry[5]).
 //       5E9E8 -> 5FD1C(pct = (edi&1)*14h) -> 499E4.
-//       ([var_24] countdown and `mov [var_20],40h` are never read - dead code.)
+//       (The word at esp+698 starts at 40h, is decremented every frame, and is the 5F517
+//       colour; it aliases the var_24 dword read. The `(f&1)+7` tint is skipped for
+//       f = 0Dh..0Fh, where tinted frame f is drawn instead.)
 //   (8) 11E04 (restore occupancy) -> 454B3 -> 5FD1C(pct 0..64h, 0Ah steps) ->
 //       5FD1C(pct 0..64h, 2 steps) with the "pre-wash copy - master" delta -> 103A0 (resume
 //       weather tick) -> 1FFCD (release table) -> 12124 (caster) -> common epilogue.
@@ -64,8 +67,9 @@
 //      is overwritten by the next 454B3 before any 5E9E8, so only the per-frame pass is emitted.
 //      Other clip/LUT selection and the 45x screen preparation happen in render/present.
 //   3. 11EE4/11E04 (occupancy release/restore) are modelled with fx_sprite_hidden, which the
-//      port's CC998 map pass checks. 59A70 never calls 12F2A, so hiding the caster is what
-//      keeps it out of every frame until step (8) restores it.
+//      port's CC998 map pass checks. The 70-frame body redraws the caster explicitly with
+//      sub_131F8 (mapped to battle_draw_unit_now) after the map pass and before the embers,
+//      so hiding it only keeps the duplicate out of sub_12BEE.
 //   4. 5F517 (solid silhouette) / 5F3FD (unit frame) draw to the canvas rather than the magic
 //      layer, so this step alone splits present into battle_fx_454b3() -> unit ->
 //      battle_fx_commit() to keep the original order (454B3 -> unit -> 5E9E8).
@@ -84,10 +88,11 @@ constexpr int kPalLen = 0x100 * 3;
 // dword_560DB (COMBATII.LST 109718). sub_59A70 copies 7 bytes and uses them as the 611AA
 // colour table: 01h 30h 31h 32h 33h 34h 35h - palette entry 1 plus the 30h..35h gradient.
 
-// Fourth argument of 5F517 (solid colour). The original reads the high word of the table's
-// third dword (`mov ecx,[var_24+2]; sar ecx,10h`) and 5F517 uses only cl, which gives 32h
-// (the 32h entry of {01,30,31,32,...}).
-constexpr uint8_t kSilhouetteColor = 0x32;
+// Fourth argument of 5F517 (solid colour). The original keeps it in the word at esp+698:
+// `mov [var_20],40h` before the loop and `dec` at every frame end; `mov ecx,[var_24+2];
+// sar ecx,10h` reads that same word. 5F517 uses only cl, so the colour is 40h - f
+// (30h,2Fh,..,2Ch over the f = 10h..14h silhouette span).
+constexpr int kSilhouetteColorBase = 0x40;
 
 } // namespace
 
@@ -163,6 +168,10 @@ int CombatII::battle_fx_59a70(int caster_index, int revived_index) {
                                anchor_y + (int)(int8_t)A.walk_off_y + fr.yo);
             }
         }
+        battle_fx_454b3();                                         // sub_454B3 (map + 454D5)
+        // sub_131F8(caster): 12F2A-style redraw of the caster every frame. It uses [65h]/[66h],
+        // so the caster rises as the odd-frame `dec [66h]` below accumulates.
+        battle_draw_unit_now(caster_index);
         if (f & 1) A.walk_off_y = (int8_t)(A.walk_off_y - 1);     // dec byte [esi+66h]
 
         for (int i = 0; i < 16; ++i) {
@@ -186,9 +195,14 @@ int CombatII::battle_fx_59a70(int caster_index, int revived_index) {
             py[i] = (int16_t)(py[i] - spd[i]);                     // y -= speed
             ++life[i];
         }
-        battle_fx_present_454b3();                                 // 454B3 + 5E9E8
+        battle_fx_flush();                                         // sub_12E01 (embers above the caster)
+        battle_fx_commit();                                        // sub_5E9E8
         wait_retrace(1);                                           // sub_5FD1C -> sub_5E943
-        apply_pal(0x60, 0x100, master, hue, 1);                    // 5FD1C(60h,100h,master,delta,1%)
+        // 5FD1C's numerator is the esp+6A8 word: 64h at entry, += 7Fh after every frame
+        // (5FD1C is `retn 4`, so the counter load at esp+6A8 and the pct read at esp+6A6
+        // address the same word). 5FD1C clamps above 64h; here f=45h tops out at 58h.
+        const int pct = (100 + 0x7F * f) / 100;
+        apply_pal(0x60, 0x100, master, hue, pct);                   // sub_5FD1C
         video_.present();
         wait_game_tick();                                          // sub_499E4
     }
@@ -240,19 +254,25 @@ int CombatII::battle_fx_59a70(int caster_index, int revived_index) {
             const MagicFxFrame& fr = magic_frames_[(size_t)fi];
             battle_fx_blit(fi, 0xA0 + fr.xo, 0x64 + fr.yo);
         }
-        const int ft = 7 + (f & 1);
-        if (ft < nframes) {
-            const MagicFxFrame& fr = magic_frames_[(size_t)ft];
-            battle_fx_blit_tinted_unclipped(ft, 0xA0 + fr.xo, 0x4C + fr.yo, 0x50,
-                                            {0x01, 0x30, 0x31, 0x32, 0x33, 0x34, 0x35});
-        }
-        if (f <= 0x0C) {                                            // frame ((edi&3)+9)
-            const int fx = (f & 3) + 9;
-            if (fx < nframes) {
-                const MagicFxFrame& fr = magic_frames_[(size_t)fx];
-                battle_fx_blit(fx, 0xA0 + fr.xo, 0x4C + fr.yo);     // sub_5EE51
+        // loc_5A040/5A095/5A0C7: the tinted layer at y+4Ch draws (f&1)+7 while f <= 0Ch, then
+        // frame f for f = 0Dh..0Fh. From 10h on the game jumps into loc_5A0C7, which still uses
+        // the stale ((f&1)+7) entry computed at the loop top, so the two tint frames flicker
+        // under the silhouette.
+        if (f <= 0x0C || f >= 0x10) {
+            const int ft = 7 + (f & 1);
+            if (ft < nframes) {
+                const MagicFxFrame& fr = magic_frames_[(size_t)ft];
+                battle_fx_blit_tinted_unclipped(ft, 0xA0 + fr.xo, 0x4C + fr.yo, 0x50,
+                                                {0x01, 0x30, 0x31, 0x32, 0x33, 0x34, 0x35});
             }
-        } else if (f <= 0x0F) {                                     // frame edi (0Dh..0Fh), tinted
+        }
+        if (f <= 0x0C) {                                            // loc_5A062: frame ((f&3)+9)
+            const int fm = (f & 3) + 9;
+            if (fm < nframes) {
+                const MagicFxFrame& fr = magic_frames_[(size_t)fm];
+                battle_fx_blit(fm, 0xA0 + fr.xo, 0x4C + fr.yo);     // sub_5EE51
+            }
+        } else if (f <= 0x0F) {                                     // loc_5A095: tinted frame f
             if (f < nframes) {
                 const MagicFxFrame& fr = magic_frames_[(size_t)f];
                 battle_fx_blit_tinted_unclipped(f, 0xA0 + fr.xo, 0x4C + fr.yo, 0x50,
@@ -266,7 +286,7 @@ int CombatII::battle_fx_59a70(int caster_index, int revived_index) {
             e.y = 0x4C;
             e.foot = 0;
             e.type = (f < 0x15) ? 3 : 2;
-            e.idx = kSilhouetteColor;
+            e.idx = (uint8_t)(kSilhouetteColorBase - f);             // esp+698: 40h, dec per frame
             e.nc2 = unit_frame;
             blit_draw_entry(e);                                     // x_off/y_off are added here
         }

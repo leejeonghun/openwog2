@@ -765,6 +765,12 @@ void CombatII::execute_cutscene(){
             // -1, so the sequence trigger does not run on this tick. battle_update() continues
             // the clock from 2.
             battle_time_ += 1;
+            // The original's sub_19D53 call that runs this t=1 trigger continues with
+            // sub_51211 / sub_19AEF after the script returns. battle_update() performs that
+            // remainder on the first viewer tick instead of counting tick 1 twice.
+            battle_tick_tail_pending_ = true;
+            battle_spawn_queue_step();     // sub_19D53 loc_19DEE: sub_51211 precedes sub_53523
+            if (should_exit_) return;
             const uint32_t t = battle_time_;
             bool fired = run_time_trigger(t, r);
             fprintf(stderr, "COMBAT: time trigger(%u) fired=%d lines=%zu events=%zu (ops=%d, ended=%d, aborted=%d) seq=%d\n",
@@ -1416,7 +1422,13 @@ int CombatII::run(const std::string& scenario_param){
     msg_timer_ = 0;
     msg_frame_due_ = false;
     battle_loop_active_ = true;
-    battle_tick_next_us_ = 0.0;
+    // sub_5580F has no wall-clock gate: the sub_19D53 call that played the opening script
+    // falls straight through to sub_51211/sub_19AEF, and the next loop iterations keep
+    // calling it until a unit is ready. Start the first window now (battle_tick_due() treats
+    // 0.0 as "set a baseline and wait one period") so the battle begins where the cutscene
+    // ended instead of pausing for battle_tick_period_.
+    battle_tick_next_us_ = timer_now_us();
+    bool battle_tick_blocked = false;   // previous iteration was in F042E != 0 / 4D674
     while(running && !should_exit_){
         // Test hook: auto-advance closes the viewer right after the cutscene instead of running the
         // battle loop, which keeps scripted verification fast.
@@ -1519,16 +1531,34 @@ int CombatII::run(const std::string& scenario_param){
             // called until the ring closes, in any state. In particular a ring opened while
             // paused (state 2) must not let 19D53 advance 2 -> 3.
             battle_tick_next_us_ = 0.0;
+            battle_tick_blocked = true;
         } else if (battle_state_ != 0) {
             battle_tick_next_us_ = 0.0;                    // do not accumulate missed ticks after resuming
             bret = battle_update();
-        } else if (battle_tick_due()) {
-            bret = battle_update();
+            battle_tick_blocked = true;
+        } else {
+            // loc_55828: every branch of sub_5580F falls back to the loop head, so once a
+            // blocking interval ends (turn end via 19F9D(0), Space resume at loc_55B19, ring
+            // close) the very next iteration calls sub_19D53 again. The pacing period only
+            // spaces consecutive idle windows, it must not delay the window that follows a
+            // block.
+            if (battle_tick_blocked) {
+                battle_tick_blocked = false;
+                battle_tick_next_us_ = timer_now_us();
+            }
+            if (battle_tick_due()) {
+                // loc_558E2: the original calls sub_19D53 again immediately while no unit is
+                // ready, so one ATB fill finishes inside a single drawn frame. The gate above
+                // only spaces the windows; the window itself must run to completion.
+                bret = battle_update_window();
+            }
         }
         if (should_exit_) break;
         if (bret == 2 || bret == 3) {
             // loc_558E2: 2 -> `xor ecx,ecx` (reset the unit round-robin index), 3 -> re-read the
-            // mouse position (sub_5CEE3...).
+            // mouse position (sub_5CEE3...). Both branches fall back into loc_55828, which calls
+            // sub_19D53 again on the next iteration; do not make that wait a tick period.
+            battle_tick_next_us_ = timer_now_us();
         }
         // loc_55B19: Space resumes when F042E != 0 and the cooldown has expired. The original only
         // handles it in the free loop (5580F); 4D674 blocks inside that loop and the outer loop,

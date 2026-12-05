@@ -857,6 +857,7 @@ private:
     //   the camera move), 3 = the enemy AI acted (re-read mouse/screen).
     void battle_reset();                 // sub_19652 (sub_4FD25 calls it before loading a scenario)
     int  battle_update();                // sub_19D53
+    int  battle_update_window();         // sub_5580F's back-to-back sub_19D53 calls (one idle window)
     bool battle_tick_due();              // port-only pacing gate; the original does no gating (see the note below)
     void battle_pause_isr_hook();        // sub_19F5D (per INT8: Space held sets F042E = 2)
     void battle_resume_key();            // sub_5580F loc_55B19 (Space key: leave pause)
@@ -1335,8 +1336,8 @@ private:
     bool battle_defense_3c4c1(int unit_index);
     // sub_43CF0 (class A1/5C/5D/5B specials): south-facing best column with 3x3 (A1), front + 3x6
     // (5C), diamond r7 (5D), sprites 184 Sea Blizzard / 185..187 Sea Mist (5B). Fills the F0648
-    // equivalent battle_target_list_ and runs battle_resolve_list (1DDF0 dx=1). Unported effects
-    // log.
+    // equivalent battle_target_list_ and runs sub_1DDF0 (dx=1) followed by 1E61D/1EF5C/1ED45;
+    // 5D and 184 interleave their camera/label/SSP between the two halves.
     bool battle_ai_class_special_43cf0(int unit_index);
     bool battle_ai_class_a4_4426d(int unit_index);  // sub_4426D: A4 clone summon/spell
     int battle_ai_40bfa_pick_target(int unit_index, int selected); // sub_40BFA/4088C/409AD target range
@@ -1375,8 +1376,11 @@ private:
     // facing is sub_16699's third argument (the candidate direction from sub_3D7B2's
     // loop, not the actor's current facing); -1 keeps the actor facing for callers
     // outside sub_3D7B2. Only large units differ.
+    // allow_self=false reproduces sub_16699's raw CC998 test, which rejects any occupant
+    // including the actor. sub_3E251 calls sub_16699 without releasing the actor footprint,
+    // so it must pass false; sub_3CA3C/sub_3D7B2 call sub_11EE4 first and keep the default.
     bool battle_ai_candidate_tile_legal_1x1(int x, int y, int unit_index, int mobility_selector,
-                                            int facing = -1) const;
+                                            int facing = -1, bool allow_self = true) const;
     // Diagnostic for the home-referenced path of sub_3E251 only (radius-9 diamond, sub_1AC08/1AC59/
     // 1AD2E plus sub_49ADF scoring). With no [+73h] target and no [+71h] watch it picks a legal
     // candidate around home and synthesizes no movement. On true, out_* holds the best candidate
@@ -1441,13 +1445,15 @@ private:
     bool battle_ai_15342_fallback(int unit_index, int dest_x, int dest_y,
                                   const std::vector<int>& grid,
                                   int& out_x, int& out_y) const;
-    // sub_15523(actor): greedy ascent from dest back toward the actor, always taking the strict
-    // maximum E8 neighbour. Neighbour order follows 49ABC per quadrant (NE/E [W,S,E,N],
-    // SE [W,N,E,S], SW [E,N,W,S], NW/W [E,S,W,N], N [S,E,N,W], S [N,E,S,W]), first win.
-    // When E8[neighbour] == marker (the actor cell) it returns 1 with route (dest-first, actor
-    // cell excluded) and EDD76 (reverse of the first step through 49ABC: 0=S, 1=W, 2=N, 3=E).
+    // sub_15523(actor): greedy ascent from dest back toward the actor. At each cell it takes
+    // the first strict maximum of E8[neighbour]-E8[cur] in the quadrant order (NE/E
+    // [W,S,E,N], SE [W,N,E,S], SW [E,N,W,S], NW/W [E,S,W,N], N [S,E,N,W], S [N,E,S,W]);
+    // best/dir start at 0/order[0], so a flat or falling neighbourhood steps along order[0].
+    // E8[cur] == marker at the top of the loop (15668) starts the 1568E x-first march to the
+    // actor tile, pushing every tile it passes (actor cell excluded). Returns 1 with route
+    // (dest-first) and EDD76 (reverse of the first step through 49ABC: 0=S, 1=W, 2=N, 3=E).
     // dest == actor gives route={actor}, EDD76=[+63h] and returns 2. Returns 0 when the dest
-    // occupant is not the actor, when the ascent fails, or when it exceeds 0xA0.
+    // occupant is not the actor or when the 0xA0 push fails.
     int battle_ai_15523_route(int unit_index, int dest_x, int dest_y,
                               const std::vector<int>& grid, int marker,
                               std::vector<std::pair<int,int>>& route,
@@ -1471,11 +1477,16 @@ private:
     // calls 14FA4. out_facing takes the caller's af as input and is updated from the 14FA4
     // return. dest == actor gives out_walk={actor} and true (the caller handles the zero-step
     // turn).
+    // out_fail distinguishes the two original failure exits when non-null:
+    //   0 = route built, 1 = sub_1499C and sub_15342 both failed (sub_40295: loc_40876
+    //   sub_3F415(u,1); sub_40DFD: loc_4150D silent), 2 = sub_13B37 reported an empty route
+    //   (loc_412FE / loc_406D1: di = -2, no move this iteration).
     bool battle_ai_route_walk_path(int unit_index, int mobility, int budget,
                                    int& dest_x, int& dest_y, bool use_wave,
                                    int ref_x, int ref_y, int& out_facing,
                                    std::vector<std::pair<int,int>>& out_walk,
-                                   int* out_cost = nullptr, bool trace = true) const;
+                                   int* out_cost = nullptr, bool trace = true,
+                                   int* out_fail = nullptr) const;
     // Port of the WC1 sub_3CA3C best-score search. For every hostile tile inside the budget
     // diamond (y-x order) it scans the four adjacent cells in facing order 0,1,2,3 (S,W,N,E).
     // The inner loop takes, per hostile, the strict maximum (first wins ties) among cells that
@@ -2246,6 +2257,14 @@ private:
     void battle_attack_cancel();                             // 1F738 returned 0 (the caller returns to the ring)
     int  battle_attack_execute(int unit_index);              // late sub_1F738 -> 0/1/2
     int  battle_resolve_list(int attacker_index, bool declare, std::vector<std::pair<int, BattleAttackRoll>>* out, bool apply_1ebfe = false); // sub_1DDF0 (+1E61D/1EBFE/1EF5C/1ED45)
+    // sub_1DDF0 resolves the rolls/damage/45BFB digits; sub_1E61D/1EBFE/1EF5C/1ED45 present
+    // them. sub_43CF0's 5D and 0x184 branches interleave their camera/label/SSP work between
+    // the halves (ASM loc_43FDB/loc_440BA reach loc_43F3C afterwards), so both steps are
+    // exposed separately. battle_resolve_list is the back-to-back form for other callers.
+    int  battle_resolve_1ddf0(int attacker_index, bool declare,
+                              std::vector<std::pair<int, BattleAttackRoll>>* out,
+                              bool apply_1ebfe = false);
+    int  battle_resolve_present(int attacker_index);
     void battle_attack_finish(int unit_index, int ret);      // handles the sub_4D442 id 0 result
     void render_attack_range();                              // sub_44D67(1) range shading
     g2range::Env battle_range_env_make();                    // BattleUnit -> g2range::Env callbacks
@@ -2462,9 +2481,11 @@ private:
     // battle_fx_blit_tinted_unclipped: sub_5F29D (same LUT, but walks the framebuffer stride
     // without the 13Fh/C7h clip, like the original).
     void battle_fx_blit(int frame, int x, int y);
+    void battle_fx_blit_1fffe(int frame, int x, int y);                  // sub_1FFFE: 5EE51 + frame xo/yo
     // sub_1FFFE between sub_10AEB (map) and sub_12BEE (tops + units): the next
     // render_battle_map() draws this frame over the base tiles and below the units (26B1F).
     void battle_fx_blit_under_units(int frame, int x, int y);
+    void battle_fx_blit_under_units_1fffe(int frame, int x, int y);      // sub_1FFFE in sub_10AEB->12BEE gap
     void battle_fx_blit_clipped_under_units(int frame, int x, int y); // 5EFB9, sub_10AEB->12BEE gap
     // sub_5EDDE: queue a page-3 LUT rectangle so it dims the frame 454B3 already drew before
     // sprites queued later. fx_shade_lut_build must have built the page first.
@@ -2690,6 +2711,9 @@ private:
         int slot = 0;   // index into battle_dmg_slots_ (unk_F9488/word_F9708)
     };
     std::vector<BattleDamageFx> battle_attack_fx_;
+    // State carried from sub_1DDF0 (battle_resolve_1ddf0) to the deferred sub_1E61D tail.
+    std::vector<std::pair<int, BattleAttackRoll>> battle_pending_rolls_;
+    bool battle_pending_1ebfe_ = false;
     BattleDamageFx battle_attack_fx_prepare(int ti, int slot, int fin); // sub_45BFB entry (without HP/knockback)
     void battle_damage_fx_step_and_draw(std::vector<BattleDamageFx>& fx, int frame,
                                         bool damage_small_font);        // sub_45CCB step + draw
@@ -2817,9 +2841,15 @@ private:
     int8_t   sce_time_byte_ = -1;        // SCE header +5 (`test ah,ah; jl`); negative means use the BLACKBOX.DAT value
     // Port-only pacing: the original calls sub_19D53 on every loop iteration with no gating, so
     // its speed depends on the CPU. 0 = no gating (as the original), 15 = frame tick (11.7 Hz),
-    // 30 = half tick (5.85 Hz). Set with G2_BATTLE_TICK.
+    // 30 = half tick (5.85 Hz). Set with G2_BATTLE_TICK. The period spaces the start of an idle
+    // window; battle_update_window() then drains the window itself, because sub_5580F never
+    // waits between its sub_19D53 calls.
     int      battle_tick_period_ = 30;
     double   battle_tick_next_us_ = 0.0;
+    // Set by execute_cutscene() when its t=1 trigger counted battle tick 1. The original's
+    // sub_19D53 call continues with sub_51211/sub_19AEF after the script returns, so the next
+    // battle_update() runs only that remainder instead of counting a second tick.
+    bool     battle_tick_tail_pending_ = false;
     bool     battle_trace_ = false;      // G2_BATTLE_TRACE: log the tick order (sequence -> sub_51211 -> time)
     // ETC.ICO #0..#7 are the ready-unit markers (sub_12161), #8..#10 are battle state icons.
     SPRParser etc_icons_;

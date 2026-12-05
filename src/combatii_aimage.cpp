@@ -1045,8 +1045,13 @@ bool CombatII::battle_ai_3e251_dest(int unit_index, int& out_x, int& out_y, int&
         for (int col = 0; col < width; ++col) {
             const int x = rx - half + col, y = ry + dy;
             const int ad2e = std::min(col, width - 1 - col);
-            if (x == ax && y == ay) continue;
-            if (!battle_ai_candidate_tile_legal_1x1(x, y, unit_index, mobility)) continue;
+            if (x == ax && y == ay) continue;   // sub_16699 rejects the actor's own footprint
+            // sub_16699 is tried with direction 0 then 1 only (`cmp si,2; jl`); the actor
+            // footprint is still in CC998 here, so self-overlapping cells are rejected too.
+            bool legal = false;
+            for (int si = 0; si < 2 && !legal; ++si)
+                legal = battle_ai_candidate_tile_legal_1x1(x, y, unit_index, mobility, si, false);
+            if (!legal) continue;
             const int score = std::abs(ax - x) + std::abs(ay - y) + 0x12 - 2 * ad2e;
             if (score < best_score) { best_score = score; bx = x; by = y; }
         }
@@ -1098,12 +1103,20 @@ int CombatII::battle_ai_3d7b2_dest(int unit_index, int hx, int hy, int& out_x,
         return chain;
     }
     auto empty_for_11db2 = [&](int x, int y) {
+        // sub_11DB2 answers 0 ("empty") for every cell outside the x-2/y-4 padding, so the
+        // diamond and band candidates that fall off the map are not rejected.
+        if (x < 2 || x >= (int)map_w_ - 2 || y < 4 || y >= (int)map_h_ - 4) return true;
         const int o = battle_unit_index_at(x, y);
         return o < 0 || o == unit_index;  // sub_11EE4 released the actor footprint
     };
     int best = 0x7FFF, bx = -1, by = -1;
     auto consider = [&](int x, int y) {
-        if (x < 0 || y < 0 || x >= (int)map_w_ || y >= (int)map_h_) return;
+        // No map clamp: the original still evaluates the sub_49ADF distance for cells that
+        // sub_11DB2 reports as empty because they lie outside the padded area, so an
+        // off-map cell can win here (it has no occupant by definition). Every consumer is
+        // bounds-safe: grid reads go through sub_13CBD (u16 range check -> -128), the
+        // sub_15523/sub_14FA4 route pipeline drops the negative-E8 tail before sub_1620A
+        // walks, and the warp/BFS paths re-check the destination bounds.
         const int dist = std::abs(ax - x) + std::abs(ay - y);
         if (dist >= best) return;
         if (!empty_for_11db2(x, y)) return;
