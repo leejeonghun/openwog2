@@ -3105,6 +3105,7 @@ bool CombatII::battle_quick_load_4fd25() {
     // cannot break the running battle.
     map_w_ = h.map_w; map_h_ = h.map_h;
     battle_time_ = h.time;
+    battle_tick_tail_pending_ = false; // the saved tick is complete; do not run a tail for it
     battle_hud_time_ = battle_time_;   // the HUD clock follows immediately (first 44EB0 after sub_4F85C)
     tod_day_ = h.day; tod_phase_ = h.phase;
     cam_tile_x_ = h.cam_tx; cam_fine_x_ = h.cam_fx;
@@ -3953,6 +3954,7 @@ void CombatII::battle_reset() {
     battle_hostility_inverted_ = false;
     for (CombatUnitPlacement& u : units_) u.battle_gauge = 0;
     battle_time_ = 0;
+    battle_tick_tail_pending_ = false;   // no cutscene tick is outstanding after sub_19652
     battle_hud_time_ = 0;      // bottom time gauge value (sub_44EB0)
     script_seq_ = -1;
     hud_time_divisor_ = 0x0A;
@@ -4727,9 +4729,11 @@ void CombatII::battle_resume_key() {
 // ---- pacing (port only) ----
 // The original sub_5580F calls sub_19D53 on every loop iteration with no gating
 // (byte_789A8/byte_789A6 belong to drawing and the UI), so how fast dword_F0418 rises
-// depends on CPU speed. The port needs a fixed period, and the perceived speed of
-// P1 (gauge) / P6 (AI) depends on it. Default is a half tick (30 game ticks = 171 ms =
-// 5.85 Hz); G2_BATTLE_TICK = free | frame | half overrides it.
+// depends on CPU speed. The port needs a fixed period between idle windows; the window
+// itself is drained by battle_update_window(), so one ATB fill takes the same number of
+// sub_19D53 calls as the original instead of one call per battle_tick_period_.
+// Default is a half tick (30 game ticks = 171 ms = 5.85 Hz); G2_BATTLE_TICK = free |
+// frame | half overrides it.
 bool CombatII::battle_tick_due() {
     if (battle_tick_period_ <= 0) return true;                 // no gating (as the original)
     const double now = timer_now_us();
@@ -14299,40 +14303,51 @@ int CombatII::battle_update() {
     // `cmp word_F0422,0; jnz loc_19E02` - when a group walk was interrupted, skip the tick
     // increment and triggers and resume the walk.
     if (battle_scan_active_ == 0) {
-        battle_time_ += 1;                             // inc dword_F0418
-        if (battle_trace_) fprintf(stderr, "COMBAT: tick %u seq=%d\n", battle_time_, (int)script_seq_);
-        // sub_44EB0: the time dot in the bottom HUD - render_hud_frame draws it from
-        // battle_time_ % byte_74138.
+        // sub_53523's tick 1 runs inside execute_cutscene (the port plays the opening script
+        // there), and the original's sub_19D53 call that ran it falls straight through to
+        // sub_51211 / sub_19AEF. That leaves only the rest of tick 1 to run here.
+        const bool tail_only = battle_tick_tail_pending_;
+        battle_tick_tail_pending_ = false;
+        if (!tail_only) {
+            battle_time_ += 1;                         // inc dword_F0418
+            if (battle_trace_) fprintf(stderr, "COMBAT: tick %u seq=%d\n", battle_time_, (int)script_seq_);
+            // sub_44EB0: the time dot in the bottom HUD - render_hud_frame draws it from
+            // battle_time_ % byte_74138.
 
-        // byte_BA84E == 4/5 -> sub_197CA every 30 ticks, otherwise every 0x384 (900) ticks.
-        const uint32_t tod_period = (sce_map_kind_ == 4 || sce_map_kind_ == 5) ? 0x1Eu : 0x384u;
-        if (battle_time_ % tod_period == 0) battle_time_of_day_step();
+            // byte_BA84E == 4/5 -> sub_197CA every 30 ticks, otherwise every 0x384 (900) ticks.
+            const uint32_t tod_period = (sce_map_kind_ == 4 || sce_map_kind_ == 5) ? 0x1Eu : 0x384u;
+            if (battle_time_ % tod_period == 0) battle_time_of_day_step();
 
-        // loc_19DD7: `mov ebx,dword_74134; test ebx,ebx; jl loc_19DEE` -> sequence trigger, then
-        // `inc dword_74134`.
-        if (script_loaded_ && script_seq_ >= 0) {
-            VmResult r;
-            const bool f = run_seq_trigger((uint32_t)script_seq_, r);   // sub_5358F
-            if (battle_trace_)
-                fprintf(stderr, "COMBAT: seq trigger(%d) fired=%d events=%zu\n", (int)script_seq_, f ? 1 : 0, r.events.size());
-            if (f && !r.events.empty()) {
-                fprintf(stderr, "COMBAT: battle update %u -> seq trigger(%d) %zu event(s)\n",
-                        battle_time_, (int)script_seq_, r.events.size());
-                play_vm_result(r);
-                if (should_exit_) return 1;
+            // loc_19DD7: `mov ebx,dword_74134; test ebx,ebx; jl loc_19DEE` -> sequence trigger, then
+            // `inc dword_74134`.
+            if (script_loaded_ && script_seq_ >= 0) {
+                VmResult r;
+                const bool f = run_seq_trigger((uint32_t)script_seq_, r);   // sub_5358F
+                if (battle_trace_)
+                    fprintf(stderr, "COMBAT: seq trigger(%d) fired=%d events=%zu\n", (int)script_seq_, f ? 1 : 0, r.events.size());
+                if (f && !r.events.empty()) {
+                    fprintf(stderr, "COMBAT: battle update %u -> seq trigger(%d) %zu event(s)\n",
+                            battle_time_, (int)script_seq_, r.events.size());
+                    play_vm_result(r);
+                    if (should_exit_) return 1;
+                }
+                // When the trigger ran VM 0x0E (sub_5283D) dword_74134 is already 0 and the
+                // original still does `inc` afterwards.
+                script_seq_ += 1;
             }
-            // When the trigger ran VM 0x0E (sub_5283D) dword_74134 is already 0 and the
-            // original still does `inc` afterwards.
-            script_seq_ += 1;
         }
 
         // sub_51211: consume the reinforcement queue (byte_110694); a unit whose spawn tile is
-        // blocked is retried next tick.
-        battle_spawn_queue_step();
-        if (should_exit_) return 1;
+        // blocked is retried next tick. The cutscene tick runs it in execute_cutscene before
+        // sub_53523, so the tail does not repeat it.
+        if (!tail_only) {
+            battle_spawn_queue_step();
+            if (should_exit_) return 1;
+        }
 
-        // sub_53523(dword_F0418): time triggers.
-        if (script_loaded_) {
+        // sub_53523(dword_F0418): time triggers. The t=1 trigger already ran in
+        // execute_cutscene (tail_only).
+        if (script_loaded_ && !tail_only) {
             VmResult r;
             const bool f = run_time_trigger(battle_time_, r);
             if (battle_trace_)
@@ -14349,6 +14364,47 @@ int CombatII::battle_update() {
     }
 
     return battle_turn_scheduler();
+}
+
+// sub_5580F calls sub_19D53 on every loop iteration with no waiting (ASM 94275-94351), so an
+// idle window - the consecutive calls that fill the ATB gauges until a unit is ready - always
+// finishes inside one drawn frame (sub_1031D, 15 game ticks). Running a single tick per
+// battle_tick_due() gate stretched that fill to 1-3 seconds, which is what delayed the battle
+// start after the opening cutscene: sub_19D53 played the t=1 script and then kept ticking.
+// The gate decides only when a window starts; the window then runs to completion here.
+int CombatII::battle_update_window() {
+    auto gauge_sum = [this]() {
+        uint32_t sum = 0;
+        for (const CombatUnitPlacement& u : units_) sum = sum * 131u + u.battle_gauge;
+        return sum;
+    };
+    // loc_19F56: a queued player unit starts only when `(dword_F0418 + 1) % byte_74138 == 0`
+    // and dword_F0426 (the queue size) is non-zero; until then sub_19D53 returns 1 and the
+    // original's following iterations keep ticking, so this window has to continue as well.
+    auto player_turn_pending = [this]() {
+        if (battle_ready_queue_.empty() || hud_time_divisor_ == 0) return false;
+        const int qi = battle_ready_queue_.back();          // sub_1979F(F0426 - 1)
+        return qi >= 0 && (size_t)qi < units_.size() && units_[(size_t)qi].active &&
+               units_[(size_t)qi].battle_gauge == 0xFF;
+    };
+    uint32_t gauges_before = gauge_sum();
+    int ret = battle_update();
+    // byte_74138 is user-settable (game.cfg / system menu, up to 255), so allow the gate to
+    // reach its next multiple of byte_74138 in one window; the cap only bounds stuck states.
+    const int max_passes = std::min(0x100, std::max(0x40, hud_time_divisor_ + 1));
+    for (int pass = 0; ret == 1 && battle_state_ == 0 && !should_exit_ && pass < max_passes; ++pass) {
+        if (!player_turn_pending()) {
+            // No gauge moved and nobody waits for loc_19F56: nothing can advance (all units
+            // are 0xA2, asleep with the gauge reset every tick, the interrupted-walk tick
+            // `cmp word_F0422,0`, or an empty list). The original would keep spinning; the
+            // port returns to the loop so input, pause and exit are still serviced.
+            const uint32_t now = gauge_sum();
+            if (now == gauges_before) break;
+            gauges_before = now;
+        }
+        ret = battle_update();
+    }
+    return ret;
 }
 
 bool CombatII::load_etc_icons() {

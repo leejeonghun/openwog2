@@ -857,6 +857,7 @@ private:
     //   the camera move), 3 = the enemy AI acted (re-read mouse/screen).
     void battle_reset();                 // sub_19652 (sub_4FD25 calls it before loading a scenario)
     int  battle_update();                // sub_19D53
+    int  battle_update_window();         // sub_5580F's back-to-back sub_19D53 calls (one idle window)
     bool battle_tick_due();              // port-only pacing gate; the original does no gating (see the note below)
     void battle_pause_isr_hook();        // sub_19F5D (per INT8: Space held sets F042E = 2)
     void battle_resume_key();            // sub_5580F loc_55B19 (Space key: leave pause)
@@ -2829,9 +2830,15 @@ private:
     int8_t   sce_time_byte_ = -1;        // SCE header +5 (`test ah,ah; jl`); negative means use the BLACKBOX.DAT value
     // Port-only pacing: the original calls sub_19D53 on every loop iteration with no gating, so
     // its speed depends on the CPU. 0 = no gating (as the original), 15 = frame tick (11.7 Hz),
-    // 30 = half tick (5.85 Hz). Set with G2_BATTLE_TICK.
+    // 30 = half tick (5.85 Hz). Set with G2_BATTLE_TICK. The period spaces the start of an idle
+    // window; battle_update_window() then drains the window itself, because sub_5580F never
+    // waits between its sub_19D53 calls.
     int      battle_tick_period_ = 30;
     double   battle_tick_next_us_ = 0.0;
+    // Set by execute_cutscene() when its t=1 trigger counted battle tick 1. The original's
+    // sub_19D53 call continues with sub_51211/sub_19AEF after the script returns, so the next
+    // battle_update() runs only that remainder instead of counting a second tick.
+    bool     battle_tick_tail_pending_ = false;
     bool     battle_trace_ = false;      // G2_BATTLE_TRACE: log the tick order (sequence -> sub_51211 -> time)
     // ETC.ICO #0..#7 are the ready-unit markers (sub_12161), #8..#10 are battle state icons.
     SPRParser etc_icons_;
