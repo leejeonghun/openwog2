@@ -28,11 +28,13 @@
 //    into the backbuffer; its two pose frames are kept.
 //  - sub_44D6E / sub_44D67 / sub_44D75 (effect-unit highlight toggles) are handled by the port's
 //    render pass.
-//  - sub_21944: IDA overlaps var_20/var_24/var_2E as dwords, so the table-entry offset
-//    expression is ambiguous. Only the constants that read cleanly are used: 9 rise frames,
-//    the h-row loop, frames 9+(r%5) / 0x0E+(r%5) / 0x13+(r%5), 16px spacing, the 8-fold
-//    plume, game_timer_set(7)/(0x1E), sfx(0x32)/(0x33) and D66A8 [0]=tile width / [3]=height.
-//    Offsets that appeared only through the overlapped locals are left at 0.
+//  - sub_21944: IDA splits var_20/var_24/var_2E into overlapping dwords, but the real
+//    displacements resolve to the F0DAA table entry plus its per-frame xo/yo, which
+//    battle_fx_blit / the tinted blit already add; no manual offset is needed. The row loop
+//    order is 454B3 -> 5F29D main -> 5F4AF body (immediate) -> 5F29D secondary -> 5F29D
+//    plumes x8 -> 5E9E8, so the body is drawn after the world pass that would erase it.
+//    Constants: 9 rise frames, h rows, frames 9+(r%5) / 0x0E+(r%5) / 0x13+(r%5), 16px plume
+//    spacing, game_timer_set(7)/(0x1E), sfx(0x32)/(0x33), D66A8 [0]=tile width / [3]=height.
 #include "combatii.h"
 
 #include <cstdio>
@@ -165,8 +167,13 @@ int CombatII::battle_fx_21944(int unit_index, int tx, int ty, int k) {
     for (int r = 0; r < h && !should_exit_; ++r) {   // loc_21BAC: var_14 < [edx+3]
         const int p = r % 5;                         // remainder of `idiv 5`
         const bool last = (r == h - 1);
+        // loc_21A12: 454B3 draws map + 454D5 first, then the main tint, then the body (5F4AF
+        // draws immediately), then the secondary frame and plumes. The body must land after
+        // the world pass or the next 454B3 would erase it.
+        battle_fx_454b3();                           // sub_454B3 (world + fall-through 454D5)
         // Main frame = 9 + (r%5); the last row uses unk_F0DFE = F0DAA + 0x54 = entry 7.
         blit_t(last ? 7 : 9 + p, X, Y, 0x1E);
+        battle_fx_flush();                           // sub_12E01 (main tinted frame)
         // sub_5F4AF: body rising from the ground, drawing only the first r+1 scanlines.
         if (body)
             blit_nc2_frame_clipped(raw_x + (int)(int8_t)raw[4],
@@ -182,7 +189,8 @@ int CombatII::battle_fx_21944(int unit_index, int tx, int ty, int k) {
             for (int c = 0; c < 8; ++c)
                 blit_t(0x13 + p, X, plume_y - c * 0x10, 0x1E);
         }
-        battle_fx_present_454b3();                   // 454B3 + 5E9E8 (flush the queue over the map)
+        battle_fx_flush();                           // sub_12E01 (secondary + plumes)
+        battle_fx_commit();                          // sub_5E9E8
         wait_game_tick();                            // 499E4
     }
     game_timer_set(0x1E);                            // sub_1033B(1Eh)

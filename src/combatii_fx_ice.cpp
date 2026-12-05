@@ -66,14 +66,15 @@ constexpr int16_t kPillarY_24466[16] = {
 //   -> the target unit is looked up with 11DB2 (tile) and centred with 135EB.
 //   The speed component is cl+3; depending on facing ([unit+63h]: 0 south, 1 west, 2 north,
 //   3 east) the projectile moves:
-//     south: y += 3, x approaches by (target-x)/5      (frame c*4+3)
-//     west:  x -= 3, y approaches by (target-y)/5      (frame c*4+0)
-//     north: y -= 3, x approaches by (target-x)/5      (frame c*4+1)
-//     east:  x += 3, y approaches by (target-y)/5      (frame c*4+2)
-//   Ends with 1FFCD + sfx(0x33) once the travel axis is within 6px of the target (or reaches it).
-//   Each frame draws a 5-cell tail with frames 8/9/10 in the order (i%3)+8.
-//   Deviation: the tail counter (trail[i] = (distance+2)/3 in the original) is replaced by a
-//   fixed 3px spacing.
+//     south: y += 3, x approaches by (target-x)/5      (frame k*4+3)
+//     west:  x -= 3, y approaches by (target-y)/5      (frame k*4+0)
+//     north: y -= 3, x approaches by (target-x)/5      (frame k*4+1)
+//     east:  x += 3, y approaches by (target-y)/5      (frame k*4+2)
+//   The frame index uses the fixed strength (cl), not the frame counter.
+//   Ends with 1FFCD + sfx(0x33) after 499E4 once the travel axis is within 6px (or reaches it).
+//   Each frame draws a 5-cell tail (frame 8 + c%3) from (x + v14*5, y + vC*4), advancing by
+//   (v14, vC); only cells whose phase is 0 draw, and every cell advances phase=(phase+2)%3.
+//   The initial phases are {0,0,0,1,2}.
 int CombatII::battle_fx_22172(int unit_index, int tx, int ty, int k) {
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return 0;
     if (!battle_nsp_load("icemiss.nsp") || !battle_fx_loaded()) return 0;
@@ -90,9 +91,11 @@ int CombatII::battle_fx_22172(int unit_index, int tx, int ty, int k) {
         camera_center_on(cam_tx, cam_ty);
     }
 
-    int x = 0, y = 0;
-    unit_screen_center(caster, x, y);          // sub_10971 / sub_10988
-    x += 12;                                   // add eax, 0Ch
+    // 22172+2B: the start is sub_10971(caster.x) + 0Ch / sub_10988(caster.y) (tile origin),
+    // not the sprite centre that sub_135EB returns.
+    int x = ((int)(int8_t)caster.x - cam_tile_x_) * TOWN_TILE_W + cam_fine_x_ +
+            TILE_ANCHOR_X + 0x0C;
+    int y = ((int)(int8_t)caster.y - cam_tile_y_) * TOWN_TILE_H + cam_fine_y_ + TILE_ANCHOR_Y;
 
     int ex = x, ey = y;
     const bool tile_ok = (tx >= 0 && ty >= 0 && tx < (int)map_w_ && ty < (int)map_h_);
@@ -105,42 +108,53 @@ int CombatII::battle_fx_22172(int unit_index, int tx, int ty, int k) {
     }
 
     const int facing = caster.facing & 3;
-    const bool vertical = (facing == 0 || facing == 2);                 // south/north travel vertically
-    const int mag = (k & 0xFF) + 3;                                    // movsx ax, cl / add eax, 3
+    const int mag = (int)(int8_t)(k & 0xFF) + 3;                       // movsx ax, cl / add eax, 3
+    // var_C / var_14: the facing speed component (0 on the perpendicular axis).
+    int vC = 0, v14 = 0;
+    switch (facing) {
+        case 0: vC = -mag; break;                                      // south
+        case 1: v14 = +mag; break;                                     // west
+        case 2: vC = +mag; break;                                      // north
+        default: v14 = -mag; break;                                    // east
+    }
+    static const int8_t kPhase0[5] = {0, 0, 0, 1, 2};                  // EXE 1FD50: dd 0,10000h; db 2,0
+    int phase[5];
+    for (int i = 0; i < 5; ++i) phase[i] = kPhase0[i];
+    // The missile frame is fixed by the strength and facing: k*4 + {3,0,1,2}.
+    const int mframe = (k & 0xFF) * 4 + (facing == 0 ? 3 : facing == 1 ? 0 : facing == 2 ? 1 : 2);
 
     sfx(0x32);                                                         // sub_4F4CD(32h)
     game_timer_set(5);                                                 // sub_1033B(5)
-    int counter = 0;
     for (int guard = 0; guard < 0x100 && !should_exit_; ++guard) {
         const int sx = (ex - x) / 5;                                   // idiv 5
         const int sy = (ey - y) / 5;
-        int frame = 0;
         switch (facing) {
-            case 0:  y = y + 3; x = x + sx; frame = counter * 4 + 3; break;   // south
-            case 1:  x = x - 3; y = y + sy; frame = counter * 4 + 0; break;   // west
-            case 2:  y = y - 3; x = x + sx; frame = counter * 4 + 1; break;   // north
-            default: x = x + 3; y = y + sy; frame = counter * 4 + 2; break;   // east
+            case 0:  x = x + sx; y = y + 3; break;                     // south
+            case 1:  x = x - 3;  y = y + sy; break;                    // west
+            case 2:  x = x + sx; y = y - 3; break;                     // north
+            default: x = x + 3;  y = y + sy; break;                    // east
         }
-        battle_fx_blit_1fffe(fx_clamp_frame(frame, nframes), x, y);
+        battle_fx_blit_1fffe(fx_clamp_frame(mframe, nframes), x, y);   // sub_1FFFE
 
-        // 5-cell tail (frames 8,9,10 cycling). It starts offset by x-=(vy*5), y-=(vx*4) and
-        // steps by vx/vy per cell, matching the edi/esi progression of original loc_22333.
-        const int vx = vertical ? 0 : (facing == 1 ? -mag : mag);
-        const int vy = vertical ? (facing == 0 ? mag : -mag) : 0;
-        int tpos_y = y + vx * 4;
-        int tpos_x = x + vy * 5;
+        // loc_22333: five tail cells start at (x + v14*5, y + vC*4) and advance by (v14, vC).
+        // Only cells whose phase is 0 draw (frame 8 + c%3); every cell then gets
+        // phase = (phase + 2) % 3.
+        int tpos_y = y + vC * 4;
+        int tpos_x = x + v14 * 5;
         for (int i = 0; i < 5; ++i) {
-            battle_fx_blit_1fffe(fx_clamp_frame(8 + (i % 3), nframes), tpos_x, tpos_y);
-            tpos_x += vy;
-            tpos_y += vx;
+            if (phase[i] == 0)
+                battle_fx_blit_1fffe(fx_clamp_frame(8 + (i % 3), nframes), tpos_x, tpos_y);
+            phase[i] = (phase[i] + 2) % 3;
+            tpos_x += v14;
+            tpos_y += vC;
         }
-        battle_fx_present_454b3();                                     // sub_5E9E8 (includes 454B3)
-        ++counter;
+        battle_fx_present_454b3();                                     // 454B3 + 5E9E8
+        wait_game_tick();                                              // 499E4 (before the end test)
 
         const bool reached = (x == ex && y == ey);
-        const bool near = vertical ? (std::abs(y - ey) <= 6) : (std::abs(x - ex) <= 6);
+        const bool near = (facing == 0 || facing == 2) ? (std::abs(y - ey) <= 6)
+                                                       : (std::abs(x - ex) <= 6);
         if (reached || near) break;
-        wait_game_tick();                                              // sub_499E4
     }
     sfx(0x33);                                                         // sub_4F4CD(33h)
     battle_nsp_release();                                              // sub_1FFCD
@@ -154,9 +168,9 @@ int CombatII::battle_fx_22172(int unit_index, int tx, int ty, int k) {
 // burst.
 //   1FEA4 "diamondd.nsp" -> 200DE(caster) -> target centre via 11DB2/135EB.
 //   After 1033B(5), for 50 frames (x = 0..0x31):
-//     - Past frame 0x0A (si > 0Ah) also draw frame si/3+3 at the centre.
+//     - Past frame 0x0A (si > 0Ah) the centre frame si/8+3 is redrawn before every particle.
 //     - 16 particles: frame = i%3; while alive (trail[i] > 0) the position is
-//       (target x - 4 - cos[i]*trail, target y - sin[i]*trail). trail[i] -= 2; below 2 it is
+//       (target x - cos[i]*trail, target y - 4 - sin[i]*trail). trail[i] -= 2; below 2 it is
 //       reset to 0x10 until frame 0x28 and then set to 0xD8F0 (-10000, permanently dead).
 //     - sfx(0x32) once every 5 frames. Ends with 1FFCD + sfx(0x33).
 //   Centre ripple uses sub_1FFFE (+xo/yo); the 16 particles call sub_5EE51 directly (no xo/yo).
@@ -194,13 +208,15 @@ int CombatII::battle_fx_22486(int unit_index, int tx, int ty, int k) {
 
     game_timer_set(5);                                                 // sub_1033B(5)
     for (int si = 0; si < 0x32 && !should_exit_; ++si) {
-        if (si > 0x0A)                                                 // centre ripple (sub_1FFFE)
-            battle_fx_blit_1fffe(fx_clamp_frame(si / 3 + 3, nframes), ex, ey);
         for (int i = 0; i < 16; ++i) {
+            // loc_22520: past frame 0Ah the centre sprite is redrawn before every particle,
+            // so it ends up above particles 0..14 (frame = si/8 + 3).
+            if (si > 0x0A)
+                battle_fx_blit_1fffe(fx_clamp_frame(si / 8 + 3, nframes), ex, ey);
             if (trail[i] <= 0) continue;
             const int r = trail[i];
-            const int px = ex - 4 - (int)kDiamondCos[i] * r;            // `sub edi, 4`
-            const int py = ey - (int)kDiamondSin[i] * r;
+            const int px = ex - (int)kDiamondCos[i] * r;                // x = tx - cos*t
+            const int py = ey - 4 - (int)kDiamondSin[i] * r;            // y = ty - 4 - sin*t
             battle_fx_blit(fx_clamp_frame(i % 3, nframes), px, py);    // sub_5EE51 (no xo/yo)
             trail[i] = (int16_t)(trail[i] - 2);
             if (trail[i] < 2) trail[i] = (si < 0x28) ? (int16_t)0x10 : (int16_t)0xD8F0;
@@ -219,12 +235,13 @@ int CombatII::battle_fx_22486(int unit_index, int tx, int ty, int k) {
 // sub_23882(caster in eax, target tile x in edx, target tile y in bx, (bolt count-1) in cl) -
 //   lbolt.nsp lightning.
 //   1FEA4 "lbolt.nsp" -> 200DE(caster) -> start (10971(x)+0Ch, 10988(y)) -> target via 11DB2/135EB.
-//   sfx(0x32) -> 1033B(2) -> bolt count = cl+1.
+//   sfx(0x32) -> 1033B(2) -> bolt count = cl+2 (the loop runs cx = 0..cl+1).
 //   Per frame: each axis approaches by (target-current)/5, except the facing axis ([63h]),
 //   which moves a fixed +-3 (south y+3, west x-3, north y-3, east x+3 - same table as
 //   sub_22172).
 //   Each bolt draws frame = 499BD(3) + facing*3 at a position jittered by 499BD(5)-2 on both
-//   axes. Ends with 1FFCD once the travel axis is within 6px (or exactly on target).
+//   axes, Y before X. Ends with 1FFCD after 499E4 once the travel axis is within 6px
+//   (strictly less; sub_22172 uses <=).
 int CombatII::battle_fx_23882(int unit_index, int tx, int ty, int k) {
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return 0;
     if (!battle_nsp_load("lbolt.nsp") || !battle_fx_loaded()) return 0;
@@ -241,9 +258,10 @@ int CombatII::battle_fx_23882(int unit_index, int tx, int ty, int k) {
         camera_center_on(cam_tx, cam_ty);
     }
 
-    int x = 0, y = 0;
-    unit_screen_center(caster, x, y);                                  // sub_10971 / sub_10988
-    x += 12;
+    // 23882+17: sub_10971(caster.x) + 0Ch / sub_10988(caster.y), as in sub_22172.
+    int x = ((int)(int8_t)caster.x - cam_tile_x_) * TOWN_TILE_W + cam_fine_x_ +
+            TILE_ANCHOR_X + 0x0C;
+    int y = ((int)(int8_t)caster.y - cam_tile_y_) * TOWN_TILE_H + cam_fine_y_ + TILE_ANCHOR_Y;
 
     int ex = x, ey = y;
     const bool tile_ok = (tx >= 0 && ty >= 0 && tx < (int)map_w_ && ty < (int)map_h_);
@@ -256,7 +274,7 @@ int CombatII::battle_fx_23882(int unit_index, int tx, int ty, int k) {
     }
 
     const int facing = caster.facing & 3;
-    const int bolts = (k & 0xFF) + 1;                                  // mov ah, var_4 / inc ah
+    const int bolts = (k & 0xFF) + 2;                                  // mov ah, var_4 / inc ah; loop <= ax
     sfx(0x32);                                                         // sub_4F4CD(32h)
     game_timer_set(2);                                                 // sub_1033B(2)
     for (int guard = 0; guard < 0x100 && !should_exit_; ++guard) {
@@ -269,16 +287,17 @@ int CombatII::battle_fx_23882(int unit_index, int tx, int ty, int k) {
             default: x = x + 3;  y = y + sy; break;                    // east
         }
         for (int b = 0; b < bolts; ++b) {
+            // loc_239C7: frame = 499BD(3) + facing*3, then the Y jitter, then the X jitter.
             const int f = combat_rand(3) + facing * 3;                 // 499BD(3) + [63h]*3
-            const int px = x + combat_rand(5) - 2;
-            const int py = y + combat_rand(5) - 2;
+            const int py = y + combat_rand(5) - 2;                     // 499BD(5) - 2 (Y)
+            const int px = x + combat_rand(5) - 2;                     // 499BD(5) - 2 (X)
             battle_fx_blit_1fffe(fx_clamp_frame(f, nframes), px, py);
         }
         battle_fx_present_454b3();
+        wait_game_tick();                                              // 499E4 before the end test
         if (x == ex && y == ey) break;
         const bool vertical = (facing == 0 || facing == 2);
-        if (vertical ? (std::abs(y - ey) <= 6) : (std::abs(x - ex) <= 6)) break;
-        wait_game_tick();
+        if (vertical ? (std::abs(y - ey) < 6) : (std::abs(x - ex) < 6)) break;  // jl, not jle
     }
     battle_nsp_release();                                              // sub_1FFCD
     if (battle_trace_)
@@ -292,8 +311,8 @@ int CombatII::battle_fx_23882(int unit_index, int tx, int ty, int k) {
 //   Total frames = cl*32 + 11. Every 5 frames: 5F9E9 (fill the DAC with palette entry 1) ->
 //   499E4 -> 5F9AE (restore the master) -> sfx(0x32).
 //   Particle i is alive only while i*4 < current frame; for progress p (0..11), p < 8 draws
-//   frame p at (x, y) and frame p+8 at the four corners (x+-4p, y+-4p) plus the centre. p then
-//   advances by one. Ends with 1FFCD.
+//   frame p at (x, y) and frame p+8 at (-,-), (+,-), (-,+), (+,+) around it, then the centre.
+//   p then advances by one. Ends with 1FFCD.
 //   Port: 5F9E9 writes palette entry 1 over the whole DAC (a one-tick solid-colour hold) and
 //   5F9AE restores the master; both uploads are reproduced separately below.
 int CombatII::battle_fx_241f7(int unit_index, int tx, int ty, int k) {
@@ -305,13 +324,13 @@ int CombatII::battle_fx_241f7(int unit_index, int tx, int ty, int k) {
 
     int px[16], py[16];
     uint8_t phase[16] = {};
-    {
-        int base_x = 0, base_y = 0;
-        unit_screen_center(caster, base_x, base_y);                     // sub_10971 / sub_10988
-        for (int i = 0; i < 16; ++i) {
-            px[i] = base_x + 12 + kPillarX[i];
-            py[i] = base_y + kPillarY_241f7[i];
-        }
+    for (int i = 0; i < 16; ++i) {
+        // loc_24256: the ±1/±2 offsets are in tiles: 10971(caster.x + X[i]) + 0Ch,
+        // 10988(caster.y + Y[i]).
+        px[i] = ((int)(int8_t)caster.x + kPillarX[i] - cam_tile_x_) * TOWN_TILE_W +
+                cam_fine_x_ + TILE_ANCHOR_X + 0x0C;
+        py[i] = ((int)(int8_t)caster.y + kPillarY_241f7[i] - cam_tile_y_) * TOWN_TILE_H +
+                cam_fine_y_ + TILE_ANCHOR_Y;
     }
     game_timer_set(5);                                                 // sub_1033B(5)
     const int k_plus1 = (k & 0xFF) + 1;                                // inc ah -> dl + 1
@@ -344,9 +363,9 @@ int CombatII::battle_fx_241f7(int unit_index, int tx, int ty, int k) {
             if (p < 8) battle_fx_blit_1fffe(fx_clamp_frame(p, nframes), px[i], py[i]);
             const int q = p * 4;                                       // `shl eax, 2`
             const int f = fx_clamp_frame(p + 8, nframes);
-            battle_fx_blit_1fffe(f, px[i] - q, py[i] - q);
-            battle_fx_blit_1fffe(f, px[i] - q, py[i] + q);
+            battle_fx_blit_1fffe(f, px[i] - q, py[i] - q);   // loc_24344: (-,-), (+,-), (-,+), (+,+)
             battle_fx_blit_1fffe(f, px[i] + q, py[i] - q);
+            battle_fx_blit_1fffe(f, px[i] - q, py[i] + q);
             battle_fx_blit_1fffe(f, px[i] + q, py[i] + q);
             battle_fx_blit_1fffe(f, px[i], py[i]);
             phase[i] = (uint8_t)(p + 1);
@@ -369,7 +388,8 @@ int CombatII::battle_fx_241f7(int unit_index, int tx, int ty, int k) {
 //     - frame < 8  -> particles 0..7 with frames (f, f+8)
 //       frame < 16 -> particles 8..15 with frames (f-8, f)
 //       otherwise  -> particles 0..15 with frames (f%8, f%8+8)
-//       Off-screen positions (x <= -50 or y >= 200) are skipped. Ends with 1FFCD.
+//       Off-screen positions (y <= -50 or y >= 200: both compares are on Y) are skipped.
+//       Ends with 1FFCD.
 //   Port: the 5F9E9 solid fill and the 5F9AE master restore are reproduced separately
 //   (see sub_241F7).
 int CombatII::battle_fx_24466(int unit_index, int tx, int ty, int k) {
@@ -379,13 +399,18 @@ int CombatII::battle_fx_24466(int unit_index, int tx, int ty, int k) {
     const int nframes = battle_fx_frame_count();
     CombatUnitPlacement& caster = units_[(size_t)unit_index];
 
-    int base_x = 0, base_y = 0;
-    unit_screen_center(caster, base_x, base_y);                        // sub_10971 / sub_10988
-    base_x += 12;
+    // loc_244C3: the centre is 10971(caster.x) + 0Ch / 10988(caster.y); the 16 positions add
+    // their table offsets in tiles before the conversion (same as sub_241F7).
+    const int base_x = ((int)(int8_t)caster.x - cam_tile_x_) * TOWN_TILE_W +
+                       cam_fine_x_ + TILE_ANCHOR_X + 0x0C;
+    const int base_y = ((int)(int8_t)caster.y - cam_tile_y_) * TOWN_TILE_H +
+                       cam_fine_y_ + TILE_ANCHOR_Y;
     int px[16], py[16];
     for (int i = 0; i < 16; ++i) {
-        px[i] = base_x + kPillarX[i];
-        py[i] = base_y + kPillarY_24466[i];
+        px[i] = ((int)(int8_t)caster.x + kPillarX[i] - cam_tile_x_) * TOWN_TILE_W +
+                cam_fine_x_ + TILE_ANCHOR_X + 0x0C;
+        py[i] = ((int)(int8_t)caster.y + kPillarY_24466[i] - cam_tile_y_) * TOWN_TILE_H +
+                cam_fine_y_ + TILE_ANCHOR_Y;
     }
     game_timer_set(5);                                                 // sub_1033B(5)
     for (int frame = 0; frame < 0x30 && !should_exit_; ++frame) {
@@ -430,7 +455,7 @@ int CombatII::battle_fx_24466(int unit_index, int tx, int ty, int k) {
         f1 = fx_clamp_frame(f1, nframes);
         f2 = fx_clamp_frame(f2, nframes);
         for (int i = first; i < last; ++i) {
-            if (px[i] <= -50 || py[i] >= 200) continue;                // 0FFFFFFCEh / 0C8h
+            if (py[i] <= -50 || py[i] >= 200) continue;                // both compares are on Y
             battle_fx_blit_1fffe(f1, px[i], py[i]);
             battle_fx_blit_1fffe(f2, px[i], py[i]);
         }

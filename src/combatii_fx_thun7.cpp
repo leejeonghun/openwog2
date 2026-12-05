@@ -14,8 +14,9 @@
 //   frames (sub_592B0) -> sub_44D75 (clear highlights) -> restore poses (sub_12124)
 //   -> sub_5F9AE (restore master palette) -> sub_44D6E(0) -> sub_103A0 (resume
 //   weather tick) -> sub_1FFCD (release the table).
-// Per-frame shake toggles `word ptr dword_BA838` (camera fine x) between 1 and 0xFFFF
-// in sub_58C87/sub_58E95; the port maps it to cam_fine_x_ = +-1 (+-5 in sub_592B0).
+// Per-frame shake toggles `word ptr dword_BA838` (camera fine Y, the value sub_10988 adds)
+// between 1 and 0xFFFF in sub_58C87/sub_58E95; the port maps it to cam_fine_y_ = +-1
+// (+-5 in sub_592B0). cam_fine_x_ (dword_7001C) is not touched by these drivers.
 //
 // Port mapping: sub_1FEA4 -> battle_nsp_load, sub_1FFCD -> battle_nsp_release,
 //   sub_5EFB9 -> battle_fx_blit_clipped (the frame +4/+6 offsets are added at the
@@ -133,14 +134,14 @@ int CombatII::battle_fx_58c87(int unit_index, int tx, int ty, int k) {
         }
         battle_fx_world_dim();                                              // 454B3 + sub_454D5
         draw_particles();
-        cam_fine_x_ = (cam_fine_x_ == 1) ? -1 : 1;                          // toggle dword_BA838
+        cam_fine_y_ = (cam_fine_y_ == 1) ? -1 : 1;                          // toggle dword_BA838
         battle_fx_flush();                                                  // particle frames above the dim
         battle_fx_commit();                                                 // 5E9E8
         wait_game_tick();                                                   // sub_499E4
     }
 
     battle_highlight_clear();                                               // sub_44D75
-    cam_fine_x_ = 0;                                                        // mov word [BA838],0
+    cam_fine_y_ = CAM_FINE_Y_REST;                                          // mov word [BA838],0
     for (int oi : hit) {
         if ((size_t)oi < units_.size()) reset_unit_pose(units_[(size_t)oi]); // sub_12124
     }
@@ -269,14 +270,14 @@ int CombatII::battle_fx_58e95(int unit_index, int tx, int ty, int k) {
             beam_c_y += 8;                                                  // var_2C += 8
             if (combat_rand(3) == 0) sfx(0x34);                             // 499BD(3)
         }
-        cam_fine_x_ = (cam_fine_x_ == 1) ? -1 : 1;                          // loc_59228
+        cam_fine_y_ = (cam_fine_y_ == 1) ? -1 : 1;                          // loc_59228 (dword_BA838)
         battle_fx_flush();                                                  // beams above the dim
         battle_fx_commit();                                                 // 5E9E8
         wait_game_tick();
     }
 
     battle_highlight_clear();                                               // sub_44D75
-    cam_fine_x_ = 0;
+    cam_fine_y_ = CAM_FINE_Y_REST;
     for (int oi : hit) {
         if ((size_t)oi < units_.size()) reset_unit_pose(units_[(size_t)oi]);
     }
@@ -373,7 +374,7 @@ int CombatII::battle_fx_592b0(int unit_index, int tx, int ty, int k) {
                 const MagicFxFrame& fr = magic_frames_[(size_t)f];
                 battle_fx_blit_clipped(f, beam_x + fr.xo, beam_y + fr.yo); // sub_5EFB9
             }
-            cam_fine_x_ = (beam_life % 2 == 0) ? 5 : -5;                    // dword_BA838 = 5/-5
+            cam_fine_y_ = (beam_life % 2 == 0) ? 5 : -5;                    // dword_BA838 = 5/-5
             if (beam_life == 9) {                                           // loc_59569
                 sfx(0x34);                                                  // sub_4F4CD(34h)
                 battle_dim_row0_ = false;                                   // sub_44D6E(0)
@@ -397,7 +398,7 @@ int CombatII::battle_fx_592b0(int unit_index, int tx, int ty, int k) {
             }
             --beam_life;                                                    // dec var_4
         } else {
-            cam_fine_x_ = 0;                                                // xor ecx,ecx
+            cam_fine_y_ = CAM_FINE_Y_REST;                                  // xor ecx,ecx
         }
         battle_fx_flush();                                                  // pillar/debris above the dim
         battle_fx_commit();                                                 // 5E9E8
@@ -405,7 +406,7 @@ int CombatII::battle_fx_592b0(int unit_index, int tx, int ty, int k) {
     }
 
     battle_highlight_clear();                                               // sub_44D75
-    cam_fine_x_ = 0;
+    cam_fine_y_ = CAM_FINE_Y_REST;
     for (int oi : hit) {
         if ((size_t)oi < units_.size()) reset_unit_pose(units_[(size_t)oi]);
     }
