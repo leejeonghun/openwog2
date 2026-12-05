@@ -1428,6 +1428,7 @@ int CombatII::run(const std::string& scenario_param){
     // 0.0 as "set a baseline and wait one period") so the battle begins where the cutscene
     // ended instead of pausing for battle_tick_period_.
     battle_tick_next_us_ = timer_now_us();
+    bool battle_tick_blocked = false;   // previous iteration was in F042E != 0 / 4D674
     while(running && !should_exit_){
         // Test hook: auto-advance closes the viewer right after the cutscene instead of running the
         // battle loop, which keeps scripted verification fast.
@@ -1530,14 +1531,27 @@ int CombatII::run(const std::string& scenario_param){
             // called until the ring closes, in any state. In particular a ring opened while
             // paused (state 2) must not let 19D53 advance 2 -> 3.
             battle_tick_next_us_ = 0.0;
+            battle_tick_blocked = true;
         } else if (battle_state_ != 0) {
             battle_tick_next_us_ = 0.0;                    // do not accumulate missed ticks after resuming
             bret = battle_update();
-        } else if (battle_tick_due()) {
-            // loc_558E2: the original calls sub_19D53 again immediately while no unit is
-            // ready, so one ATB fill finishes inside a single drawn frame. The gate above
-            // only spaces the windows; the window itself must run to completion.
-            bret = battle_update_window();
+            battle_tick_blocked = true;
+        } else {
+            // loc_55828: every branch of sub_5580F falls back to the loop head, so once a
+            // blocking interval ends (turn end via 19F9D(0), Space resume at loc_55B19, ring
+            // close) the very next iteration calls sub_19D53 again. The pacing period only
+            // spaces consecutive idle windows, it must not delay the window that follows a
+            // block.
+            if (battle_tick_blocked) {
+                battle_tick_blocked = false;
+                battle_tick_next_us_ = timer_now_us();
+            }
+            if (battle_tick_due()) {
+                // loc_558E2: the original calls sub_19D53 again immediately while no unit is
+                // ready, so one ATB fill finishes inside a single drawn frame. The gate above
+                // only spaces the windows; the window itself must run to completion.
+                bret = battle_update_window();
+            }
         }
         if (should_exit_) break;
         if (bret == 2 || bret == 3) {
