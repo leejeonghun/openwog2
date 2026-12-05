@@ -298,12 +298,14 @@ int CombatII::battle_fx_58e95(int unit_index, int tx, int ty, int k) {
 //     +-5 by life%2; life 9 -> sub_4F4CD(0x34) plus 100% brightness, life > 2 ->
 //     (life*5+0x3C)%, life == 2 -> 100% plus a dim-table rebuild.
 int CombatII::battle_fx_592b0(int unit_index, int tx, int ty, int k) {
-    (void)k;
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return 0;
     if (!battle_nsp_load("thun73.nsp") || magic_frames_.empty()) return 0;  // sub_1FEA4
     weather_tick_enabled_ = false;                                          // sub_103A8
     camera_center_on(tx, ty);                                               // sub_1124A
-    const int caster_army = battle_effective_army(units_[(size_t)unit_index]);
+    // sub_592B0 passes its third argument to sub_585B1, which does `mov cl, bl` and uses that
+    // byte as the actor army in the sub_1201D hostility test. Both callers (sub_2A75A and
+    // sub_4426D) load it from `[unit+0Bh] sar 18h`, i.e. the caster's effective army.
+    const int ref_army = (int)(int8_t)(uint8_t)k;
 
     std::vector<int> hit;
     for (int cy = cam_tile_y_; cy < cam_tile_y_ + 0x0C; ++cy) {
@@ -311,7 +313,7 @@ int CombatII::battle_fx_592b0(int unit_index, int tx, int ty, int k) {
             const int oi = battle_unit_index_at(cx, cy);                    // sub_11DB2
             if (oi < 0 || (size_t)oi >= units_.size()) continue;
             const auto& o = units_[(size_t)oi];
-            if (!battle_armies_hostile(caster_army, battle_effective_army(o),
+            if (!battle_armies_hostile(ref_army, battle_effective_army(o),
                                        battle_hostility_inverted_)) continue; // sub_1201D
             if (std::find(hit.begin(), hit.end(), oi) == hit.end()) hit.push_back(oi);
         }

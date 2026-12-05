@@ -1336,8 +1336,8 @@ private:
     bool battle_defense_3c4c1(int unit_index);
     // sub_43CF0 (class A1/5C/5D/5B specials): south-facing best column with 3x3 (A1), front + 3x6
     // (5C), diamond r7 (5D), sprites 184 Sea Blizzard / 185..187 Sea Mist (5B). Fills the F0648
-    // equivalent battle_target_list_ and runs battle_resolve_list (1DDF0 dx=1). Unported effects
-    // log.
+    // equivalent battle_target_list_ and runs sub_1DDF0 (dx=1) followed by 1E61D/1EF5C/1ED45;
+    // 5D and 184 interleave their camera/label/SSP between the two halves.
     bool battle_ai_class_special_43cf0(int unit_index);
     bool battle_ai_class_a4_4426d(int unit_index);  // sub_4426D: A4 clone summon/spell
     int battle_ai_40bfa_pick_target(int unit_index, int selected); // sub_40BFA/4088C/409AD target range
@@ -2257,6 +2257,14 @@ private:
     void battle_attack_cancel();                             // 1F738 returned 0 (the caller returns to the ring)
     int  battle_attack_execute(int unit_index);              // late sub_1F738 -> 0/1/2
     int  battle_resolve_list(int attacker_index, bool declare, std::vector<std::pair<int, BattleAttackRoll>>* out, bool apply_1ebfe = false); // sub_1DDF0 (+1E61D/1EBFE/1EF5C/1ED45)
+    // sub_1DDF0 resolves the rolls/damage/45BFB digits; sub_1E61D/1EBFE/1EF5C/1ED45 present
+    // them. sub_43CF0's 5D and 0x184 branches interleave their camera/label/SSP work between
+    // the halves (ASM loc_43FDB/loc_440BA reach loc_43F3C afterwards), so both steps are
+    // exposed separately. battle_resolve_list is the back-to-back form for other callers.
+    int  battle_resolve_1ddf0(int attacker_index, bool declare,
+                              std::vector<std::pair<int, BattleAttackRoll>>* out,
+                              bool apply_1ebfe = false);
+    int  battle_resolve_present(int attacker_index);
     void battle_attack_finish(int unit_index, int ret);      // handles the sub_4D442 id 0 result
     void render_attack_range();                              // sub_44D67(1) range shading
     g2range::Env battle_range_env_make();                    // BattleUnit -> g2range::Env callbacks
@@ -2703,6 +2711,9 @@ private:
         int slot = 0;   // index into battle_dmg_slots_ (unk_F9488/word_F9708)
     };
     std::vector<BattleDamageFx> battle_attack_fx_;
+    // State carried from sub_1DDF0 (battle_resolve_1ddf0) to the deferred sub_1E61D tail.
+    std::vector<std::pair<int, BattleAttackRoll>> battle_pending_rolls_;
+    bool battle_pending_1ebfe_ = false;
     BattleDamageFx battle_attack_fx_prepare(int ti, int slot, int fin); // sub_45BFB entry (without HP/knockback)
     void battle_damage_fx_step_and_draw(std::vector<BattleDamageFx>& fx, int frame,
                                         bool damage_small_font);        // sub_45CCB step + draw

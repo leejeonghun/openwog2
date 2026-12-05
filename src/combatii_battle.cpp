@@ -10708,6 +10708,12 @@ bool CombatII::battle_fx_blast_203cc(int unit_index, int tx, int ty) {
 // SSP for these codes).
 bool CombatII::battle_item_2a75a_fx(int unit_index, int kind, int k, int tx, int ty) {
     const int lv = (k < 0) ? 0 : (k > 2 ? 2 : k);
+    // sub_2A75A loc_2AAFA/2AB1A/2AB44 load ebx = [unit+0Bh] sar 18h (the caster army) for all
+    // three Mega Thunder drivers; the level only selects which one runs. Guarded because this
+    // dispatcher normally leaves the index check to each battle_fx_* callee.
+    const int caster_army =
+        (unit_index >= 0 && (size_t)unit_index < units_.size())
+            ? battle_effective_army(units_[(size_t)unit_index]) : 0;
     switch (kind) {
         case 0:
             if (lv <= 1) {
@@ -10732,13 +10738,13 @@ bool CombatII::battle_item_2a75a_fx(int unit_index, int kind, int k, int tx, int
             // level; only the third sample depends on k.
             battle_ssp_play("thunder3.ssp", 0x32);                      // 4F460(32h)
             battle_ssp_play("bolt1.ssp", 0x33);                         // 4F460(33h)
-            if (lv == 0) return battle_fx_58c87(unit_index, tx, ty, lv) != 0;  // sub_58C87
+            if (lv == 0) return battle_fx_58c87(unit_index, tx, ty, caster_army) != 0; // sub_58C87
             if (lv == 1) {
                 battle_ssp_play("elect.ssp", 0x34);                     // 4F460(34h)
-                return battle_fx_58e95(unit_index, tx, ty, lv) != 0;    // sub_58E95
+                return battle_fx_58e95(unit_index, tx, ty, caster_army) != 0; // sub_58E95
             }
             battle_ssp_play("thunder1.ssp", 0x34);                      // 4F460(34h)
-            return battle_fx_592b0(unit_index, tx, ty, lv) != 0;        // sub_592B0
+            return battle_fx_592b0(unit_index, tx, ty, caster_army) != 0; // sub_592B0
         case 3:
             battle_ssp_play("heal.ssp", 0x32);                          // 2BC05: 4F460(32h)
             battle_ssp_play("cure.ssp", 0x33);                          // 2BC05: 4F460(33h)

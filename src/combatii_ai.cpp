@@ -3228,11 +3228,12 @@ bool CombatII::battle_ai_class_special_43cf0(int unit_index) {
     const int ay = (int)(int8_t)units_[(size_t)unit_index].y;
 
     if (cls == 0xA1) {
-        // sub_1A1DE(dir 0): scan the 9 cells southward from the front cell (y+1) and take the
-        // strict maximum 3x3 hostile count (first wins).
+        // sub_1A1DE(dir 0) seeds sub_1A452(1, dir 0, r = 9) with the front cell (x, y+1). The
+        // loop's first sub_1A552 (ASM 69825) consumes that cell and discards the result, so only
+        // the eight centres (x, y+2)..(x, y+9) are evaluated. Strict maximum, first wins.
         const int fx = ax, fy = ay + 1;
         int best = 0, bx = 0, by = 0;
-        for (int k = 0; k < 9; ++k) {
+        for (int k = 1; k < 9; ++k) {
             const int n = count3(fx, fy + k);
             if (n > best) { best = n; bx = fx; by = fy + k; }
         }
@@ -3277,13 +3278,16 @@ bool CombatII::battle_ai_class_special_43cf0(int unit_index) {
         if (battle_trace_)
             fprintf(stderr, "COMBAT: AI unit=%d class=5D 43CF0 targets=%zu (diamond r7)\n",
                     units_[(size_t)unit_index].id, battle_target_list_.size());
-        battle_resolve_list(unit_index, true, nullptr);                 // 1DDF0
+        // loc_43FDB: sub_1DDF0 runs first; the 1E61D/1EF5C/1ED45 tail (loc_43F3C) only after
+        // the actor camera, label, sub_56BD4 and the camera restore.
+        battle_resolve_1ddf0(unit_index, true, nullptr);        // sub_1DDF0
         camera_center_on(ax, ay);                              // 1124A(actor)
         battle_unit_label(unit_index, "Magma Fire!");            // 48612
         // sub_43CF0 loc_43FDB: sub_56BD4(eax=x, edx=y) after the damage and label.
         battle_fx_56bd4(unit_index, ax, ay, 0);                 // sub_56BD4 (hellfire)
         if (should_exit_) return true;
         camera_center_on(camx, camy);                          // 1124A(cam+6)
+        battle_resolve_present(unit_index);                    // loc_43F3C: 1E61D/1EF5C/1ED45
         return true;
     }
     // 5B (no other class reaches here; sub_44913 dispatches only A1/5C/5D/5B).
@@ -3302,13 +3306,16 @@ bool CombatII::battle_ai_class_special_43cf0(int unit_index) {
         if (battle_trace_)
             fprintf(stderr, "COMBAT: AI unit=%d spr=184 43CF0 targets=%zu (Sea Blizzard)\n",
                     units_[(size_t)unit_index].id, battle_target_list_.size());
-        battle_resolve_list(unit_index, true, nullptr);                 // 1DDF0
+        // loc_440BA: sub_1DDF0, then [64h]=6, the label and sub_57F18; the 1E61D/1EF5C/1ED45
+        // tail runs afterwards with [64h]=0 set just before 1ED45.
+        battle_resolve_1ddf0(unit_index, true, nullptr);        // sub_1DDF0
         units_[(size_t)unit_index].anim_frame = 6;             // [64h]=6
         battle_unit_label(unit_index, "Sea Blizzard");           // 48612
         // sub_43CF0 loc_440BA: sub_57F18(eax=unit) after the damage and label.
         battle_fx_57f18(unit_index, ax, ay, 0);                // sub_57F18 (blizzard)
         if (should_exit_) return true;
         units_[(size_t)unit_index].anim_frame = 0;             // [64h]=0 (before sub_1ED45)
+        battle_resolve_present(unit_index);                    // 1E61D / 1EF5C / 1ED45
         return true;
     }
     if (spr >= 0x185 && spr <= 0x187) {
@@ -3335,15 +3342,24 @@ bool CombatII::battle_ai_class_special_43cf0(int unit_index) {
             // sub_43CF0 loc_44238: F13D8 returned -1, so play 22AF9(x, y, 2) before the chain.
             battle_fx_22af9(unit_index, ax, ay, 2);             // sub_22AF9 (icetypho)
             if (should_exit_) return true;
-            // CC968[0] chain (approximated by effective army, self included) confuse:
+            // dword_CC968 is CC960[1], the effective-army-1 list, and the loop follows the
+            // [+7Bh] chain (list_seq order). The caster's own army is irrelevant here, so an
+            // army-3/4 caster still confuses the player list. Per member:
             // c = clamp(0x1E + lvl_a - lvl_t, 10, 0x46); rand(100) < c sets [1E] = (&F8)|2,
-            // [1F] = 0x64 and calls sub_197AD.
-            const int actor_eff = battle_effective_army(units_[(size_t)unit_index]);
-            const int actor_lvl = (int)units_[(size_t)unit_index].combat_level_2b;
+            // [1F] = 0x64 and calls sub_197AD. No HP test in the original.
+            std::vector<int> confuse_targets;
             for (size_t i = 0; i < units_.size(); ++i) {
-                auto& t = units_[i];
-                if (!t.active || t.hp <= 0) continue;
-                if (battle_effective_army(t) != actor_eff) continue;
+                const auto& t = units_[i];
+                if (!t.active) continue;                       // not linked into CC968
+                if (battle_effective_army(t) != 1) continue;    // dword_CC968 = CC960[1]
+                confuse_targets.push_back((int)i);
+            }
+            std::stable_sort(confuse_targets.begin(), confuse_targets.end(), [&](int a, int b) {
+                return units_[(size_t)a].list_seq < units_[(size_t)b].list_seq;
+            });
+            const int actor_lvl = (int)units_[(size_t)unit_index].combat_level_2b;
+            for (int ti : confuse_targets) {
+                auto& t = units_[(size_t)ti];
                 int c = 0x1E + actor_lvl - (int)t.combat_level_2b;
                 if (c < 10) c = 10;
                 else if (c > 0x46) c = 0x46;
@@ -3351,7 +3367,7 @@ bool CombatII::battle_ai_class_special_43cf0(int unit_index) {
                 if (t.sprite_type >= 0x12C) continue;
                 t.combat_flags_1e = (uint8_t)((t.combat_flags_1e & 0xF8) | 2);
                 t.ail_1f = 0x64;
-                battle_remove_from_ready_queue((int)i);        // sub_197AD
+                battle_remove_from_ready_queue(ti);            // sub_197AD
                 if (battle_trace_)
                     fprintf(stderr, "COMBAT: 43CF0 Sea Mist confuse unit=%d c=%d [1E]|2 [1F]=100 197AD\n",
                             t.id, c);
@@ -3402,9 +3418,12 @@ bool CombatII::battle_ai_class_a4_4426d(int unit_index) {
     bool clone_made = false;
 
     if (spr == 0x19E) {
+        // dword_CC978 = CC960[3], the effective-army-3 list. The original counts every linked
+        // member with [+12h] != 0 and never looks at HP, so a boss in army 4 still counts the
+        // army-3 clones.
         int clones = 0;
         for (const auto& o : units_) {
-            if (o.active && o.item_use_12 != 0 && battle_effective_army(o) == boss_army) ++clones;
+            if (o.active && o.item_use_12 != 0 && battle_effective_army(o) == 3) ++clones;
         }
         int nx = -1;
         const int bx = (int)(int8_t)units_[(size_t)unit_index].x;
@@ -3548,7 +3567,7 @@ bool CombatII::battle_ai_class_a4_4426d(int unit_index) {
             battle_ssp_play("thunder3.ssp", 0x32);                // 4F460(32h)
             battle_ssp_play("bolt1.ssp", 0x33);                   // 4F460(33h)
             battle_ssp_play("thunder1.ssp", 0x34);                // 4F460(34h)
-            battle_fx_592b0(unit_index, 0x11, 0x13, 0);           // sub_592B0(11h,13h)
+            battle_fx_592b0(unit_index, 0x11, 0x13, boss_army);   // sub_592B0(11h,13h,ebx=[+0Eh])
             break;
         case 0x19A:
             spell = "2C863";
@@ -3583,7 +3602,7 @@ bool CombatII::battle_ai_class_a4_4426d(int unit_index) {
                 battle_ssp_play("thunder3.ssp", 0x32);            // 4F460(32h)
                 battle_ssp_play("bolt1.ssp", 0x33);               // 4F460(33h)
                 battle_ssp_play("thunder1.ssp", 0x34);            // 4F460(34h)
-                battle_fx_592b0(unit_index, 0x11, 0x12, 0);       // sub_592B0(11h,12h)
+                battle_fx_592b0(unit_index, 0x11, 0x12, boss_army); // sub_592B0(11h,12h,ebx=[+0Eh])
             } else {
                 spell = "atomic";
                 battle_ssp_play("atomic.ssp", 0x32);              // 4F460(32h)

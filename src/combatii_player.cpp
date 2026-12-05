@@ -446,12 +446,16 @@ int CombatII::battle_attack_execute(int unit_index) {
     return 1;
 }
 
-// ---- sub_1DDF0 + sub_1E61D/1EF5C/1ED45 ----
+// ---- sub_1DDF0 (sub_1E61D/1EF5C/1ED45 deferred) ----
 // Returns 1 normally, -1 when the attacker died after the declaration, -2 when no target is left.
 // declare == false is a counterattack (edx = 0).
-int CombatII::battle_resolve_list(int attacker_index, bool declare,
-                                  std::vector<std::pair<int, BattleAttackRoll>>* out,
-                                  bool apply_1ebfe) {
+// sub_43CF0's 5D/0x184 branches run their camera/label/SSP between sub_1DDF0 and the
+// loc_43F3C tail, so the roll+damage half is separate from the presentation half.
+int CombatII::battle_resolve_1ddf0(int attacker_index, bool declare,
+                                   std::vector<std::pair<int, BattleAttackRoll>>* out,
+                                   bool apply_1ebfe) {
+    battle_pending_rolls_.clear();
+    battle_pending_1ebfe_ = false;
     if (out) out->clear();
     if (attacker_index < 0 || (size_t)attacker_index >= units_.size()) return -1;
     auto alive = [&](int i) {
@@ -530,6 +534,25 @@ int CombatII::battle_resolve_list(int attacker_index, bool declare,
         }
     }
 
+    battle_pending_rolls_ = rolls;
+    battle_pending_1ebfe_ = apply_1ebfe;
+    if (out) *out = rolls;
+    return 1;
+}
+
+// sub_1E61D + sub_1EBFE + sub_1EF5C + sub_1ED45 using the state battle_resolve_1ddf0 stored.
+// Runs even when the 1DDF0 half returned -1/-2 (sub_43CF0 only skips the tail on -2 and its
+// 5D/0x184 branches never test the return value); the roll list is then empty.
+int CombatII::battle_resolve_present(int attacker_index) {
+    const std::vector<std::pair<int, BattleAttackRoll>> rolls = battle_pending_rolls_;
+    const bool apply_1ebfe = battle_pending_1ebfe_;
+    battle_pending_rolls_.clear();
+    battle_pending_1ebfe_ = false;
+    if (attacker_index < 0 || (size_t)attacker_index >= units_.size()) return 1;
+    // sub_1E61D reads the latched word dword_F0B8A+2; the hit kind always comes from there, so
+    // the deferred tail uses the same value even after the caller's presentation work.
+    const int hit_kind = battle_f0b8a2_;
+
     // sub_1E61D: attack presentation for all targets; the result lands in word_F0430 per target.
     // dword_F0B8A+2 = sub_1D6B1 hit_kind (0/1/2, 1DEA7) is passed to 1E2EA and the wind-up motion.
     VmEvent attack;
@@ -561,8 +584,16 @@ int CombatII::battle_resolve_list(int attacker_index, bool declare,
         }
         if (should_exit_) return 1;
     }
-    if (out) *out = rolls;
     return 1;
+}
+
+// sub_1DDF0 immediately followed by the presentation (all callers except sub_43CF0 5D/0x184).
+int CombatII::battle_resolve_list(int attacker_index, bool declare,
+                                  std::vector<std::pair<int, BattleAttackRoll>>* out,
+                                  bool apply_1ebfe) {
+    const int r = battle_resolve_1ddf0(attacker_index, declare, out, apply_1ebfe);
+    if (r <= 0) return r;
+    return battle_resolve_present(attacker_index);
 }
 
 // ---- sub_1EF9A (counterattack) ----
