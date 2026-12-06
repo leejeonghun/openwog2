@@ -2097,12 +2097,12 @@ int CombatII::battle_ai_flee_3ef12(int unit_index, int radius, int diff_budget,
 // Branch-only walk tail of sub_40295 (loc_405CA..loc_4084E).
 // On di == 1 (sub_3E739/sub_3EF12 success) it uses the sub_15523 route plus the
 // sub_1620A walk; with use_wave it runs the full sub_1419C/sub_1499C/sub_15342/
-// sub_15523/sub_14FA4 pipeline. After sub_12124/sub_11E04/sub_45559 (after_move and
-// occupancy here), loc_407F3 recomputes S = var_18*4 - sub_13CBD(arrival cell), clears
-// [57h]/[7F]/[81h] through sub_3C993 and subtracts (S>>2)*10 + var_4 from the shared
-// gauge. sub_167C9 (var_4 = 10 + 30n) and sub_13F8A (diffusion clear) only matter when
-// the original loop resumes, so the port drops them: one action per turn, with no
-// sub_4016A re-check and no extra movement.
+// sub_15523/sub_14FA4 pipeline. The walk itself is forwarded to battle_ai_wc1_walk_to so
+// the tail keeps the original order: sub_1620A/sub_12124, then loc_407F3/
+// S = var_18*4 - sub_13CBD(arrival cell), [57h]/[7F]/[81h] through sub_3C993 and the
+// (S>>2)*10 + var_4 gauge expense, sub_167C9, and only then sub_5401B/sub_17310. The
+// di==1 single-action approximation still drops sub_13F8A and the loop resume: one action
+// per turn, with no sub_4016A re-check and no extra movement.
 bool CombatII::battle_ai_wc1_branch_walk(int unit_index, int dest_x, int dest_y, int facing,
                                          int settle_budget, int var_4, int ref_hx, int ref_hy,
                                          bool use_wave, int* out_fail, bool keep_facing,
@@ -2114,39 +2114,9 @@ bool CombatII::battle_ai_wc1_branch_walk(int unit_index, int dest_x, int dest_y,
     const int actor_x = (int)(int8_t)units_[(size_t)unit_index].x;
     const int actor_y = (int)(int8_t)units_[(size_t)unit_index].y;
     const int mobility = battle_ai_mobility_selector(units_[(size_t)unit_index]);
-    // Settlement uses the diffusion as it stood before walking (start of the sub_15523
-    // route). In the original that is the sub_14032/sub_143F3 rebuild at sub_3E739
-    // phase E and at the end of sub_3EF12, so rebuild it here and undo only the
-    // start-cell refresh.
-    std::vector<int> settle_grid = battle_ai_build_diffusion(unit_index, settle_budget);
-    const int start_idx = actor_y * (int)map_w_ + actor_x;
-    if (!settle_grid.empty() && start_idx >= 0 && (size_t)start_idx < settle_grid.size())
-        settle_grid[(size_t)start_idx] -= 1;
-    if (!battle_ai_wc1_walk_to(unit_index, actor_id, actor_x, actor_y, mobility,
-                               dest_x, dest_y, ref_hx, ref_hy, facing, use_wave, keep_facing,
-                               out_fail, settle_empty_route && !settle_grid.empty()))
-        return false;
-    if (should_exit_ || unit_index < 0 || (size_t)unit_index >= units_.size() ||
-        !units_[(size_t)unit_index].active || units_[(size_t)unit_index].id != actor_id)
-        return false;
-    const int now_x = (int)(int8_t)units_[(size_t)unit_index].x;
-    const int now_y = (int)(int8_t)units_[(size_t)unit_index].y;
-    int arrive = -128; // sub_13CBD OOB
-    if (now_x >= 0 && now_y >= 0 && now_x < (int)map_w_ && now_y < (int)map_h_ &&
-        !settle_grid.empty())
-        arrive = settle_grid[(size_t)now_y * (size_t)map_w_ + (size_t)now_x];
-    const int s = settle_budget - arrive;                 // `sub ebx,eax` (word)
-    const int charge = ((s >> 2) * 10) + var_4;           // `sar eax,0x12` equivalent
-    auto& u = units_[(size_t)unit_index];
-    u.combat_acc57 = 0; // sub_3C993: [57h]=0
-    u.ai_field_7f = 0;  // [7F]=0
-    u.ai_field_81 = 0;  // [81]=0
-    battle_tp_consume(charge > 0 ? charge : 0); // sub_1A0C6 (clamped at 0)
-    if (battle_trace_)
-        fprintf(stderr, "COMBAT: AI unit=%d branch walk settle S=%d charge=%d shared_gauge=%d (sub_40295 loc_407F3 sub_3C993; sub_167C9 var_4=%d dropped, loop not resumed)\n",
-                actor_id, s, charge, battle_tp(), var_4);
-    battle_ai_var4_ = battle_ai_167c9(unit_index); // sub_167C9 -> var_4, the next budget denominator
-    return true;
+    return battle_ai_wc1_walk_to(unit_index, actor_id, actor_x, actor_y, mobility,
+                                 dest_x, dest_y, ref_hx, ref_hy, settle_budget, var_4, facing,
+                                 use_wave, keep_facing, out_fail, settle_empty_route);
 }
 
 // ==== sub_40295 jump table k = 2/3/4/6 ====
@@ -3041,10 +3011,45 @@ bool CombatII::battle_ai_dispatch_plus6c(int unit_index, int watch_state) {
 
 bool CombatII::battle_ai_wc1_walk_to(int unit_index, int actor_id, int actor_x, int actor_y,
                                      int mobility, int dest_x, int dest_y,
-                                     int ref_hx, int ref_hy, int attack_facing, bool use_wave,
-                                     bool keep_facing, int* out_fail, bool settle_empty_route) {
+                                     int ref_hx, int ref_hy, int settle_budget, int var_4,
+                                     int attack_facing, bool use_wave, bool keep_facing,
+                                     int* out_fail, bool settle_empty_route) {
     if (out_fail) *out_fail = 0;
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return false;
+    // Settlement uses the diffusion as it stood before walking (start of the sub_15523
+    // route). In the original that is the sub_14032/sub_143F3 rebuild at sub_3E739
+    // phase E and at the end of sub_3EF12, so rebuild it here and undo only the
+    // start-cell refresh.
+    std::vector<int> settle_grid = battle_ai_build_diffusion(unit_index, settle_budget);
+    const int settle_start = actor_y * (int)map_w_ + actor_x;
+    if (!settle_grid.empty() && settle_start >= 0 &&
+        (size_t)settle_start < settle_grid.size())
+        settle_grid[(size_t)settle_start] -= 1;
+    // sub_3C993 and sub_167C9 run before sub_5401B/sub_17310 (loc_407BF/loc_437D7/
+    // loc_43B51/loc_4142F), so the TP expense and the [57h]/[7F]/[81h] reset survive a
+    // trigger or terrain exit. A zero step reads the start cell, where the diffusion still
+    // holds the full budget.
+    auto settle = [&]() {
+        if (should_exit_ || unit_index < 0 || (size_t)unit_index >= units_.size()) return;
+        auto& su = units_[(size_t)unit_index];
+        if (!su.active || su.id != actor_id) return;
+        const int now_x = (int)(int8_t)su.x;
+        const int now_y = (int)(int8_t)su.y;
+        int arrive = -128; // sub_13CBD OOB
+        if (now_x >= 0 && now_y >= 0 && now_x < (int)map_w_ && now_y < (int)map_h_ &&
+            !settle_grid.empty())
+            arrive = settle_grid[(size_t)now_y * (size_t)map_w_ + (size_t)now_x];
+        const int s = settle_budget - arrive;                 // `sub ebx,eax` (word)
+        const int charge = ((s >> 2) * 10) + var_4;           // `sar eax,0x12` equivalent
+        su.combat_acc57 = 0; // sub_3C993: [57h]=0
+        su.ai_field_7f = 0;  // [7F]=0
+        su.ai_field_81 = 0;  // [81]=0
+        battle_tp_consume(charge > 0 ? charge : 0); // sub_1A0C6 (clamped at 0)
+        if (battle_trace_)
+            fprintf(stderr, "COMBAT: AI unit=%d branch walk settle S=%d charge=%d shared_gauge=%d (sub_40295 loc_407F3 sub_3C993; sub_167C9 var_4=%d dropped, loop not resumed)\n",
+                    actor_id, s, charge, battle_tp(), var_4);
+        battle_ai_var4_ = battle_ai_167c9(unit_index); // sub_167C9 -> var_4, the next budget denominator
+    };
     // sub_15523 zero step (dest == current): change facing without moving; no trigger.
     if (dest_x == actor_x && dest_y == actor_y) {
         if (attack_facing >= 0 && attack_facing < 4) {
@@ -3052,6 +3057,8 @@ bool CombatII::battle_ai_wc1_walk_to(int unit_index, int actor_id, int actor_x, 
             if (battle_trace_)
                 fprintf(stderr, "COMBAT: AI weapon_class=1 unit=%d zero-step facing to %d (sub_15523 returns 2; sub_1620A writes passed facing)\n",
                         actor_id, attack_facing);
+            reset_unit_pose(units_[(size_t)unit_index]); // sub_12124
+            settle();
             return true;
         }
         return false;
@@ -3075,19 +3082,21 @@ bool CombatII::battle_ai_wc1_walk_to(int unit_index, int actor_id, int actor_x, 
                     actor_id, dest_x, dest_y, budget,
                     settle_empty_route ? "settling on the current tile (di==1 tail)"
                                        : "no movement");
-        if (!settle_empty_route) return false;
+        if (!settle_empty_route || settle_grid.empty()) return false;
         // sub_43526 loc_437BC / sub_438AE loc_43B36 ignore sub_15523's result. sub_1620A
-        // still writes the facing, sub_12124 resets the pose, and the 5401B/17310 tail runs
-        // before the caller's sub_3C993 settlement with the unit on its current tile.
+        // still writes the facing, sub_12124 resets the pose, and sub_3C993/sub_167C9 settle
+        // on the current tile before the 5401B/17310 tail.
         if (attack_facing >= 0 && attack_facing < 4)
             units_[(size_t)unit_index].facing = (int8_t)attack_facing;
         reset_unit_pose(units_[(size_t)unit_index]);                   // sub_12124
+        settle();
     } else {
         if (battle_trace_)
             fprintf(stderr, "COMBAT: AI weapon_class=1 unit=%d walks %zu step(s) to=(%d,%d) toward hostile (%d,%d) facing=%d budget=%d cost=%d (15523 route + 14FA4 truncation)\n",
                     actor_id, walk_path.size() - 1, dest_x, dest_y, ref_hx, ref_hy, attack_facing,
                     budget, walk_cost);
         if (!battle_ai_play_walk(unit_index, walk_path, walk_facing)) return false;
+        settle();
     }
     battle_after_move(unit_index);
     if (should_exit_ || unit_index < 0 || (size_t)unit_index >= units_.size() ||

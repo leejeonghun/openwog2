@@ -1617,20 +1617,22 @@ private:
     // Shared walk tail of the WC1 approach: builds a sub_15523 route (including the
     // 1419C/1499C/15342 pipeline when use_wave is set), lets sub_14FA4 fix the destination and
     // facing through E8/165C2/buckets/rediamond, and walks with sub_1620A. use_wave=false (the
-    // di==1 selection path) uses the 15523 route alone. After moving it fires the trigger once
-    // and keeps the latch. attack_facing >= 0 uses that facing like sub_1620A does (a facing
-    // returned by 14FA4 takes priority unless keep_facing is set), and dest == actor only
-    // updates the facing through a zero-step turn. out_fail mirrors
-    // battle_ai_route_walk_path (0 = moved, 1 = 1499C/15342 silent end, 2 = sub_13B37 empty
-    // route). settle_empty_route reproduces the mage di==1 tail (sub_43526 loc_437BC /
+    // di==1 selection path) uses the 15523 route alone. The tail follows the original order:
+    // sub_1620A/sub_12124, then sub_3C993 + sub_167C9 on the arrival cell, then the sub_5401B
+    // trigger, sub_17310 terrain and the occupancy latch. attack_facing >= 0 uses that facing
+    // like sub_1620A does (a facing returned by 14FA4 takes priority unless keep_facing is
+    // set), and dest == actor only updates the facing through a zero-step turn. out_fail
+    // mirrors battle_ai_route_walk_path (0 = moved, 1 = 1499C/15342 silent end, 2 = sub_13B37
+    // empty route). settle_empty_route reproduces the mage di==1 tail (sub_43526 loc_437BC /
     // sub_438AE loc_43B36): sub_15523's failure is ignored, so sub_1620A writes the facing,
-    // sub_12124 resets the pose and the 5401B/17310 tail runs before the sub_3C993 settlement
-    // on the current tile. true when it moved or turned.
+    // sub_12124 resets the pose, and the sub_3C993 settlement still runs on the current tile.
+    // settle_budget/var_4 are the caller's settlement pair (S = budget - E8[arrival] and
+    // charge = (S>>2)*10 + var_4). true when it moved or turned.
     bool battle_ai_wc1_walk_to(int unit_index, int actor_id, int actor_x, int actor_y,
                                int mobility, int dest_x, int dest_y, int ref_hx, int ref_hy,
-                               int attack_facing = -1, bool use_wave = false,
-                               bool keep_facing = false, int* out_fail = nullptr,
-                               bool settle_empty_route = false);
+                               int settle_budget, int var_4, int attack_facing = -1,
+                               bool use_wave = false, bool keep_facing = false,
+                               int* out_fail = nullptr, bool settle_empty_route = false);
     // Tests whether a tile is occupied by a hostile, using the sub_11DB2 approximation and the
     // effective-army hostility rule. sub_3E65E/sub_3DF3B do not test the [+14h] flying gate, so
     // neither does this. The self tile is excluded because a unit cannot be its own target.
@@ -1693,12 +1695,14 @@ private:
     // -1 = failure.
     int battle_ai_flee_3ef12(int unit_index, int radius, int diff_budget,
                              int& out_dx, int& out_dy, int& out_facing) const;
-    // Branch-only walk tail of sub_40295 loc_405CA..loc_4084E. Walks the 15523 route with 1620A
-    // (BFS approximation in the port), fires the trigger once, then reads E8F46 at the arrival
-    // cell from the clean diffusion laid down before the walk (settle_budget = var_18*4) to get
-    // S = budget - E8F46[arrival]; sub_3C993 clears [57h]/[7Fh]/[81h] and the shared gauge loses
-    // (S>>2)*10 + var_4. 5401B/17310 are reproduced by battle_after_move/battle_terrain_17310 and
-    // sub_167C9 is dropped as a loop-local value (the di==1 single-action approximation).
+    // Branch-only walk tail of sub_40295 loc_405CA..loc_4084E. Forwards to
+    // battle_ai_wc1_walk_to, which walks the 15523 route with 1620A (BFS approximation in the
+    // port) and then settles in the original tail order: E8F46 is read at the arrival cell from
+    // the clean diffusion laid down before the walk (settle_budget = var_18*4), sub_3C993
+    // clears [57h]/[7Fh]/[81h] and takes (S>>2)*10 + var_4 off the shared gauge, sub_167C9
+    // refreshes var_4, and only then do 5401B/17310 run through
+    // battle_after_move/battle_terrain_17310. The di==1 single-action approximation drops
+    // sub_13F8A and the loop resume.
     // use_wave selects the 14FA4 pipeline; false is the di==1 tail (sub_15523 alone) and true
     // is the wander tail (loc_406DB / loc_4372B / loc_43A9A). out_fail is forwarded from
     // battle_ai_route_walk_path. settle_empty_route is the mage di==1 exception: sub_43526
