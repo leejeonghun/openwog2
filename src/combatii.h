@@ -1622,11 +1622,15 @@ private:
     // returned by 14FA4 takes priority unless keep_facing is set), and dest == actor only
     // updates the facing through a zero-step turn. out_fail mirrors
     // battle_ai_route_walk_path (0 = moved, 1 = 1499C/15342 silent end, 2 = sub_13B37 empty
-    // route). true when it moved or turned.
+    // route). settle_empty_route reproduces the mage di==1 tail (sub_43526 loc_437BC /
+    // sub_438AE loc_43B36): sub_15523's failure is ignored, so sub_1620A writes the facing,
+    // sub_12124 resets the pose and the 5401B/17310 tail runs before the sub_3C993 settlement
+    // on the current tile. true when it moved or turned.
     bool battle_ai_wc1_walk_to(int unit_index, int actor_id, int actor_x, int actor_y,
                                int mobility, int dest_x, int dest_y, int ref_hx, int ref_hy,
                                int attack_facing = -1, bool use_wave = false,
-                               bool keep_facing = false, int* out_fail = nullptr);
+                               bool keep_facing = false, int* out_fail = nullptr,
+                               bool settle_empty_route = false);
     // Tests whether a tile is occupied by a hostile, using the sub_11DB2 approximation and the
     // effective-army hostility rule. sub_3E65E/sub_3DF3B do not test the [+14h] flying gate, so
     // neither does this. The self tile is excluded because a unit cannot be its own target.
@@ -1697,11 +1701,15 @@ private:
     // sub_167C9 is dropped as a loop-local value (the di==1 single-action approximation).
     // use_wave selects the 14FA4 pipeline; false is the di==1 tail (sub_15523 alone) and true
     // is the wander tail (loc_406DB / loc_4372B / loc_43A9A). out_fail is forwarded from
-    // battle_ai_route_walk_path so the mage loop can turn the empty-route case into di = -2.
+    // battle_ai_route_walk_path. settle_empty_route is the mage di==1 exception: sub_43526
+    // loc_437BC / sub_438AE loc_43B36 ignore sub_15523's result and still run 1620A and the
+    // sub_3C993 settlement, whereas the wander tail maps an empty route to di = -2 through
+    // sub_13B37.
     bool battle_ai_wc1_branch_walk(int unit_index, int dest_x, int dest_y, int facing,
                                    int settle_budget, int var_4,
                                    int ref_hx, int ref_hy, bool use_wave = false,
-                                   int* out_fail = nullptr, bool keep_facing = false);
+                                   int* out_fail = nullptr, bool keep_facing = false,
+                                   bool settle_empty_route = false);
     // Runs jump-table entries k=1 (sub_3E739) and k=5 (sub_3EF12) of sub_40295 loc_40470,
     // including the turn cost. false when [+6Ch] is neither 1 nor 5. Requires watch_state <= 0
     // (the caller routes a first sub_3E18B result > 0 to the home path). When the

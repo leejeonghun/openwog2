@@ -1309,14 +1309,17 @@ bool CombatII::battle_ai_mage_turn(int ui, int type) {
         if (ref_x < 0 || ref_y < 0) { ref_x = dx; ref_y = dy; }  // 43526 tail always has a valid ref
         battle_ai_budget_override_ = S * 4;
         int fail = 0;
+        // The di==1 tail ignores sub_15523's result and still settles through 1620A/3C993
+        // (settle_empty_route); the wander tail turns an empty route into di = -2.
         const bool r = battle_ai_wc1_branch_walk(ui, dx, dy, facing, S * 4, T, ref_x, ref_y,
-                                                 wander, &fail, keep_facing);
+                                                 wander, &fail, keep_facing, !wander);
         battle_ai_budget_override_ = -1;
         if (!alive()) return Mv::Exit;
         if (!r) {
             // sub_13B37 != 0 (empty route) is loc_43721 / loc_43A90 -> di = -2. The other
             // failures (1499C+15342, 5401B, 17310) are the silent loc_438A6 exit. The di==1
-            // tail does not call 13B37 at all.
+            // tail does not call 13B37: its 15523 failure is settled by settle_empty_route,
+            // so a false here is a post-tail exit.
             return (wander && fail == 2) ? Mv::Stay : Mv::Exit;
         }
         T = battle_move_again_threshold(ui);                      // sub_167C9

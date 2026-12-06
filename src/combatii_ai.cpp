@@ -2105,7 +2105,8 @@ int CombatII::battle_ai_flee_3ef12(int unit_index, int radius, int diff_budget,
 // sub_4016A re-check and no extra movement.
 bool CombatII::battle_ai_wc1_branch_walk(int unit_index, int dest_x, int dest_y, int facing,
                                          int settle_budget, int var_4, int ref_hx, int ref_hy,
-                                         bool use_wave, int* out_fail, bool keep_facing) {
+                                         bool use_wave, int* out_fail, bool keep_facing,
+                                         bool settle_empty_route) {
     if (out_fail) *out_fail = 0;
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return false;
     if (map_w_ == 0 || map_h_ == 0) return false;
@@ -2123,7 +2124,7 @@ bool CombatII::battle_ai_wc1_branch_walk(int unit_index, int dest_x, int dest_y,
         settle_grid[(size_t)start_idx] -= 1;
     if (!battle_ai_wc1_walk_to(unit_index, actor_id, actor_x, actor_y, mobility,
                                dest_x, dest_y, ref_hx, ref_hy, facing, use_wave, keep_facing,
-                               out_fail))
+                               out_fail, settle_empty_route && !settle_grid.empty()))
         return false;
     if (should_exit_ || unit_index < 0 || (size_t)unit_index >= units_.size() ||
         !units_[(size_t)unit_index].active || units_[(size_t)unit_index].id != actor_id)
@@ -3041,7 +3042,7 @@ bool CombatII::battle_ai_dispatch_plus6c(int unit_index, int watch_state) {
 bool CombatII::battle_ai_wc1_walk_to(int unit_index, int actor_id, int actor_x, int actor_y,
                                      int mobility, int dest_x, int dest_y,
                                      int ref_hx, int ref_hy, int attack_facing, bool use_wave,
-                                     bool keep_facing, int* out_fail) {
+                                     bool keep_facing, int* out_fail, bool settle_empty_route) {
     if (out_fail) *out_fail = 0;
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return false;
     // sub_15523 zero step (dest == current): change facing without moving; no trigger.
@@ -3070,15 +3071,24 @@ bool CombatII::battle_ai_wc1_walk_to(int unit_index, int actor_id, int actor_x, 
                                    &route_fail, keep_facing)) {
         if (out_fail) *out_fail = route_fail;
         if (battle_trace_)
-            fprintf(stderr, "COMBAT: AI weapon_class=1 unit=%d no 15523 route to pursuit dest (%d,%d) budget=%d, no movement\n",
-                    actor_id, dest_x, dest_y, budget);
-        return false;
+            fprintf(stderr, "COMBAT: AI weapon_class=1 unit=%d no 15523 route to pursuit dest (%d,%d) budget=%d, %s\n",
+                    actor_id, dest_x, dest_y, budget,
+                    settle_empty_route ? "settling on the current tile (di==1 tail)"
+                                       : "no movement");
+        if (!settle_empty_route) return false;
+        // sub_43526 loc_437BC / sub_438AE loc_43B36 ignore sub_15523's result. sub_1620A
+        // still writes the facing, sub_12124 resets the pose, and the 5401B/17310 tail runs
+        // before the caller's sub_3C993 settlement with the unit on its current tile.
+        if (attack_facing >= 0 && attack_facing < 4)
+            units_[(size_t)unit_index].facing = (int8_t)attack_facing;
+        reset_unit_pose(units_[(size_t)unit_index]);                   // sub_12124
+    } else {
+        if (battle_trace_)
+            fprintf(stderr, "COMBAT: AI weapon_class=1 unit=%d walks %zu step(s) to=(%d,%d) toward hostile (%d,%d) facing=%d budget=%d cost=%d (15523 route + 14FA4 truncation)\n",
+                    actor_id, walk_path.size() - 1, dest_x, dest_y, ref_hx, ref_hy, attack_facing,
+                    budget, walk_cost);
+        if (!battle_ai_play_walk(unit_index, walk_path, walk_facing)) return false;
     }
-    if (battle_trace_)
-        fprintf(stderr, "COMBAT: AI weapon_class=1 unit=%d walks %zu step(s) to=(%d,%d) toward hostile (%d,%d) facing=%d budget=%d cost=%d (15523 route + 14FA4 truncation)\n",
-                actor_id, walk_path.size() - 1, dest_x, dest_y, ref_hx, ref_hy, attack_facing,
-                budget, walk_cost);
-    if (!battle_ai_play_walk(unit_index, walk_path, walk_facing)) return false;
     battle_after_move(unit_index);
     if (should_exit_ || unit_index < 0 || (size_t)unit_index >= units_.size() ||
         !units_[(size_t)unit_index].active || units_[(size_t)unit_index].id != actor_id)
