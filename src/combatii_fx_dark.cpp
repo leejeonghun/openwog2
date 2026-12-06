@@ -29,8 +29,8 @@
 // .w .h .xo .yo .flat.
 
 // ---- sub_26C9A: Death (q1 58) ----
-//   eax/edx = target screen coordinates in 16.16, filled in by the caller through 135EB. 11DB2
-//   finds the unit on that tile, 135EB computes its centre and death.nsp is loaded. Then:
+//   eax/edx = target tile. 1124A centres the camera on it, 11DB2 finds the unit on that tile,
+//   135EB computes its centre and death.nsp is loaded. Then:
 //     44D6E(1) dims the map and two passes run (di = 0, 1):
 //       - 5FD1C brightens the palette from 0 to 0x64 in steps of 0x14 (5 steps), presenting one
 //         frame with 45559 after each step
@@ -50,6 +50,9 @@ int CombatII::battle_fx_26c9a(int unit_index, int tx, int ty, int k) {
         victim = battle_unit_index_at(tx, ty);
     if (victim < 0 || (size_t)victim >= units_.size()) victim = unit_index;
     if (victim < 0 || (size_t)victim >= units_.size()) return 0;
+    // sub_1124A(eax=tx, edx=ty) runs before sub_11DB2/sub_135EB, so the centre below is
+    // computed against the moved camera (ASM 31711-31723).
+    camera_center_on(tx, ty);                                      // sub_1124A
     if (!battle_nsp_load("death.nsp") || magic_frames_.empty()) return 0;
 
     int cx = 0, cy = 0;

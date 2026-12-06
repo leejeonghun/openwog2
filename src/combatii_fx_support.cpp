@@ -28,10 +28,11 @@
 namespace {
 
 // Circle split into ten steps: the original uses ten angles of 0x40 (64) and divides by
-// flt_77269 to get radians. 0x280 (640) is one full turn, so 640/(2*pi) = 101.859.
-constexpr double kAngleDiv = 101.859;
-constexpr int    kAngleMax = 0x280;      // 640 = 2*pi
-constexpr int    kAngleStep = 0x40;      // 64 = 36 deg
+// flt_77269 to get radians. The EXE stores 100.0f at 0x77269, 0x7727A and 0x7727E, so one
+// turn (0x280 = 640) is 6.4 rad = 366.7deg; the ring keeps the original's last-point gap.
+constexpr double kAngleDiv = 100.0;
+constexpr int    kAngleMax = 0x280;      // 640 = 6.4 rad: the original's wrap threshold
+constexpr int    kAngleStep = 0x40;      // 64 = 0.64 rad = 36.67 deg at kAngleDiv 100
 
 // Unit-circle coordinates for angle i*0x40 (original: fild angle; fdiv flt_77269; fcos/fsin).
 inline void ring_point(int angle, int radius, int cx, int cy, int& px, int& py) {
