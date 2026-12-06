@@ -416,8 +416,11 @@ int CombatII::battle_ai_3ffd4(int unit_index) {
         if (tp != s16(u.combat_value_54)) return 0;
         if (s16((int)u.combat_acc57) < 0x1F4) u.combat_acc57 = (uint16_t)(u.combat_acc57 + 0x14);
         u.ai_field_81 = (uint8_t)(var4 + 1);
-        battle_ai_3c993(unit_index, tp);  // 3C993 clears [81h], so rewrite it below
-        units_[(size_t)unit_index].ai_field_81 = (uint8_t)(var4 + 1);
+        // sub_3C993 zeroes [57h], [7Fh] and [81h] and consumes the TP (ASM 59617..59624), so
+        // the pending weapon index is gone when the routine returns 2. Re-writing it would
+        // make the next turn take the [81h] != 0 path in sub_3F321 instead of drawing a new
+        // weapon.
+        battle_ai_3c993(unit_index, tp);
         return 2;
     }
     CombatUnitPlacement& u3 = units_[(size_t)unit_index];
@@ -455,7 +458,9 @@ int CombatII::battle_ai_4016a(int unit_index, bool allow_scan) {
         return st;  // -1
     }
     // loc_401C0: 1D124 threat scan -> TP >= 0x28 and [6Dh] != 4 -> 1124A -> 3F4A1 -> 1F738.
-    if (units_[(size_t)unit_index].sprite_type < 0 || !allow_scan) return -1;
+    // sub_4016A tests no [61h] (sprite type); allow_scan is a port-only switch and the only
+    // caller passes true.
+    if (!allow_scan) return -1;
     if (battle_range_collect(unit_index) <= 0) return -1;
     if (battle_tp() < 0x28) return -1;
     if (units_[(size_t)unit_index].ai_field_6d == 4) return -1;

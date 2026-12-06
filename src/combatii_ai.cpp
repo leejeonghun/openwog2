@@ -2105,7 +2105,8 @@ int CombatII::battle_ai_flee_3ef12(int unit_index, int radius, int diff_budget,
 // sub_4016A re-check and no extra movement.
 bool CombatII::battle_ai_wc1_branch_walk(int unit_index, int dest_x, int dest_y, int facing,
                                          int settle_budget, int var_4, int ref_hx, int ref_hy,
-                                         bool use_wave) {
+                                         bool use_wave, int* out_fail, bool keep_facing) {
+    if (out_fail) *out_fail = 0;
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return false;
     if (map_w_ == 0 || map_h_ == 0) return false;
     const int actor_id = units_[(size_t)unit_index].id;
@@ -2121,7 +2122,8 @@ bool CombatII::battle_ai_wc1_branch_walk(int unit_index, int dest_x, int dest_y,
     if (!settle_grid.empty() && start_idx >= 0 && (size_t)start_idx < settle_grid.size())
         settle_grid[(size_t)start_idx] -= 1;
     if (!battle_ai_wc1_walk_to(unit_index, actor_id, actor_x, actor_y, mobility,
-                               dest_x, dest_y, ref_hx, ref_hy, facing, use_wave))
+                               dest_x, dest_y, ref_hx, ref_hy, facing, use_wave, keep_facing,
+                               out_fail))
         return false;
     if (should_exit_ || unit_index < 0 || (size_t)unit_index >= units_.size() ||
         !units_[(size_t)unit_index].active || units_[(size_t)unit_index].id != actor_id)
@@ -3038,7 +3040,9 @@ bool CombatII::battle_ai_dispatch_plus6c(int unit_index, int watch_state) {
 
 bool CombatII::battle_ai_wc1_walk_to(int unit_index, int actor_id, int actor_x, int actor_y,
                                      int mobility, int dest_x, int dest_y,
-                                     int ref_hx, int ref_hy, int attack_facing, bool use_wave) {
+                                     int ref_hx, int ref_hy, int attack_facing, bool use_wave,
+                                     bool keep_facing, int* out_fail) {
+    if (out_fail) *out_fail = 0;
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return false;
     // sub_15523 zero step (dest == current): change facing without moving; no trigger.
     if (dest_x == actor_x && dest_y == actor_y) {
@@ -3060,8 +3064,11 @@ bool CombatII::battle_ai_wc1_walk_to(int unit_index, int actor_id, int actor_x, 
     std::vector<std::pair<int,int>> walk_path;
     int walk_cost = 0;
     int walk_facing = attack_facing;
+    int route_fail = 0;
     if (!battle_ai_route_walk_path(unit_index, mobility, budget, dest_x, dest_y, use_wave,
-                                   ref_hx, ref_hy, walk_facing, walk_path, &walk_cost)) {
+                                   ref_hx, ref_hy, walk_facing, walk_path, &walk_cost, true,
+                                   &route_fail, keep_facing)) {
+        if (out_fail) *out_fail = route_fail;
         if (battle_trace_)
             fprintf(stderr, "COMBAT: AI weapon_class=1 unit=%d no 15523 route to pursuit dest (%d,%d) budget=%d, no movement\n",
                     actor_id, dest_x, dest_y, budget);

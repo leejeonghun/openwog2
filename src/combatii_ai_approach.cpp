@@ -444,7 +444,8 @@ bool CombatII::battle_ai_route_walk_path(int unit_index, int mobility, int budge
                                          int& dest_x, int& dest_y, bool use_wave,
                                          int ref_x, int ref_y, int& out_facing,
                                          std::vector<std::pair<int,int>>& out_walk,
-                                         int* out_cost, bool trace, int* out_fail) const {
+                                         int* out_cost, bool trace, int* out_fail,
+                                         bool keep_facing) const {
     out_walk.clear();
     if (out_cost) *out_cost = 0;
     if (out_fail) *out_fail = 0;
@@ -491,7 +492,10 @@ bool CombatII::battle_ai_route_walk_path(int unit_index, int mobility, int budge
             if (out_fail) *out_fail = 2;                      // 13B37
             return false;
         }
-        if (f14 >= 0) out_facing = f14;                       // var_8 handed to 1620A
+        // sub_40295 loc_4071E / sub_40DFD loc_4134B / sub_43526 loc_4376E always write the
+        // 14FA4 result. sub_438AE loc_43B1B writes it only when the incoming facing (the
+        // 3E01B output, [var_28+2]) is -1, which keep_facing expresses.
+        if (!keep_facing && f14 >= 0) out_facing = f14;       // var_8 handed to 1620A
     } else {
         // Di == 1 (loc_405C4): build the 15523 route only; 14FA4 belongs to loc_406DB.
         const int marker = battle_ai_wc5_diff_read(budget_grid, ax, ay);

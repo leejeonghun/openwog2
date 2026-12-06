@@ -1475,18 +1475,20 @@ private:
     // to 15342), builds a 15523 route on the D2 diffusion and trims it with 14FA4. false builds
     // only a 15523 route on the current turn budget (var_18*4); the di==1 selection path never
     // calls 14FA4. out_facing takes the caller's af as input and is updated from the 14FA4
-    // return. dest == actor gives out_walk={actor} and true (the caller handles the zero-step
-    // turn).
+    // return, except when keep_facing is set (sub_438AE loc_43B1B stores the 14FA4 facing only
+    // when the caller passed -1; sub_40295 loc_4071E, sub_40DFD loc_4134B and sub_43526
+    // loc_4376E always store it). dest == actor gives out_walk={actor} and true (the caller
+    // handles the zero-step turn).
     // out_fail distinguishes the two original failure exits when non-null:
     //   0 = route built, 1 = sub_1499C and sub_15342 both failed (sub_40295: loc_40876
     //   sub_3F415(u,1); sub_40DFD: loc_4150D silent), 2 = sub_13B37 reported an empty route
-    //   (loc_412FE / loc_406D1: di = -2, no move this iteration).
+    //   (loc_412FE / loc_406D1 / loc_43721 / loc_43A90: di = -2, no move this iteration).
     bool battle_ai_route_walk_path(int unit_index, int mobility, int budget,
                                    int& dest_x, int& dest_y, bool use_wave,
                                    int ref_x, int ref_y, int& out_facing,
                                    std::vector<std::pair<int,int>>& out_walk,
                                    int* out_cost = nullptr, bool trace = true,
-                                   int* out_fail = nullptr) const;
+                                   int* out_fail = nullptr, bool keep_facing = false) const;
     // Port of the WC1 sub_3CA3C best-score search. For every hostile tile inside the budget
     // diamond (y-x order) it scans the four adjacent cells in facing order 0,1,2,3 (S,W,N,E).
     // The inner loop takes, per hostile, the strict maximum (first wins ties) among cells that
@@ -1617,11 +1619,14 @@ private:
     // facing through E8/165C2/buckets/rediamond, and walks with sub_1620A. use_wave=false (the
     // di==1 selection path) uses the 15523 route alone. After moving it fires the trigger once
     // and keeps the latch. attack_facing >= 0 uses that facing like sub_1620A does (a facing
-    // returned by 14FA4 takes priority), and dest == actor only updates the facing through a
-    // zero-step turn. true when it moved or turned.
+    // returned by 14FA4 takes priority unless keep_facing is set), and dest == actor only
+    // updates the facing through a zero-step turn. out_fail mirrors
+    // battle_ai_route_walk_path (0 = moved, 1 = 1499C/15342 silent end, 2 = sub_13B37 empty
+    // route). true when it moved or turned.
     bool battle_ai_wc1_walk_to(int unit_index, int actor_id, int actor_x, int actor_y,
                                int mobility, int dest_x, int dest_y, int ref_hx, int ref_hy,
-                               int attack_facing = -1, bool use_wave = false);
+                               int attack_facing = -1, bool use_wave = false,
+                               bool keep_facing = false, int* out_fail = nullptr);
     // Tests whether a tile is occupied by a hostile, using the sub_11DB2 approximation and the
     // effective-army hostility rule. sub_3E65E/sub_3DF3B do not test the [+14h] flying gate, so
     // neither does this. The self tile is excluded because a unit cannot be its own target.
@@ -1690,9 +1695,13 @@ private:
     // S = budget - E8F46[arrival]; sub_3C993 clears [57h]/[7Fh]/[81h] and the shared gauge loses
     // (S>>2)*10 + var_4. 5401B/17310 are reproduced by battle_after_move/battle_terrain_17310 and
     // sub_167C9 is dropped as a loop-local value (the di==1 single-action approximation).
+    // use_wave selects the 14FA4 pipeline; false is the di==1 tail (sub_15523 alone) and true
+    // is the wander tail (loc_406DB / loc_4372B / loc_43A9A). out_fail is forwarded from
+    // battle_ai_route_walk_path so the mage loop can turn the empty-route case into di = -2.
     bool battle_ai_wc1_branch_walk(int unit_index, int dest_x, int dest_y, int facing,
                                    int settle_budget, int var_4,
-                                   int ref_hx, int ref_hy, bool use_wave = false);
+                                   int ref_hx, int ref_hy, bool use_wave = false,
+                                   int* out_fail = nullptr, bool keep_facing = false);
     // Runs jump-table entries k=1 (sub_3E739) and k=5 (sub_3EF12) of sub_40295 loc_40470,
     // including the turn cost. false when [+6Ch] is neither 1 nor 5. Requires watch_state <= 0
     // (the caller routes a first sub_3E18B result > 0 to the home path). When the

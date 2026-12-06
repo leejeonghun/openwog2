@@ -149,14 +149,17 @@ int CombatII::battle_ai_mage_42c97(int army) const {
     return -1;
 }
 
-// Approximation of the corpse list (dword_D6620): retreated/dead units of the same army.
-static bool mage_corpse_exists(const std::vector<CombatUnitPlacement>& units, int army,
-                               int (*eff)(const CombatUnitPlacement&)) {
+// Approximation of the global death list (dword_D6620). sub_113DD only hands back the head
+// pointer, so sub_42DC1 tests "anyone is dead" without comparing armies (ASM 68828..68834).
+// The record rules are the ones that fill D6620 in sub_1DB1D (same predicate as
+// battle_has_corpse_record in combatii_battle.cpp).
+static bool mage_corpse_exists(const std::vector<CombatUnitPlacement>& units) {
     for (const auto& o : units)
-        if (!o.active && o.hp <= 0 && eff(o) == army) return true;
+        if (!o.active && o.hp <= 0 && o.sprite_type >= 0 && o.sprite_type < 0x12C &&
+            o.unit_kind_0d != 2 && o.item_use_12 < 0x0A && o.stored_77 == nullptr)
+            return true;
     return false;
 }
-static int mage_eff_army(const CombatUnitPlacement& u) { return battle_effective_army(u); }
 
 // ---- sub_42DC1 ----
 // Returns R = group*21 + d*3 + kind, -1 when no spell is possible, -2 when MP/TP are short.
@@ -250,7 +253,7 @@ int CombatII::battle_ai_mage_42dc1(int unit_index, int mode) {
         kind = battle_spell_kind(u, 6);
         if (kind < 0) return -1;
         if (army != 4 && esi >= 3 && battle_ai_mage_42d51(unit_index) == 1 && morale() < 0x50 &&
-            mp > 0x32 && mage_corpse_exists(units_, army, mage_eff_army)) { d = 3; break; }
+            mp > 0x32 && mage_corpse_exists(units_)) { d = 3; break; }
         ++esi;
         d = combat_rand(esi);
         if (d == 3) d = 0;
@@ -1296,16 +1299,26 @@ bool CombatII::battle_ai_mage_turn(int ui, int type) {
     }
     enum class Mv { Exit, Stay, Walked };
     // sub_15523 route + sub_1620A walk + 3C993 settlement + 167C9/5401B/17310.
-    auto do_walk = [&](int dx, int dy, int facing, int S, int ref_x, int ref_y, bool facing_to_ref) -> Mv {
-        (void)facing_to_ref;  // 14FA4 returns the seed/dest -> ref facing directly.
+    // wander == false is the di==1 decision tail (43526 loc_437BC / 438AE loc_43B36): only
+    // sub_15523 runs and the facing chosen by 3E5AB/3E739 is kept. wander == true is the
+    // loc_4372B / loc_43A9A tail, which runs 14300(D2)/1419C/1499C/15342/15523/14FA4.
+    // keep_facing mirrors 438AE loc_43B1B: the 14FA4 facing is stored only when the incoming
+    // facing (the 3E01B output) is -1; 43526 loc_4376E always stores it.
+    auto do_walk = [&](int dx, int dy, int facing, int S, int ref_x, int ref_y,
+                       bool wander, bool keep_facing) -> Mv {
         if (ref_x < 0 || ref_y < 0) { ref_x = dx; ref_y = dy; }  // 43526 tail always has a valid ref
         battle_ai_budget_override_ = S * 4;
-        // The 43526/438AE movement tail runs 14300(D2)/1419C/1499C/15342/15523/14FA4 in that order.
-        // The route comes from the route pipeline inside branch_walk, and the facing is overwritten
-        // by 14FA4's return value (var_8 -> 1620A).
-        const bool r = battle_ai_wc1_branch_walk(ui, dx, dy, facing, S * 4, T, ref_x, ref_y, true);
+        int fail = 0;
+        const bool r = battle_ai_wc1_branch_walk(ui, dx, dy, facing, S * 4, T, ref_x, ref_y,
+                                                 wander, &fail, keep_facing);
         battle_ai_budget_override_ = -1;
-        if (!r || !alive()) return Mv::Exit;
+        if (!alive()) return Mv::Exit;
+        if (!r) {
+            // sub_13B37 != 0 (empty route) is loc_43721 / loc_43A90 -> di = -2. The other
+            // failures (1499C+15342, 5401B, 17310) are the silent loc_438A6 exit. The di==1
+            // tail does not call 13B37 at all.
+            return (wander && fail == 2) ? Mv::Stay : Mv::Exit;
+        }
         T = battle_move_again_threshold(ui);                      // sub_167C9
         return Mv::Walked;
     };
@@ -1371,7 +1384,7 @@ bool CombatII::battle_ai_mage_turn(int ui, int type) {
                         ref_y = (int)(int8_t)units_[(size_t)wt].y;
                     }
                 }
-                const Mv m = do_walk(dx, dy, face, S, ref_x, ref_y, false);
+                const Mv m = do_walk(dx, dy, face, S, ref_x, ref_y, false, false);
                 if (m == Mv::Exit) return true;
                 if (m == Mv::Stay) di = -2;
             } else if (di == -1) {
@@ -1394,7 +1407,10 @@ bool CombatII::battle_ai_mage_turn(int ui, int type) {
                 if (cx == (int)(int8_t)U().x && cy == (int)(int8_t)U().y) {
                     di = -2;                                       // loc_43721 / loc_43A90
                 } else {
-                    const Mv m = do_walk(cx, cy, to_ref ? -1 : cf, S, rx, ry, to_ref);
+                    // 438AE loc_43B1B keeps the 3E01B facing unless it is -1; the 3E251
+                    // branch sets the facing to -1 so 14FA4 decides it.
+                    const bool keep_facing = (type == 1) && !to_ref && cf >= 0;
+                    const Mv m = do_walk(cx, cy, to_ref ? -1 : cf, S, rx, ry, true, keep_facing);
                     if (m == Mv::Exit) return true;
                     di = (m == Mv::Stay) ? -2 : 1;
                     trace("wander", di, S);
