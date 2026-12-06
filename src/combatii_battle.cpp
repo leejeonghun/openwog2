@@ -1191,40 +1191,26 @@ BattleAttackRoll CombatII::battle_attack_roll(int attacker_index, int target_ind
     return r;
 }
 
-bool CombatII::battle_resolve_attack(int attacker_index, int target_index, bool allow_ranged_ai, bool declare,
-                                 BattleAttackRoll* out_roll) {
+// sub_1F738 single-target attack: map the chosen target into F0648 and run sub_1DDF0(dx=1)
+// followed by sub_1E61D/sub_1EF5C/sub_1ED45. The original never writes the attacker's [+63h]
+// in the attack path (sub_1DDF0/sub_1D770 only read it for the front/side/back roll and the
+// range collection) and it never re-tests distance or weapon class here either: the target
+// set is decided by the selection step (sub_1D124 / sub_4088C / sub_409AD). The AI weapon
+// attack is sub_40BFA (battle_ai_40bfa), which uses the same list hand-off.
+bool CombatII::battle_resolve_attack(int attacker_index, int target_index, bool declare,
+                                     BattleAttackRoll* out_roll) {
     if (attacker_index < 0 || target_index < 0 || (size_t)attacker_index >= units_.size() ||
         (size_t)target_index >= units_.size()) return false;
     {
         const auto& attacker = units_[(size_t)attacker_index];
         const auto& target = units_[(size_t)target_index];
-        const int distance = std::abs(attacker.x - target.x) + std::abs(attacker.y - target.y);
-        const int attacker_wc = weapon_class(attacker);
-        // Same-cell targets are not rejected by sub_40BFA/sub_1DDF0. With byte_E518D set,
-        // sub_1201D(self, self) reports hostile, sub_1A1F8 adds the actor itself to F0648
-        // and the attack rolls against it at distance 0; the hostility test above is the
-        // gate that admits it, and no distance test may reject it again here.
+        // Same-cell targets are not rejected: with byte_E518D set, sub_1201D(self, self)
+        // reports hostile, sub_1A1F8 adds the actor itself to F0648 and the attack rolls
+        // against it at distance 0. The hostility test is the gate that admits it, so no
+        // distance test may reject it again here.
         if (!attacker.active || !target.active ||
             !battle_armies_hostile(battle_effective_army(attacker), battle_effective_army(target),
-                                   battle_hostility_inverted_) ||
-             (allow_ranged_ai
-                 ? (attacker.hp <= 0 || target.hp <= 0 ||
-                   !ai_uses_class40dfd_path(attacker_wc) ||
-                   std::max(std::abs(attacker.x - target.x), std::abs(attacker.y - target.y)) >
-                       battle_40dfd_scan_radius(battle_ai_gauge_baseline_, attacker_wc,
-                                                attacker.combat_class))
-                 : distance != 1)) return false;
-    }
-    if (allow_ranged_ai) {
-        const auto& attacker = units_[(size_t)attacker_index];
-        const auto& target = units_[(size_t)target_index];
-        camera_center_on((attacker.x + target.x) / 2, (attacker.y + target.y) / 2); // sub_40BFA -> sub_46DF1
-    }
-    {
-        auto& attacker = units_[(size_t)attacker_index];
-        const auto& target = units_[(size_t)target_index];
-        attacker.facing = (int8_t)((std::abs(target.x - attacker.x) > std::abs(target.y - attacker.y)) ?
-            (target.x > attacker.x ? 3 : 1) : (target.y > attacker.y ? 0 : 2));
+                                   battle_hostility_inverted_)) return false;
     }
     // sub_1DDF0 dx=1: sub_53797(mode 0) -> per-target sub_5394D(mode 0, table 5).
     // The counterattack path (sub_1EF9A -> sub_1DDF0 edx=0) rolls without declaring.
@@ -1287,15 +1273,6 @@ bool CombatII::battle_resolve_attack(int attacker_index, int target_index, bool 
             run_unit_hp_trigger(ti, attacker_index, 1);
         }
         if (should_exit_) return true;
-    }
-    // sub_1E2B1, called by sub_40BFA (ASM 65625) right after sub_1ED45, clears the hit target's
-    // sleep/paralysis ([1Eh]&2). battle_resolve_list does this on the player path; the generic
-    // AI path has to do it here.
-    if (allow_ranged_ai && !should_exit_) {
-        for (int ti : battle_target_list_) {
-            if (ti >= 0 && (size_t)ti < units_.size() && units_[(size_t)ti].active)
-                battle_clear_ailment_flags(ti, attacker_index);
-        }
     }
     return true;
 }

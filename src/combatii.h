@@ -1300,7 +1300,10 @@ private:
     // Keeps the latch when the gate still passes after a verified 1x1 add/remove/move; closes it as
     // unknown otherwise.
     void battle_wc1_occupancy_preserve_or_close(const char* reason, uint32_t offset = 0xFFFFFFFFu);
-    bool battle_resolve_attack(int attacker_index, int target_index, bool allow_ranged_ai = false, bool declare = true, BattleAttackRoll* out_roll = nullptr); // player: adjacent; wc5 AI: ranged path
+    // sub_1F738 single-target attack (declare -> sub_1DDF0 dx=1, then 1E61D/1EF5C/1ED45).
+    // The AI weapon attack is sub_40BFA (battle_ai_40bfa); neither path writes the attacker's
+    // facing and neither adds distance/radius/class checks - the selection step decides them.
+    bool battle_resolve_attack(int attacker_index, int target_index, bool declare = true, BattleAttackRoll* out_roll = nullptr);
     bool battle_warp_unit(int unit_index, int destination_x, int destination_y); // sub_3BF00: Warp! + 12-frame position move
     // sub_48612(unit, text, bx=0x11): shows a label above a unit for 36 frames (3 game ticks each).
     // The position is fixed once on entry (sub_10971(x)+0Ch, sub_10988(y)-10h) and sub_484F9
