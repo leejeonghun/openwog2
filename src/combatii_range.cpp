@@ -552,6 +552,142 @@ void Range::line_scan(int x_in, int y_in, int facing, int count, int range) {
     }
 }
 
+// ---- AI target collectors of sub_40BFA ----
+
+// sub_1AAC4(x*, y*, facing, unit, radius): wc 0Bh/0Ch fan-centre search used by sub_4088C.
+// sub_1A625 paints the 2-wide corridor into E8F46 (LOS mode 0), then the 1-wide rect from
+// the front tile is walked and the 2x2 block at every painted cell is scored by direct
+// occupancy (sub_11DB2) + hostility (sub_1201D). The rect's first cell is consumed before
+// the loop (ASM 1AB2C), and sub_1A31D/sub_1A3AE save/restore the outer iterator around the
+// inner rect. Strict maximum, first centre wins ties.
+int Range::fan_center_1aac4(const Unit& u, int& x, int& y, int facing, int radius) {
+    clear_grid();                                 // sub_13F8A
+    set_los_mode(1, 0, 0);                        // sub_1B7BF(1, 0, 0)
+    const int16_t fx = w16(x), fy = w16(y);
+    line_scan(fx, fy, facing, 2, radius);         // sub_1A625(x, y, facing, 2, radius)
+    rect_init(fx, fy, 1, facing, radius);         // sub_1A452(x, y, 1, facing, radius)
+    int cx, cy;
+    rect_next(cx, cy);                            // the front tile itself is not scored
+    int best = 0;
+    int guard = 0;
+    while (guard++ < 0x10000 && rect_next(cx, cy)) {   // loc_1AB3F
+        const IterState saved = save_iter();      // sub_1A31D
+        if (grid_read(cx, cy) != 1) break;        // sub_13CBD; unpainted -> leave the loop
+        rect_init(cx, cy, 2, facing, 2);          // sub_1A452(x, y, 2, facing, 2)
+        int n = 0;
+        int px, py;
+        while (rect_next(px, py)) {               // loc_1AB9A
+            const int occ = occupant(px, py);     // sub_11DB2
+            if (occ < 0) continue;
+            if (!env_.hostile((int8_t)u.army, (int8_t)env_.unit_army(occ))) continue; // sub_1201D
+            ++n;
+        }
+        if (n > best) {                           // loc_1ABD8 (jg, i.e. strictly greater)
+            best = n;
+            x = (int)(int16_t)cx;
+            y = (int)(int16_t)cy;
+        }
+        restore_iter(saved);                      // sub_1A3AE
+    }
+    return best;
+}
+
+// sub_4088C(unit): wc 0Bh radius 9 / wc 0Ch radius 7 fan collection. The effect point and
+// the camera midpoint use the adjusted best centre; sub_46E19 stores the effect point and
+// sub_46DF1(x1=front, x2=effect, y1=front, y2=effect) centres the camera.
+void Range::collect_fan_4088c(const Unit& u, int& x, int& y, int& front_x, int& front_y) {
+    const Pt front = front_tile(u, u.facing);    // sub_1A1DE + sub_1A146
+    front_x = (int)(int16_t)front.x;
+    front_y = (int)(int16_t)front.y;
+    int cx = front_x, cy = front_y;
+    const int radius = (u.weapon_class == 0x0B) ? 9 : 7;   // cmp ax, 0Bh
+    const int best = fan_center_1aac4(u, cx, cy, u.facing, radius);   // sub_1AAC4
+    if (best > 0) {
+        list.clear();                            // mov word ptr dword_F0B9C+2, 0
+        rect_init(cx, cy, 2, u.facing, 2);       // sub_1A452(centre, 2, facing, 2)
+        int px, py;
+        while (rect_next(px, py)) add_by_army(px, py, u.army);   // sub_1A552 + sub_1A1F8
+    }
+    // loc_4092C..loc_4095E: facing 0 -> y+1, 1 -> x-1/y+1, 2 -> x-1, 3 -> unchanged.
+    int ex = cx, ey = cy;
+    switch (u.facing & 3) {
+        case 0: ey += 1; break;
+        case 1: ex -= 1; ey += 1; break;
+        case 2: ex -= 1; break;
+        default: break;
+    }
+    x = ex;
+    y = ey;
+}
+
+// sub_409AD(unit, target, wc): wc 11h count 6 / wc 12h count 3. The target's radius-1
+// diamond is painted, the candidate line starts at the actor (two steps before the first
+// scored cell) and the first painted candidate with a strictly larger collected count is
+// kept. The final F0648 list is the radius-1 diamond at that centre.
+void Range::collect_dir_409ad(const Unit& u, int tx, int ty, int wc,
+                              int& out_x, int& out_y, bool& have) {
+    clear_grid();                                // sub_13F8A
+    int x, y;
+    dia_init(tx, ty, 1);                         // sub_1AC08(target, 1)
+    while (dia_next(x, y)) grid_write(x, y, 1);  // sub_1AC59 + sub_13D02
+    int cx = u.x, cy = u.y;                      // loc_409FD: the actor tile
+    const int count = (wc == 0x11) ? 6 : 3;      // var_C
+    int dir;
+    if (wc == 0x11) {
+        dir = u.facing;                          // var_8 = [+63h]
+    } else if ((u.facing & 1) == 0) {
+        dir = (u.x < tx) ? 3 : 1;                // loc_40A50: compare x
+    } else {
+        dir = (u.y < ty) ? 0 : 2;                // loc_40A68: compare y
+    }
+    auto step_dir = [&](int& px, int& py) {      // sub_49ABC
+        switch (dir & 3) {
+            case 0: py += 1; break;
+            case 1: px -= 1; break;
+            case 2: py -= 1; break;
+            default: px += 1; break;
+        }
+    };
+    // loc_40A80: wc 12h steps once at 40A91 and again at 40AA0; wc 11h jumps straight to
+    // 40AA0, so it takes a single step before the loop.
+    if (wc != 0x11) step_dir(cx, cy);            // 40A91
+    step_dir(cx, cy);                            // 40AA0
+    int best = -1;
+    int bx = 0, by = 0;
+    bool found = false;
+    for (int i = 0; i < count; ++i) {            // loc_40B8F
+        step_dir(cx, cy);                        // loc_40AAC (sub_49ABC)
+        if (grid_read(cx, cy) != 1) continue;    // sub_13CBD; skip unpainted cells
+        list.clear();                            // mov word ptr dword_F0B9C+2, 0
+        dia_init(cx, cy, 1);
+        while (dia_next(x, y)) add_by_army(x, y, u.army);
+        if (best >= (int)list.size()) continue;  // cmp di, dword_F0B9C+2 / jge
+        best = (int)list.size();
+        bx = cx;
+        by = cy;
+        found = true;
+        // 40B32..40B87 clears and re-walks the same diamond; sub_1A1F8 dedupes by unit, so
+        // the second pass cannot change the list.
+    }
+    list.clear();
+    if (found) {
+        dia_init(bx, by, 1);                     // 40BC1: final collection at the kept centre
+        while (dia_next(x, y)) add_by_army(x, y, u.army);
+    }
+    out_x = bx;
+    out_y = by;
+    have = found;
+}
+
+// sub_40BFA wc 10h: sub_1AC08(actor, r) + sub_1AC59/sub_1A1F8 on every cell. Unlike the
+// player sub_1D124 wc10 arm there is no sub_49B01 distance filter, so adjacent hostiles are
+// included.
+void Range::collect_diamond_40bfa(const Unit& u, int r) {
+    int x, y;
+    dia_init(u.x, u.y, r);                       // sub_1AC08
+    while (dia_next(x, y)) add_by_army(x, y, u.army);   // sub_1AC59 + sub_1A1F8
+}
+
 // ---- sub_1D124 ----
 int Range::collect_targets(const Unit& u) {
     return collect_targets_impl(u, u.facing, u.facing);

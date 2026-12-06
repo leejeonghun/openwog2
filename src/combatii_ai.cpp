@@ -3420,25 +3420,94 @@ bool CombatII::battle_ai_class_special_43cf0(int unit_index) {
     return true;
 }
 
-// sub_40BFA target collection branches:
-//   wc 0Bh/0Ch -> sub_4088C forward fan,
-//   wc 11h/12h -> sub_409AD diamond,
-//   wc 10h     -> diamond of radius 3 around the attacker (sub_1AC08).
-// battle_range_collect fills F0648. When the selected target is not in the list the
-// original substitutes F0648[0]; an empty collection returns -1.
-int CombatII::battle_ai_40bfa_pick_target(int unit_index, int selected) {
-    if (unit_index < 0 || (size_t)unit_index >= units_.size()) return selected;
+// sub_40BFA loc_40C52..loc_40DA5: the weapon classes that build their own F0648 list and
+// hand it to sub_1DDF0(unit, 1) unchanged. The original sub_3F321/sub_3FFD4/sub_432A0 head
+// is kept at the caller in the port (it also decides whether loc_40C52 is reached at all),
+// so `state` is the edi value that head produced: 0 for the normal weapon path, 1 after a
+// sub_3FFD4 result of 0/-1. There is no "selected target not in the list -> F0648[0]" substitution in the
+// original; only wc 5/0Fh/13h use the selected tile and wc 11h/12h use its coordinates.
+//
+//   wc 5/0Fh/13h -> 1A1F8 at the selected tile, x/y > map W/H rejected, 46E19 at it
+//   wc 10h       -> 1AC08(actor, 3) diamond, no distance filter
+//   wc 0Bh/0Ch   -> sub_4088C (sub_1AAC4 fan centre + 2x2 collection)
+//   wc 11h/12h   -> sub_409AD (target diamond painted, candidate line from the actor)
+//
+// 1DDF0 == -1 returns -2 (loc_40C48); == -2 returns state without the 1E61D tail (loc_40DD6);
+// otherwise 1E61D/1EF5C/1ED45 run, then 1E2B1 and sub_3C993(0x28).
+int CombatII::battle_ai_40bfa(int unit_index, int selected, int state, bool& attacked) {
+    attacked = false;
+    if (unit_index < 0 || (size_t)unit_index >= units_.size()) return -1;
+    // loc_40C52: `test ebp, ebp; jz loc_40DD1`. selected == -1 is the port's null pointer.
+    if (selected < 0 || (size_t)selected >= units_.size()) return -1;
+    if (battle_ai_gauge_baseline_ < 0x28) return -1;         // sub_1A0E9() < 0x28
+    if (units_[(size_t)unit_index].ai_field_6d == 4) return -1;
+
     const int wc = weapon_class(units_[(size_t)unit_index]);
-    if (wc != 0x0B && wc != 0x0C && wc != 0x10 && wc != 0x11 && wc != 0x12)
-        return selected;                                    // 5/0Fh/13h: the selected tile only
-    const int n = battle_range_collect(unit_index);         // sub_1D124(F0648)
-    if (n <= 0) return -1;
-    for (int v : battle_target_list_)
-        if (v == selected) return selected;
+    const int ax = (int)(int8_t)units_[(size_t)unit_index].x;
+    const int ay = (int)(int8_t)units_[(size_t)unit_index].y;
+    const int sx = (int)(int8_t)units_[(size_t)selected].x;
+    const int sy = (int)(int8_t)units_[(size_t)selected].y;
+    // 40C73..40C82: sub_46DF1(actor, selected) -> sub_1124A midpoint camera.
+    camera_center_on(ax + ((sx - ax) >> 1), ay + ((sy - ay) >> 1));
+
+    const g2range::Env env = battle_range_env_make();
+    g2range::Range r(env);
+    const g2range::Unit au = battle_range_unit(unit_index);
+    battle_target_list_.clear();                              // mov word ptr dword_F0B9C+2, 0
+
+    if (wc == 5 || wc == 0x0F || wc == 0x13) {
+        // loc_40CA3: add_by_army(selected); an empty list returns without attacking.
+        r.add_by_army(sx, sy, au.army);                       // sub_1A1F8
+        battle_target_list_ = r.list;
+        if (battle_target_list_.empty()) return state;
+        // loc_40CC4: selected x > dword_BA842>>16 (map W) or y > dword_BA83E>>16 (map H).
+        if (sx > (int)map_w_ || sy > (int)map_h_) return state;
+        battle_atk_tx_ = sx;                                  // sub_46E19
+        battle_atk_ty_ = sy;
+    } else if (wc == 0x10) {
+        // loc_40CFD: sub_1AC08(actor, 3) + 1A1F8 on every cell, no distance filter.
+        r.collect_diamond_40bfa(au, 3);
+        battle_target_list_ = r.list;
+    } else if (wc == 0x0B || wc == 0x0C) {
+        // loc_40D43: sub_4088C(actor).
+        int fx = 0, fy = 0, ex = 0, ey = 0;
+        r.collect_fan_4088c(au, ex, ey, fx, fy);
+        battle_target_list_ = r.list;
+        battle_atk_tx_ = ex;
+        battle_atk_ty_ = ey;
+        // 40975..409A0: sub_46DF1(front, effect) midpoint camera.
+        camera_center_on(fx + ((ex - fx) >> 1), fy + ((ey - fy) >> 1));
+    } else if (wc == 0x11 || wc == 0x12) {
+        // loc_40D56: sub_409AD(actor, selected, wc).
+        int ex = 0, ey = 0;
+        bool have = false;
+        r.collect_dir_409ad(au, sx, sy, wc, ex, ey, have);
+        battle_target_list_ = r.list;
+        if (have) {                                           // sub_46E19 at the kept centre
+            battle_atk_tx_ = ex;
+            battle_atk_ty_ = ey;
+        }
+    }
     if (battle_trace_)
-        fprintf(stderr, "COMBAT: AI unit=%d wc=%d 40BFA target=%d -> F0648[0]=%d (%d targets)\n",
-                units_[(size_t)unit_index].id, wc, selected, battle_target_list_.front(), n);
-    return battle_target_list_.front();
+        fprintf(stderr, "COMBAT: AI unit=%d wc=%d 40BFA collect targets=%zu (sel=%d)\n",
+                units_[(size_t)unit_index].id, wc, battle_target_list_.size(), selected);
+
+    // loc_40D66: sub_1DDF0(actor, 1) on the list as built above.
+    const int r1 = battle_resolve_list(unit_index, true, nullptr);
+    if (should_exit_) return state;                            // port quit during presentation
+    if (r1 == -1) return -2;                                  // loc_40C48 sets edi = -2
+    if (r1 == -2) return state;                               // loc_40DD6: edi unchanged
+    attacked = true;
+    for (int t : battle_target_list_) battle_clear_ailment_flags(t, -1); // sub_1E2B1
+    // sub_3C993(0x28): clears [+57h]/[+7Fh]/[+81h] and spends 40 gauge (sub_1A0C6 floor 0).
+    if (unit_index >= 0 && (size_t)unit_index < units_.size()) {
+        auto& u = units_[(size_t)unit_index];
+        u.combat_acc57 = 0;
+        u.ai_field_7f = 0;
+        u.ai_field_81 = 0;
+    }
+    battle_tp_consume(0x28);
+    return state;
 }
 
 // sub_4426D: class A4 (sprite 0x19E clone boss, 0x195..0x19D spell boss).
@@ -4560,11 +4629,13 @@ bool CombatII::battle_ai_step(int unit_index) {
             // sub_432A0 (2) and no action (-1). Only branch 0 (and a 3FFD4 result of 0/-1)
             // falls through to the weapon attack; -2 ends at loc_4150D and -1/1 go to the
             // loc_414E1 gauge bookkeeping.
-            bool weapon_attack = true;
+            int bfa_state = 0;
+            int bfa_ret = -1;
+            bool run_weapon = false;
             {
                 CombatUnitPlacement& ua = units_[(size_t)unit_index];
-                const int bfa_state = battle_ai_3f321_state(ua);
-                int bfa_ret = bfa_state;
+                bfa_state = battle_ai_3f321_state(ua);
+                bfa_ret = bfa_state;
                 if (bfa_state == 1) {
                     const int r = battle_ai_3ffd4(unit_index);
                     if (should_exit_) return true;
@@ -4579,7 +4650,7 @@ bool CombatII::battle_ai_step(int unit_index) {
                         return true;
                     }
                     bfa_ret = 1;
-                    weapon_attack = (r != 1);   // r == 1: the weapon action is spent
+                    run_weapon = (r != 1);      // r == 1: the weapon action is spent
                 } else if (bfa_state == 2) {
                     // loc_40DA7: up to 9 sub_432A0 attempts; `cmp di,2` then the dx==9 test.
                     int tries = 0, r = 0;
@@ -4601,71 +4672,63 @@ bool CombatII::battle_ai_step(int unit_index) {
                                     ai_tag, attacker_id);
                         return true;   // loc_4150D
                     }
-                    weapon_attack = false;
-                } else if (bfa_state != 0) {
+                } else if (bfa_state == 0) {
+                    run_weapon = true;
+                } else {
                     bfa_ret = -1;          // loc_40DD6: -1, then loc_414E1
-                    weapon_attack = false;
-                }
-                if (weapon_attack && bfa_no_target) {
-                    // loc_40C52: `test ebp,ebp; jz loc_40DD1` -> sub_40BFA returns -1
-                    // (the state 1 / 3FFD4 == 0 path also falls through here).
-                    bfa_ret = -1;
-                    weapon_attack = false;
-                }
-                if (battle_trace_)
-                    fprintf(stderr, "COMBAT: AI %s unit=%d 40BFA 3F321=%d ret=%d weapon_attack=%d gauge=%d\n",
-                            ai_tag, attacker_id, bfa_state, bfa_ret, weapon_attack ? 1 : 0,
-                            (int)battle_ai_gauge_baseline_);
-                // 414D4..414DF: `cmp eax,-1 / jnz 414E1` then `movsx eax,di; cmp eax,-2`
-                // sends sub_40BFA == -1 with di == -2 (no move this selection) straight to
-                // loc_41504 (sub_3F415(edx = 0)) instead of the 414E1 gauge bookkeeping.
-                if (!weapon_attack && bfa_ret == -1 && di == -2) {
-                    battle_ai_turn_end_3f415(unit_index, 0); // loc_41504
-                    if (battle_trace_)
-                        fprintf(stderr, "COMBAT: AI %s unit=%d 40BFA ret=-1 di=-2 -> sub_3F415(0), turn ends\n",
-                                ai_tag, attacker_id);
-                    return true;
-                }
-                // sub_1A0E9 at loc_414E1 re-reads the shared gauge after 3FFD4/module casts.
-                if (!weapon_attack) {
-                    attack_gauge = (int)battle_ai_gauge_baseline_;
-                    if (attack_gauge < attack_var_c) {
-                        battle_ai_turn_end_3f415(unit_index, 0); // loc_41504
-                        if (battle_trace_)
-                            fprintf(stderr, "COMBAT: AI %s unit=%d 40BFA ret=%d gauge=%d < var_C=%d -> sub_3F415(0), turn ends\n",
-                                    ai_tag, attacker_id, bfa_ret, attack_gauge, attack_var_c);
-                        return true;
-                    }
-                    attack_var_c += 4;
-                    if (battle_trace_)
-                        fprintf(stderr, "COMBAT: AI %s unit=%d 40BFA ret=%d re-loop (gauge=%d var_C=%d)\n",
-                                ai_tag, attacker_id, bfa_ret, attack_gauge, attack_var_c);
-                    continue;
                 }
             }
-            const int attack_target = battle_ai_40bfa_pick_target(unit_index, target);
-            if (attack_target < 0 || (size_t)attack_target >= units_.size()) break;
-            const int target_id = units_[(size_t)attack_target].id;
-            const int distance = std::abs(units_[(size_t)attack_target].x - units_[(size_t)unit_index].x) +
-                                 std::abs(units_[(size_t)attack_target].y - units_[(size_t)unit_index].y);
-            if (battle_trace_)
-                fprintf(stderr, "COMBAT: AI %s unit=%d ranged attack target=%d distance=%d (iter=%d gauge=%d var_C=%d)\n",
-                        ai_tag, attacker_id, target_id, distance, attack_iter, attack_gauge, attack_var_c);
-            // battle_resolve_attack can run the event VM (deaths) and change units_. A
-            // validation failure (false) stops without spending, like the original; a real
-            // execution subtracts 40.
-            const bool executed = battle_resolve_attack(unit_index, attack_target, true);
+            // 40BFA loc_40C52 second half: the selected target is only a coordinate source for
+            // wc 5/0Fh/13h and wc 11h/12h. The 41265 fallback leaves var_3C null (the port's
+            // bfa_no_target), so the original reaches the null-target return -1 there.
+            bool attacked = false;
+            if (run_weapon)
+                bfa_ret = battle_ai_40bfa(unit_index, bfa_no_target ? -1 : target, bfa_state, attacked);
             if (should_exit_) return true;
             if (unit_index < 0 || (size_t)unit_index >= units_.size() ||
                 !units_[(size_t)unit_index].active || units_[(size_t)unit_index].hp <= 0)
                 return true;
-            if (!executed) break;
-            ++ranged_attacks;
-            attack_gauge -= 0x28; // sub_3C993(edx = 0x28) -> sub_1A0C6 (floor 0)
-            if (attack_gauge < 0) attack_gauge = 0;
-            battle_ai_gauge_baseline_ = (int16_t)attack_gauge; // update the shared word
-            if (attack_gauge < attack_var_c) break; // `cmp ax,cx; jl 41504`
+            if (battle_trace_)
+                fprintf(stderr, "COMBAT: AI %s unit=%d 40BFA 3F321=%d ret=%d attacked=%d gauge=%d targets=%zu (iter=%d var_C=%d)\n",
+                        ai_tag, attacker_id, bfa_state, bfa_ret, attacked ? 1 : 0,
+                        (int)battle_ai_gauge_baseline_, battle_target_list_.size(),
+                        attack_iter, attack_var_c);
+            // 414D4: `cmp eax,-2; jz loc_4150D`, then `cmp eax,-1 / jnz 414E1` followed by
+            // `movsx eax,di; cmp eax,-2 / jz loc_41504`.
+            if (bfa_ret == -2) {
+                if (battle_trace_)
+                    fprintf(stderr, "COMBAT: AI %s unit=%d 40BFA ret=-2 -> loc_4150D silent end\n",
+                            ai_tag, attacker_id);
+                return true;
+            }
+            if (bfa_ret == -1 && di == -2) {
+                battle_ai_turn_end_3f415(unit_index, 0); // loc_41504
+                if (battle_trace_)
+                    fprintf(stderr, "COMBAT: AI %s unit=%d 40BFA ret=-1 di=-2 -> sub_3F415(0), turn ends\n",
+                            ai_tag, attacker_id);
+                return true;
+            }
+            if (attacked) ++ranged_attacks;
+            // loc_414E1: sub_1A0E9 re-reads the shared gauge after 3FFD4/module casts or the
+            // sub_3C993(0x28) spend inside 40BFA.
+            attack_gauge = (int)battle_ai_gauge_baseline_;
+            if (attack_gauge < attack_var_c) {       // `cmp ax,cx; jl 41504`
+                if (battle_trace_)
+                    fprintf(stderr, "COMBAT: AI %s unit=%d 40BFA gauge=%d < var_C=%d -> loc_41504, turn ends\n",
+                            ai_tag, attacker_id, attack_gauge, attack_var_c);
+                // 41504 runs sub_3F415 even when no shot was fired (magic/3FFD4 paths).
+                if (ranged_attacks > 0 && battle_trace_)
+                    fprintf(stderr, "COMBAT: AI %s unit=%d ranged loop done attacks=%d gauge=%d var_C=%d\n",
+                            ai_tag, units_[(size_t)unit_index].id, ranged_attacks, attack_gauge, attack_var_c);
+                battle_ai_turn_end_3f415(unit_index, 0);
+                return true;
+            }
             attack_var_c += 4; // `mov edi,ecx; add edi,4`
+            if (di == -3) break; // `cmp eax,-3; jnz loc_40EC4` -> loc_41504
+            if (battle_trace_)
+                fprintf(stderr, "COMBAT: AI %s unit=%d 40BFA ret=%d re-loop (gauge=%d var_C=%d)\n",
+                        ai_tag, attacker_id, bfa_ret, attack_gauge, attack_var_c);
+            continue;
         }
         if (ranged_attacks > 0) {
             if (battle_trace_)

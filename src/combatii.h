@@ -1340,7 +1340,11 @@ private:
     // 5D and 184 interleave their camera/label/SSP between the two halves.
     bool battle_ai_class_special_43cf0(int unit_index);
     bool battle_ai_class_a4_4426d(int unit_index);  // sub_4426D: A4 clone summon/spell
-    int battle_ai_40bfa_pick_target(int unit_index, int selected); // sub_40BFA/4088C/409AD target range
+    // sub_40BFA loc_40C52: collect the weapon's own F0648 list (wc5/0Bh/0Ch/0Fh/10h/11h/12h/13h)
+    // and run sub_1DDF0(unit, 1). state is the edi value the head already produced; returns the
+    // original eax (-1/-2 or state), with attacked=true when sub_1DDF0 reached its presentation
+    // tail (sub_3C993 then clears [+57h]/[+7Fh]/[+81h] and spends 40 gauge).
+    int battle_ai_40bfa(int unit_index, int selected, int state, bool& attacked);
     // sub_41515 (low-HP retreat guard): true = eax 1 (skip the normal AI), false = continue.
     // Covers the low/high bands, the 3EF12 retreat walk loop, 4D3BA recovery and the [57]/[7F]/[81]
     // reset.

@@ -71,6 +71,27 @@ public:
     // sub_1CC09(unit): paint the range into E8F46 after clearing it with 13F8A
     void mark_range(const Unit& u);
 
+    // sub_1AAC4: wc 0Bh/0Ch AI fan-centre search (sub_4088C only). Paints the 2-wide forward
+    // corridor with sub_1A625 (LOS mode 0), walks the 1-wide rect from the front tile (its
+    // first cell is consumed and ignored) and scores the 2x2 block around every painted
+    // cell. x/y hold the front tile on entry and become the best centre when the return
+    // value is > 0.
+    int fan_center_1aac4(const Unit& u, int& x, int& y, int facing, int radius);
+    // sub_4088C: wc 0Bh/0Ch AI target collection. x/y hold the front tile on entry; on
+    // return they are the sub_46E19 effect point (best centre shifted once for facings 0..2).
+    // front_x/front_y receive the sub_1A1DE front tile for the sub_46DF1 camera midpoint.
+    void collect_fan_4088c(const Unit& u, int& x, int& y, int& front_x, int& front_y);
+    // sub_409AD: wc 11h/12h AI collection around the selected target (tx,ty). The radius-1
+    // diamond at the target is painted into E8F46 and the candidate line from the actor is
+    // walked; the best painted centre is then collected as a radius-1 diamond. have=false
+    // when no painted candidate was reached: the original then reads an uninitialised stack
+    // centre, so the port leaves the list empty and the effect point untouched.
+    void collect_dir_409ad(const Unit& u, int tx, int ty, int wc,
+                           int& out_x, int& out_y, bool& have);
+    // sub_40BFA wc 10h: every hostile in the radius-r diamond around the actor, with no
+    // sub_1D124 distance filter (the player path excludes distance 0..1; the AI path does not).
+    void collect_diamond_40bfa(const Unit& u, int r);
+
     // sub_1F738, the class 11h/12h confirm step: clear via 13F8A and empty the list, then
     // for every 1AC08(x,y,r) diamond tile write 13D02(x,y,r) and add hostile units through
     // 1A1F8 (army based).
