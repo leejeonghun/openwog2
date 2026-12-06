@@ -3045,23 +3045,45 @@ bool CombatII::battle_ai_wc1_walk_to(int unit_index, int actor_id, int actor_x, 
         su.ai_field_7f = 0;  // [7F]=0
         su.ai_field_81 = 0;  // [81]=0
         battle_tp_consume(charge > 0 ? charge : 0); // sub_1A0C6 (clamped at 0)
-        if (battle_trace_)
-            fprintf(stderr, "COMBAT: AI unit=%d branch walk settle S=%d charge=%d shared_gauge=%d (sub_40295 loc_407F3 sub_3C993; sub_167C9 var_4=%d dropped, loop not resumed)\n",
-                    actor_id, s, charge, battle_tp(), var_4);
         battle_ai_var4_ = battle_ai_167c9(unit_index); // sub_167C9 -> var_4, the next budget denominator
+        if (battle_trace_)
+            fprintf(stderr, "COMBAT: AI unit=%d branch walk settle S=%d charge=%d shared_gauge=%d (sub_3C993 + sub_167C9 var_4=%d; loop not resumed)\n",
+                    actor_id, s, charge, battle_tp(), battle_ai_var4_);
     };
-    // sub_15523 zero step (dest == current): change facing without moving; no trigger.
+    // sub_5401B then sub_17310 follow the settlement in every arm (loc_407BF,
+    // loc_437D7, loc_43B51, loc_4142F, sub_41515); 0 ends the turn (terrain death).
+    auto finish_move = [&]() -> bool {
+        battle_after_move(unit_index);
+        if (should_exit_ || unit_index < 0 || (size_t)unit_index >= units_.size() ||
+            !units_[(size_t)unit_index].active || units_[(size_t)unit_index].id != actor_id)
+            return false;
+        if (battle_terrain_17310(unit_index) == 0) {
+            if (battle_trace_)
+                fprintf(stderr, "COMBAT: AI unit=%d terrain death, turn ends (sub_17310=0)\n", actor_id);
+            return false;
+        }
+        if (should_exit_ || unit_index < 0 || (size_t)unit_index >= units_.size() ||
+            !units_[(size_t)unit_index].active || units_[(size_t)unit_index].id != actor_id)
+            return false;
+        battle_wc1_occupancy_preserve_or_close("WC1 pursuit move");
+        return true;
+    };
+    // sub_15523 zero step (dest == current): the unit stays on its tile, but the tail still
+    // runs (loc_407BF/loc_4142F/sub_41515): sub_1124A centres the camera, sub_1620A writes
+    // the facing, sub_12124 resets the pose, the settlement reads the current cell and
+    // sub_5401B/sub_17310 follow. Only sub_40295 loc_40589 skips the tail, and that
+    // same-tile-plus-facing test belongs to the caller.
     if (dest_x == actor_x && dest_y == actor_y) {
+        camera_center_on(actor_x, actor_y); // sub_1124A
         if (attack_facing >= 0 && attack_facing < 4) {
-            units_[(size_t)unit_index].facing = (int8_t)attack_facing;
+            units_[(size_t)unit_index].facing = (int8_t)attack_facing; // sub_1620A
             if (battle_trace_)
                 fprintf(stderr, "COMBAT: AI weapon_class=1 unit=%d zero-step facing to %d (sub_15523 returns 2; sub_1620A writes passed facing)\n",
                         actor_id, attack_facing);
-            reset_unit_pose(units_[(size_t)unit_index]); // sub_12124
-            settle();
-            return true;
         }
-        return false;
+        reset_unit_pose(units_[(size_t)unit_index]); // sub_12124
+        settle();
+        return finish_move();
     }
     // sub_40295 loc_405C4 (sub_15523 route) plus loc_407BF (sub_14FA4 truncation).
     // With use_wave == false the di == 1 selection builds its route on the current turn's
@@ -3083,13 +3105,16 @@ bool CombatII::battle_ai_wc1_walk_to(int unit_index, int actor_id, int actor_x, 
                     settle_empty_route ? "settling on the current tile (di==1 tail)"
                                        : "no movement");
         if (!settle_empty_route || settle_grid.empty()) return false;
-        // sub_43526 loc_437BC / sub_438AE loc_43B36 ignore sub_15523's result. sub_1620A
-        // still writes the facing, sub_12124 resets the pose, and sub_3C993/sub_167C9 settle
-        // on the current tile before the 5401B/17310 tail.
+        // sub_43526 loc_437BC / sub_438AE loc_43B36 / sub_41515 ignore sub_15523's result.
+        // sub_1124A still centres the camera, sub_1620A writes the facing, sub_12124 resets
+        // the pose and sub_3C993/sub_167C9 settle on the current tile before the
+        // 5401B/17310 tail.
+        camera_center_on(actor_x, actor_y);                            // sub_1124A
         if (attack_facing >= 0 && attack_facing < 4)
             units_[(size_t)unit_index].facing = (int8_t)attack_facing;
         reset_unit_pose(units_[(size_t)unit_index]);                   // sub_12124
         settle();
+        return finish_move();
     } else {
         if (battle_trace_)
             fprintf(stderr, "COMBAT: AI weapon_class=1 unit=%d walks %zu step(s) to=(%d,%d) toward hostile (%d,%d) facing=%d budget=%d cost=%d (15523 route + 14FA4 truncation)\n",
@@ -3098,20 +3123,7 @@ bool CombatII::battle_ai_wc1_walk_to(int unit_index, int actor_id, int actor_x, 
         if (!battle_ai_play_walk(unit_index, walk_path, walk_facing)) return false;
         settle();
     }
-    battle_after_move(unit_index);
-    if (should_exit_ || unit_index < 0 || (size_t)unit_index >= units_.size() ||
-        !units_[(size_t)unit_index].active || units_[(size_t)unit_index].id != actor_id)
-        return false;
-    // sub_40295: sub_5401B then sub_17310; 0 ends the turn (terrain death).
-    if (battle_terrain_17310(unit_index) == 0) {
-        if (battle_trace_) fprintf(stderr, "COMBAT: AI unit=%d terrain death, turn ends (sub_17310=0)\n", actor_id);
-        return false;
-    }
-    if (should_exit_ || unit_index < 0 || (size_t)unit_index >= units_.size() ||
-        !units_[(size_t)unit_index].active || units_[(size_t)unit_index].id != actor_id)
-        return false;
-    battle_wc1_occupancy_preserve_or_close("WC1 pursuit move");
-    return true;
+    return finish_move();
 }
 
 bool CombatII::battle_ai_play_walk(int unit_index, const std::vector<std::pair<int,int>>& full_path,
@@ -3740,8 +3752,9 @@ bool CombatII::battle_ai_class_a4_4426d(int unit_index) {
 //   Failure (< 0) -> di = 1. Success -> sub_15523 + sub_1620A walk (BFS here) followed
 //   by the settlement (S>>2)*10 + si, with S = budget - E8F46[arrival] and sub_3C993
 //   clearing [57h]/[7F]/[81h], then si = sub_167C9 (= 10 + 30n) and sub_5401B/sub_17310
-//   inside the walk; the loop resumes at loc_416C0 -> loc_41575 while gauge > si+0x18 and
-//   otherwise ends.
+//   inside the walk. sub_13B37 is not tested here, so an empty sub_15523 route still
+//   runs the tail and settles on the current tile; the loop resumes at loc_416C0 ->
+//   loc_41575 while gauge > si+0x18 and otherwise ends.
 // - di = 1 exit (loc_41691): when gauge > 0x28, centre the camera (sub_1124A) and heal
 //   through sub_4D3BA.
 // - On exit [57h] = 0, [81h] = 0 and [7Fh] = 0 (loc_416D6).
@@ -3790,8 +3803,11 @@ bool CombatII::battle_ai_41515_retreat(int unit_index) {
         unit_pos(before_x, before_y);
         // sub_15523 route + sub_1620A walk + sub_12124/sub_11E04/sub_45559,
         // settlement sub_3C993, then sub_167C9/sub_13F8A and sub_5401B/sub_17310
-        // (the same walk-tail approximation as the WC1 branch walk).
-        if (!battle_ai_wc1_branch_walk(unit_index, fx, fy, ff, budget, si, -1, -1)) {
+        // (the same walk-tail approximation as the WC1 branch walk). sub_41515 never
+        // tests sub_13B37, so a successful sub_3EF12 still runs this tail and settles on
+        // the current tile when sub_15523 has no route.
+        if (!battle_ai_wc1_branch_walk(unit_index, fx, fy, ff, budget, si, -1, -1,
+                                       false, nullptr, false, true)) {
             if (battle_trace_)
                 fprintf(stderr, "COMBAT: warning: AI unit=%d sub_41515 retreat walk failed (no path/terrain death), turn consumed (pos=(%d,%d) budget=%d si=%d)\n",
                         actor_id, before_x, before_y, budget, si);

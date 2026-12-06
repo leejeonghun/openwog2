@@ -549,8 +549,12 @@ int CombatII::battle_ai_40295_walk(int unit_index, int dest_x, int dest_y, int f
         settle_grid[(size_t)start_idx] -= 1;
 
     if (dest_x == ax && dest_y == ay) {
-        // sub_15523 zero-step -> sub_1620A only applies the facing.
+        // sub_15523 zero-step (loc_407BF): sub_1124A centres the camera, sub_1620A applies
+        // the facing, sub_12124 clears the pose, then the settlement below reads the
+        // current cell and sub_5401B/sub_17310 follow.
+        camera_center_on(ax, ay);
         if (facing >= 0 && facing < 4) units_[(size_t)unit_index].facing = (int8_t)facing;
+        reset_unit_pose(units_[(size_t)unit_index]);
     } else {
         // Port of sub_40295 loc_405C4 (15523 route) and loc_406DB (14300 0xD2, 1419C,
         // 1499C, 15342, 15523, 14FA4). With use_wave the D2 wave decides whether the
