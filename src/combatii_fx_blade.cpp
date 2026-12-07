@@ -476,8 +476,9 @@ int CombatII::battle_fx_275a4(int unit_index, int tx, int ty, int k) {
 //   trail slots 21..1 (slot 1 therefore duplicates the new slot 0); draw slots 0,3,...,21 with
 //   5EFB9 (clipped 1:1) -> 5E9E8 -> 499E4. While the radius is negative the insert is skipped
 //   but the trail still shifts and draws (20 more frames).
-//   Tail (loc_27546): 31 rows at x = last inserted x, y = last y down to y-30, frame 0 through
-//   1FFFE -> 284A3 (white palette flash) -> 1FFCD.
+//   Tail (loc_27546): 30 rows at x = last inserted x, y = last y down to y-29, frame 0 through
+//   1FFFE -> 284A3 (white palette flash) -> 1FFCD. The ASM compares cx with si = last_y-1Eh
+//   after the dec, so the row at last_y-1Eh is never drawn.
 int CombatII::battle_fx_272ad(int unit_index, int tx, int ty, int k) {
     (void)unit_index; (void)k;
     if (!battle_nsp_load("soulreca.nsp") || magic_frames_.empty()) return 0;
@@ -520,10 +521,10 @@ int CombatII::battle_fx_272ad(int unit_index, int tx, int ty, int k) {
         wait_game_tick();                                   // sub_499E4
         radius -= 2;                                        // `sub ecx,2`
     }
-    // loc_27546: 31 rows (last_y ... last_y-30) of frame 0 through 1FFFE.
+    // loc_27546: 30 rows (last_y ... last_y-29) of frame 0 through 1FFFE.
     if (!should_exit_) {
         const MagicFxFrame& fr0 = magic_frames_[0];
-        for (int yy = last_y; yy >= last_y - 0x1E && !should_exit_; --yy) {
+        for (int yy = last_y; yy > last_y - 0x1E && !should_exit_; --yy) {   // cmp cx,si after dec
             battle_fx_blit(0, last_x + fr0.xo, yy + fr0.yo);
             battle_fx_present_454b3();
             wait_game_tick();
@@ -544,8 +545,9 @@ int CombatII::battle_fx_272ad(int unit_index, int tx, int ty, int k) {
 //   (2) 4F4CD(32h) -> var_28 = 0Dh (frame), descent start var_30 = anchor y+0Ch,
 //       var_24 = anchor y-0BCh
 //   (3) descent: 5 frames (13..17) + 15 hold frames (18..32) + 4 closing frames (33..36).
-//       Each frame draws frame 12 through 5EFB9, one 5F29D frame at y=anchor+0Ch, and 25
-//       5F305 rows from anchor+0Ch down to anchor-0BCh (step -8, last row excluded).
+//       Each frame draws frame 12 through 5EFB9, one 5F29D frame at y=anchor+0Ch, 25 5F305
+//       rows from anchor+0Ch down to anchor-0BCh (step -8, last row excluded), and then
+//       12F2A(unit) before 5E9E8 (ASM loc_599D9..call sub_12F2A at 99575).
 //   5EFB9/5F29D/5F305 are all 1:1 blitters; 5EFB9 clips at 13Fh/C7h, 5F29D does not and
 //   applies the 61147 LUT, and 5F305 clips like 5EFB9. No scale/rotation is involved.
 int CombatII::battle_fx_59675(int target_index) {
@@ -612,6 +614,7 @@ int CombatII::battle_fx_59675(int target_index) {
         clipped(12 - k, ax, ay);
         tinted_u(16 - k, ax, base_y);
         column(21 - k, base_y, bottom);
+        battle_fx_redraw_unit(target_index);                // sub_12F2A(unit) — ASM 99575
         render_battle_map(false, false, true);              // sub_10AEB + sub_12BEE
         battle_fx_flush();                                  // sub_12E01
         battle_fx_commit();                                 // sub_5E9E8

@@ -19,8 +19,11 @@
 //  - sub_10AEB/sub_12BEE map passes use render_battle_map(); loops that start at 454B3 and end
 //    with 5E9E8 use battle_fx_present_454b3(), and their 454D5+5E9E8 tails use
 //    battle_fx_present_454d5().
-//  - sub_1FFFE/sub_5EE51 map to battle_fx_blit; sub_56102 (sub_5EFB9) maps to
-//    battle_fx_blit_clipped, with the frame's xo/yo added at the call site.
+//  - sub_1FFFE (sub_5EE51 + the frame's xo/yo) maps to battle_fx_blit_1fffe; sub_56102
+//    (sub_5EFB9) maps to battle_fx_blit_clipped, with the frame's xo/yo added at the call site.
+//  - The drivers draw their rand_ values from the shared CombatII::combat_rand (sub_499BD
+//    equivalent) instead of an effect-local generator, so the global sequence advances as in
+//    the original. Spawn positions are computed as y (%0C8h) then x (%140h), the ASM order.
 //  - 1FEA4 appends to the table instead of replacing it: 56BD4 loads explosio(0..12), then
 //    firestor(13..89), then hellfire(90..) and keeps base 0/0x0D/0x5A, so this file uses
 //    fx_append_nsp, the appending variant of the same parser, instead of battle_nsp_load.
@@ -48,14 +51,9 @@ struct FxParticle {
 constexpr int FX_SLOTS = 100;   // 0x64
 FxParticle fx_slot[FX_SLOTS];
 
-// Rand_ replacement: the original returns 0..0x7FFF and callers take the remainder with idiv.
-// Unlike combat_rand elsewhere in the port, this generator is effect-only and file-local.
-unsigned fx_seed = 0x2F6E2B1u;
-int fx_rand() {
-    fx_seed = fx_seed * 1103515245u + 12345u;
-    return (int)((fx_seed >> 16) & 0x7FFFu);
-}
-int fx_rand_mod(int n) { return n > 0 ? fx_rand() % n : 0; }
+// The original calls the C runtime rand_ directly and takes the remainder with idiv; every
+// spawn therefore advances the one global sequence. The member combat_rand (sub_499BD) is the
+// port's shared replacement, so these drivers must use it too.
 
 // sub_56129: allocate and zero the 100 slots.
 void fx_particles_init() {
@@ -172,11 +170,15 @@ int CombatII::battle_fx_5666e(int unit_index, int tx, int ty, int k) {
         for (int i = 0; i < FX_SLOTS && !should_exit_; ++i) {
             FxParticle& p = fx_slot[i];
             if (p.state == 0) {
-                const int r = fx_rand_mod(4);
+                const int r = combat_rand(4);
                 if (r == 0) {                        // loc_5674D
-                    fx_spawn(i, fx_rand_mod(320), fx_rand_mod(200), 0, 5, 1);
+                    const int py = combat_rand(200);   // first rand -> idiv 0C8h
+                    const int px = combat_rand(320);   // second rand -> idiv 140h
+                    fx_spawn(i, px, py, 0, 5, 1);
                 } else if (r == 1) {                 // loc_56786
-                    fx_spawn(i, fx_rand_mod(320), fx_rand_mod(200), 5, 8, 1);
+                    const int py = combat_rand(200);
+                    const int px = combat_rand(320);
+                    fx_spawn(i, px, py, 5, 8, 1);
                 }
                 continue;
             }
@@ -246,9 +248,16 @@ int CombatII::battle_fx_56896(int unit_index, int tx, int ty, int k) {
         for (int i = 0; i < 0x50 && !should_exit_; ++i) {
             FxParticle& p = fx_slot[i];
             if (p.state == 0) {
-                const int r = fx_rand_mod(4);
-                if (r == 0) fx_spawn(i, fx_rand_mod(320), fx_rand_mod(200), 0, 5, 1);
-                else if (r == 1) fx_spawn(i, fx_rand_mod(320), fx_rand_mod(200), 5, 8, 1);
+                const int r = combat_rand(4);
+                if (r == 0) {
+                    const int py = combat_rand(200);   // first rand -> idiv 0C8h
+                    const int px = combat_rand(320);   // second rand -> idiv 140h
+                    fx_spawn(i, px, py, 0, 5, 1);
+                } else if (r == 1) {
+                    const int py = combat_rand(200);
+                    const int px = combat_rand(320);
+                    fx_spawn(i, px, py, 5, 8, 1);
+                }
                 continue;
             }
             battle_fx_blit_1fffe(p.base + p.frame, p.x, p.y);            // sub_1FFFE
@@ -263,8 +272,11 @@ int CombatII::battle_fx_56896(int unit_index, int tx, int ty, int k) {
             for (int i = 0x50; i < 0x64 && !should_exit_; ++i) {
                 FxParticle& p = fx_slot[i];
                 if (p.state == 0) {
-                    if (fx_rand_mod(4) == 3)
-                        fx_spawn(i, fx_rand_mod(320), fx_rand_mod(200), 0x0D, 7, 1);
+                    if (combat_rand(4) == 3) {
+                        const int py = combat_rand(200);   // first rand -> idiv 0C8h
+                        const int px = combat_rand(320);   // second rand -> idiv 140h
+                        fx_spawn(i, px, py, 0x0D, 7, 1);
+                    }
                     continue;
                 }
                 battle_fx_blit_1fffe(p.base + p.frame, p.x, p.y);        // sub_1FFFE
@@ -278,7 +290,7 @@ int CombatII::battle_fx_56896(int unit_index, int tx, int ty, int k) {
         }
         if (done) break;
         if (ticks % 5 == 0) sfx(0x32);               // remainder of `idiv ebp(5)` is 0
-        if (fx_rand_mod(10) == 0) sfx(0x33);         // 499BD(0A) == 0
+        if (combat_rand(10) == 0) sfx(0x33);         // 499BD(0A) == 0
         ++ticks;
         battle_fx_present_454d5();                   // sub_454D5 + sub_5E9E8
         wait_game_tick();
@@ -358,9 +370,16 @@ int CombatII::battle_fx_56bd4(int unit_index, int tx, int ty, int k) {
         for (int i = 0; i < 0x50 && !should_exit_; ++i) {
             FxParticle& p = fx_slot[i];
             if (p.state == 0) {
-                const int r = fx_rand_mod(4);
-                if (r == 0) fx_spawn(i, fx_rand_mod(320), fx_rand_mod(200), 0, 5, 1);
-                else if (r == 1) fx_spawn(i, fx_rand_mod(320), fx_rand_mod(200), 5, 8, 1);
+                const int r = combat_rand(4);
+                if (r == 0) {
+                    const int py = combat_rand(200);   // first rand -> idiv 0C8h
+                    const int px = combat_rand(320);   // second rand -> idiv 140h
+                    fx_spawn(i, px, py, 0, 5, 1);
+                } else if (r == 1) {
+                    const int py = combat_rand(200);
+                    const int px = combat_rand(320);
+                    fx_spawn(i, px, py, 5, 8, 1);
+                }
                 continue;
             }
             battle_fx_blit_1fffe(p.base + p.frame, p.x, p.y);            // sub_1FFFE
@@ -375,8 +394,11 @@ int CombatII::battle_fx_56bd4(int unit_index, int tx, int ty, int k) {
         for (int i = 0x50; i < 0x5A && !should_exit_; ++i) {
             FxParticle& p = fx_slot[i];
             if (p.state == 0) {
-                if (fx_rand_mod(4) == 1)
-                    fx_spawn(i, fx_rand_mod(320), fx_rand_mod(200), 0x0D, 7, 1);
+                if (combat_rand(4) == 1) {
+                    const int py = combat_rand(200);   // first rand -> idiv 0C8h
+                    const int px = combat_rand(320);   // second rand -> idiv 140h
+                    fx_spawn(i, px, py, 0x0D, 7, 1);
+                }
                 continue;
             }
             battle_fx_blit_1fffe(p.base + p.frame, p.x, p.y);            // sub_1FFFE
@@ -388,8 +410,8 @@ int CombatII::battle_fx_56bd4(int unit_index, int tx, int ty, int k) {
             }
         }
         if (done) break;
-        if (ticks % 5 == 0) sfx(0x32 + 2 * fx_rand_mod(2));  // 499BD(2) -> 32h/34h
-        if (fx_rand_mod(10) == 0) sfx(0x33);
+        if (ticks % 5 == 0) sfx(0x32 + 2 * combat_rand(2));  // 499BD(2) -> 32h/34h
+        if (combat_rand(10) == 0) sfx(0x33);
         ++ticks;
         battle_fx_present_454d5();                   // sub_454D5 + sub_5E9E8
         wait_game_tick();
@@ -454,14 +476,14 @@ int CombatII::battle_fx_57766(int unit_index, int tx, int ty, int k) {
                 if (no_more) continue;
                 // ASM 96835-96867 / 97121-97153 / 97482-97515: push rand%10 as the state and
                 // 3 as the period, so sub_56178 stores period=3 (+0Ah) and state=rand%10 (+4).
-                const int state = fx_rand_mod(10);
-                const int sy = fx_rand_mod(200);     // ASM: first spawn rand (%0C8h) -> +2
-                const int sx = fx_rand_mod(320);     // ASM: second rand (%140h) -> +0
+                const int state = combat_rand(10);
+                const int sy = combat_rand(200);     // ASM: first spawn rand (%0C8h) -> +2
+                const int sx = combat_rand(320);     // ASM: second rand (%140h) -> +0
                 fx_spawn(i, sx, sy, 0, 3, state);
-                p.vx = (int16_t)(5 + fx_rand_mod(0x14));
-                p.vy = (int16_t)(5 + fx_rand_mod(0x14));
-                if (fx_rand_mod(2)) p.vx = (int16_t)(-p.vx);
-                if (fx_rand_mod(2)) p.vy = (int16_t)(-p.vy);
+                p.vx = (int16_t)(5 + combat_rand(0x14));
+                p.vy = (int16_t)(5 + combat_rand(0x14));
+                if (combat_rand(2)) p.vx = (int16_t)(-p.vx);
+                if (combat_rand(2)) p.vy = (int16_t)(-p.vy);
                 continue;
             }
             ++p.age;
@@ -536,14 +558,14 @@ int CombatII::battle_fx_57ac4(int unit_index, int tx, int ty, int k) {
                 if (no_more) continue;
                 // ASM 96835-96867 / 97121-97153 / 97482-97515: push rand%10 as the state and
                 // 3 as the period, so sub_56178 stores period=3 (+0Ah) and state=rand%10 (+4).
-                const int state = fx_rand_mod(10);
-                const int sy = fx_rand_mod(200);     // ASM: first spawn rand (%0C8h) -> +2
-                const int sx = fx_rand_mod(320);     // ASM: second rand (%140h) -> +0
+                const int state = combat_rand(10);
+                const int sy = combat_rand(200);     // ASM: first spawn rand (%0C8h) -> +2
+                const int sx = combat_rand(320);     // ASM: second rand (%140h) -> +0
                 fx_spawn(i, sx, sy, 0, 3, state);
-                p.vx = (int16_t)(5 + fx_rand_mod(0x14));
-                p.vy = (int16_t)(5 + fx_rand_mod(0x14));
-                if (fx_rand_mod(2)) p.vx = (int16_t)(-p.vx);
-                if (fx_rand_mod(2)) p.vy = (int16_t)(-p.vy);
+                p.vx = (int16_t)(5 + combat_rand(0x14));
+                p.vy = (int16_t)(5 + combat_rand(0x14));
+                if (combat_rand(2)) p.vx = (int16_t)(-p.vx);
+                if (combat_rand(2)) p.vy = (int16_t)(-p.vy);
                 continue;
             }
             ++p.age;
@@ -566,8 +588,10 @@ int CombatII::battle_fx_57ac4(int unit_index, int tx, int ty, int k) {
         for (int i = 0x50; i < 0x64 && !should_exit_; ++i) {
             FxParticle& p = fx_slot[i];
             if (p.state != 1) {
-                const int state = fx_rand_mod(4);          // 56178 state = rand%4
-                fx_spawn(i, fx_rand_mod(320), fx_rand_mod(200), 0x0C, 7, state);
+                const int state = combat_rand(4);          // 56178 state = rand%4
+                const int py = combat_rand(200);           // first position rand -> +2
+                const int px = combat_rand(320);           // second position rand -> +0
+                fx_spawn(i, px, py, 0x0C, 7, state);
                 continue;
             }
             draw_off(p.base + p.frame, p.x, p.y);
@@ -579,7 +603,7 @@ int CombatII::battle_fx_57ac4(int unit_index, int tx, int ty, int k) {
         for (int i = 0; i < 0x0A; ++i) if (fx_slot[i].state == 1) any_alive = true;
         if (no_more && !any_alive) break;
         if (++ticks % 6 == 0) sfx(0x32);
-        if (fx_rand_mod(10) == 0) sfx(0x33);
+        if (combat_rand(10) == 0) sfx(0x33);
         battle_fx_present_454b3();                   // sub_454B3 + sub_5E9E8
         wait_game_tick();
     }
@@ -634,7 +658,7 @@ int CombatII::battle_fx_57f18(int unit_index, int tx, int ty, int k) {
     for (int guard = 0; guard < 0x6000 && !should_exit_; ++guard) {
         wait_retrace(1);                           // sub_562C1 -> sub_5FD1C -> sub_5E943
         pal_ramp_step(0x4B, 0x32);                 // sub_562C1 (3% ramp per frame)
-        cam_fine_y_ = (int16_t)(fx_rand_mod(3) - 1);  // low word of dword_BA838 (screen shake)
+        cam_fine_y_ = (int16_t)(combat_rand(3) - 1);  // low word of dword_BA838 (screen shake)
         for (int i = 0x0A; i < 0x0E; ++i) {
             FxParticle& p = fx_slot[i];
             ++p.frame;
@@ -647,14 +671,14 @@ int CombatII::battle_fx_57f18(int unit_index, int tx, int ty, int k) {
                 if (no_more) continue;
                 // ASM 96835-96867 / 97121-97153 / 97482-97515: push rand%10 as the state and
                 // 3 as the period, so sub_56178 stores period=3 (+0Ah) and state=rand%10 (+4).
-                const int state = fx_rand_mod(10);
-                const int sy = fx_rand_mod(200);     // ASM: first spawn rand (%0C8h) -> +2
-                const int sx = fx_rand_mod(320);     // ASM: second rand (%140h) -> +0
+                const int state = combat_rand(10);
+                const int sy = combat_rand(200);     // ASM: first spawn rand (%0C8h) -> +2
+                const int sx = combat_rand(320);     // ASM: second rand (%140h) -> +0
                 fx_spawn(i, sx, sy, 0, 3, state);
-                p.vx = (int16_t)(5 + fx_rand_mod(0x14));
-                p.vy = (int16_t)(5 + fx_rand_mod(0x14));
-                if (fx_rand_mod(2)) p.vx = (int16_t)(-p.vx);
-                if (fx_rand_mod(2)) p.vy = (int16_t)(-p.vy);
+                p.vx = (int16_t)(5 + combat_rand(0x14));
+                p.vy = (int16_t)(5 + combat_rand(0x14));
+                if (combat_rand(2)) p.vx = (int16_t)(-p.vx);
+                if (combat_rand(2)) p.vy = (int16_t)(-p.vy);
                 continue;
             }
             ++p.age;
@@ -674,8 +698,10 @@ int CombatII::battle_fx_57f18(int unit_index, int tx, int ty, int k) {
             FxParticle& p = fx_slot[i];
             if (p.state != 1) {
                 if (no_more) continue;
-                const int state = fx_rand_mod(4);          // 56178 state = rand%4
-                fx_spawn(i, fx_rand_mod(320), fx_rand_mod(200), 0x0C, 7, state);
+                const int state = combat_rand(4);          // 56178 state = rand%4
+                const int py = combat_rand(200);           // first position rand -> +2
+                const int px = combat_rand(320);           // second position rand -> +0
+                fx_spawn(i, px, py, 0x0C, 7, state);
                 continue;
             }
             draw_off(p.base + p.frame, p.x, p.y);
@@ -688,10 +714,10 @@ int CombatII::battle_fx_57f18(int unit_index, int tx, int ty, int k) {
             FxParticle& p = fx_slot[i];
             if (p.state != 1) {
                 if (no_more) continue;
-                const int r = fx_rand_mod(3);
-                const int state = fx_rand_mod(5);
-                const int y = -fx_rand_mod(100);
-                const int x = fx_rand_mod(320) + 0x50;
+                const int r = combat_rand(3);
+                const int state = combat_rand(5);
+                const int y = -combat_rand(100);
+                const int x = combat_rand(320) + 0x50;
                 const int base = (r == 0) ? 0x13 : (r == 1 ? 0x17 : 0x1B);
                 fx_spawn(i, x, y, base, 4, state);   // state = rand%5 (drawn only when 1)
                 continue;
@@ -713,7 +739,7 @@ int CombatII::battle_fx_57f18(int unit_index, int tx, int ty, int k) {
         bool any_alive = false;
         for (int i = 0x14; i < 0x3C; ++i) if (fx_slot[i].state == 1) any_alive = true;
         if (no_more && !any_alive) break;
-        if (fx_rand_mod(10) == 0) sfx(0x33);
+        if (combat_rand(10) == 0) sfx(0x33);
         ++ticks;
         battle_fx_present_454b3();                   // sub_454B3 + sub_5E9E8
         wait_game_tick();
