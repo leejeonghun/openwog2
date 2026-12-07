@@ -31,15 +31,17 @@
 //      1033B(5) -> 44D6E(1) (map dim) -> 200DE(unit, 0) (camera to the caster tile) ->
 //      4x { 30824(0, 0Ah); inc ebx; 499E4 } (mix 0x60..0xFF of the palette 10% toward 0).
 //   4. Nine passes:
-//      - poses 5 and 6 for 3 frames each: 454B3 -> 12F2A (caster) -> 35594 (particles) ->
-//        5E9E8 -> 499E4.
+//      - poses 5 and 6 for 3 frames each: 3555A (target wobble) -> 454B3 -> 12F2A (caster) ->
+//        35594 (particles) -> 5E9E8 -> 499E4.
 //      - 4F4CD(32h) then respawn exactly one empty slot:
 //          x = 10971(unit.x) + xoff[f] + 499BD(var_10),
 //          y = 10988(unit.y) + yoff[f] + 499BD(var_14), counter = count.
 //      - 3 more frames in the current pose.
-//   5. Until no slot is empty: toggle dword_BA838 between 5 and -5 and run one frame
-//      (particles only).
-//   6. 4F4CD(15h) -> poses 7, 5, 8, 9 for 3 frames each (no particles, wobble 5/-5).
+//   5. While any particle slot is alive: toggle dword_BA838 between 5 and -5 and run one
+//      frame:
+//      454B3 -> 3555A -> 12F2A -> 35594 -> 5E9E8 -> 499E4 (3555A after the world pass here).
+//   6. 4F4CD(15h) -> poses 7, 5, 8, 9 for 3 frames each (no particles, wobble 5/-5):
+//      toggle -> 3555A (pose index 0 only) -> 454B3 -> 12F2A -> 5E9E8 -> 499E4.
 //   7. Snipe trail: anchor = 10971(unit.x)+xoff[f], 10988(unit.y)+yoff[f]; base frame =
 //      frame[f]. 1033B(0Fh), dword_BA838 = 0.
 //      - cx = 3..6: anchor += step, blit frame+cx, 12F2A, 5E9E8, 499E4.
@@ -68,8 +70,11 @@
 //     Six stacked push arguments make the register labels ambiguous (var_10/var_14 read
 //     as both rand range and step), so the step comes from the var_C/var_8 values in
 //     step 2, matching the observed per-frame flow along the facing.
-//   - sub_3555A always takes the target [65h]=0 path because var_4 is never incremented;
-//     carried over as is.
+//   - sub_3555A's wobble counter (var_4) is a byte local of sub_356DB, zeroed at entry and
+//     set to 4 by sub_35594 (ASM 50562-50563) when a particle counter is 3..4 (frame
+//     base+1 branch). While it is > 0 the target pose is repainted by sub_1214F and [65h]
+//     receives +6 (odd counter) or -6 (even), then the counter is decremented; at 0 [65h]
+//     is cleared. The port keeps that byte across the particle frames.
 //   - 11EE4/11E04 (release and re-register occupancy) become A.fx_sprite_hidden, which the
 //     port's CC998 occupancy reads.
 //   - 287AF is a 24-frame hit pace; replaced by game_timer_set(6) as in the other bodies
@@ -170,25 +175,40 @@ int CombatII::battle_fx_356db_anim(int unit_index) {
             wait_game_tick();                                // sub_499E4
         }
 
+        int shake = 0;                                       // var_4 (byte), zeroed at entry
         auto blit = [&](int frame, int x, int y) {           // sub_5EE51
             if (frame < 0 || frame >= (int)magic_frames_.size()) return;
             const MagicFxFrame& e = magic_frames_[(size_t)frame];
             fx_blit_nsp(frame, x + e.xo, y + e.yo);
         };
         // sub_35594: counter > 4 -> frame, > 2 -> frame+1, else frame+2; then counter--.
+        // The 3..4 branch also stores 4 into the caller's var_4 through the second stack arg
+        // (ASM 50562-50563), which arms the target wobble below.
         auto draw_particles = [&]() {
             for (int i = 0; i < 10; ++i) {
                 if (pcnt[i] <= 0) continue;
-                const int fb = kFrameBase[f] + (pcnt[i] > 4 ? 0 : (pcnt[i] > 2 ? 1 : 2));
+                const int c = pcnt[i];
+                const int fb = kFrameBase[f] + (c > 4 ? 0 : (c > 2 ? 1 : 2));
+                if (c > 2 && c <= 4) shake = 4;               // mov byte ptr [eax], 4
                 blit(fb, px[i], py[i]);
                 px[i] += step_x;
                 py[i] += step_y;
                 --pcnt[i];
             }
         };
-        // sub_3555A: target [65h] wobble. var_4 is always 0, so only the store-0 path runs.
+        // sub_3555A(&var_4): target [65h] wobble. A non-zero counter repaints the target pose
+        // through sub_1214F and applies +6 on odd counters / -6 on even ones, then decrements;
+        // 0 clears [65h] without touching the pose.
         auto wobble_target = [&]() {
-            if (ti >= 0 && (size_t)ti < units_.size()) units_[(size_t)ti].walk_off_x = 0;
+            if (ti < 0 || (size_t)ti >= units_.size()) return;
+            auto& T = units_[(size_t)ti];
+            if (shake > 0) {
+                T.anim_frame = (T.sprite_type < 0x12C) ? (uint8_t)0x0A : (uint8_t)0x00; // sub_1214F
+                T.walk_off_x = (int8_t)(T.walk_off_x + ((shake & 1) ? 6 : -6));
+                --shake;
+            } else {
+                T.walk_off_x = 0;
+            }
         };
         // 454B3 -> 12F2A (caster) -> particles -> 5E9E8 -> 499E4
         auto unit_frame = [&](int pose) {
@@ -228,16 +248,26 @@ int CombatII::battle_fx_356db_anim(int unit_index) {
         for (int guard = 0; guard < 0x4000 && !should_exit_; ++guard) {
             cam_fine_y_ = (cam_fine_y_ == 5) ? (int16_t)-5 : (int16_t)5; // toggle dword_BA838
             int i = 0;
-            for (; i < 10; ++i) if (pcnt[i] == 0) break;
-            if (i == 10) break;                                  // `cmp ax,0Ah; jz`
-            wobble_target();
-            unit_frame((int)A.anim_frame);
+            for (; i < 10; ++i) if (pcnt[i] != 0) break;          // first live slot
+            if (i == 10) break;                                  // all slots empty -> `cmp ax,0Ah; jz`
+            // ASM loc_35BE1: 454B3 -> 3555A -> 12F2A -> 35594 -> 5E9E8 -> 499E4. Unlike the
+            // nine passes above, 3555A runs after the world pass here.
+            battle_fx_world();                                   // sub_454B3
+            battle_fx_overlay();                                 // sub_454D5 (fall-through)
+            wobble_target();                                     // sub_3555A
+            battle_draw_unit_now(unit_index);                    // sub_12F2A
+            draw_particles();                                    // sub_35594
+            battle_fx_commit();                                  // sub_5E9E8
+            wait_game_tick();                                    // sub_499E4
         }
         if (should_exit_) {
             pal_load_range(0, 256, &battle_master_palette_[0][0]);
             battle_dim_row0_ = false;
             battle_highlight_clear();
             A.fx_sprite_hidden = false;
+            // The wobble can be mid-way here (unlike the original, which has no early exit),
+            // so clear the target's [64h]/[65h] the same way sub_12124 does.
+            if (ti >= 0 && (size_t)ti < units_.size()) reset_unit_pose(units_[(size_t)ti]);
             battle_nsp_release();
             weather_tick_enabled_ = true;
             return 1;
@@ -249,9 +279,9 @@ int CombatII::battle_fx_356db_anim(int unit_index) {
             A.anim_frame = kPose[c];
             for (int k = 0; k < 3 && !should_exit_; ++k) {
                 cam_fine_y_ = (cam_fine_y_ == 5) ? (int16_t)-5 : (int16_t)5;
+                if (c == 0) wobble_target();                     // `test cx,cx; jnz` -> sub_3555A
                 battle_fx_world();
                 battle_fx_overlay();
-                if (c == 0) wobble_target();                     // `test cx,cx; jnz` -> sub_3555A
                 battle_draw_unit_now(unit_index);
                 battle_fx_commit();
                 wait_game_tick();
