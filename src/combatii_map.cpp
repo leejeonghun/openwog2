@@ -2519,6 +2519,29 @@ void CombatII::render_battle_map_pass(bool magic_pass, bool overlay_only, bool s
                 // status overlay below the collected drop sprites. drop_in_cc998 is cleared when
                 // the counter reaches 6, so later frames take the branch above.
             }
+            // ---- sub_50BAF departure-side pillar (walk group != 0) ----
+            // The unit teleports to the destination, so sub_50216's second call (saved tile,
+            // saved facing, dx = 7 - E5A50) has no unit body under it: only the silhouette and
+            // the EVENT.SYB stage are drawn, exactly like the spawn/retreat drop entries.
+            if (u.drop_ghost_step >= 0 && !units_only_12e01) {
+                load_event_syb();
+                const int gdx = 7 - u.drop_ghost_step;
+                if (gdx >= 0 && gdx <= 7) {
+                    static const std::vector<NC2Frame> kEmptySyb;
+                    const std::vector<NC2Frame>& syb = event_syb_ ? *event_syb_ : kEmptySyb;
+                    const int gx = (u.drop_ghost_x - cam_tile_x_) * TOWN_TILE_W + cam_fine_x_ + UNIT_ANCHOR_X;
+                    const int gy = (u.drop_ghost_y - cam_tile_y_) * TOWN_TILE_H + cam_fine_y_ + UNIT_ANCHOR_Y;
+                    const int gfoot = u.drop_ghost_y * TOWN_TILE_H + 6;
+                    if (gdx > 1) {                           // sub_50216: dx <= 1 skips the silhouette
+                        const NC2Frame* sf = nc2_frame_for(u.sprite_type, u.drop_ghost_facing & 3, 0);
+                        if (sf) drop_draws_.push_back({gx, gy, gfoot, 3, 9 - gdx, sf});
+                    }
+                    if ((size_t)u.drop_ghost_step < syb.size() && !syb[u.drop_ghost_step].pixels.empty()) {
+                        const NC2Frame& ds = syb[u.drop_ghost_step];
+                        drop_draws_.push_back({gx, gy, gfoot, 2, 0, &ds});
+                    }
+                }
+            }
             // ---- sub_12567 (dasm 3751..3796): map_kind 6 flips facing from the unit tile
             // attribute ----
             //   attribute % 100 < 16 -> 0->1, 2->3   (towards the inner diagonal)

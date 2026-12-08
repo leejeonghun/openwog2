@@ -199,6 +199,11 @@ struct CombatUnitPlacement {
     // into CC998 until landing (sub_11F74); their map pass therefore draws no normal sprite or
     // status overlay.
     bool drop_in_cc998 = false;
+    // sub_50BAF (walk group != 0): the unit teleports to the destination at once, so a second
+    // sub_50216 pillar has to be anchored on the saved departure tile. dx = 7 - drop_ghost_step
+    // (E5A50) while the unit's own drop_step draws the arrival side (dx = E5A50).
+    int drop_ghost_step = -1;
+    int drop_ghost_x = 0, drop_ghost_y = 0, drop_ghost_facing = 0;
     // sub_1620A's step loop (sub_15EB5) clears the unit's old CC998 cells and writes the new
     // one through sub_11F74, which stores a single cell regardless of the D66A8 footprint.
     // The full footprint only returns with sub_11E04 on arrival, so a unit is 1x1 in the grid
@@ -358,7 +363,7 @@ struct VmEvent {
     int cam_speed = 1, cam_count = 0;
     // UnitMove (sub_516D0): per-record unit list plus group and frame count.
     //   walk_group = var_C (group byte of the first record). 0 branches to sub_16D3E (path
-    //   walking), non-zero to sub_50BAF (two-point interpolation) at loc_51950.
+    //   walking), non-zero to sub_50BAF (instant teleport with two light pillars) at loc_51950.
     //   walk_frames = word_EDD74 = max(path length+1 per record) for group 0, else 2.
     //   Spawn events (sub_50D9F) store its word_EDD74 here instead: max over the records of
     //   (count2-1) - (int8)(-count1) + 2, starting from 0.

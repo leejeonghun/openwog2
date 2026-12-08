@@ -1156,7 +1156,7 @@ CombatII::VmResult CombatII::run_vm(uint32_t offset) {
         case VM_MOVE: { // sub_516D0 (0x05): per record [sel][idx][group][load][count] + path
             // The first record's group becomes var_C for the whole command and later records
             // must match it (loc_5175A `cmp al,bl; jz`). loc_51950 branches on the group:
-            // 0 -> sub_16D3E (path walk), otherwise sub_50BAF (two-point interpolation).
+            // 0 -> sub_16D3E (path walk), otherwise sub_50BAF (teleport + light pillars).
             // All records register with dword_F0B9C+2 as the record count and walk at once.
             uint32_t start = c.off;
             int ref_group = -1;
@@ -2718,11 +2718,13 @@ bool CombatII::wait_for_input(uint32_t min_ms) {
 // unk_7110D = {2,3,4,3} / unk_71111 = {3,4,3,4} (COMBATII.ASM 0x7110D).
 // sub_16D3E's prologue (loc_16D78) picks the table from the class in [unit+5Ch], and sub_16A6D
 // reloads the pose as `[unit+64h] = table[unk_E5A70]` every 2 sub-frames.
-static uint8_t walk_pose_table(uint8_t class_byte, int idx) {
+static uint8_t walk_pose_table(bool special, int idx) {
     static const uint8_t table_a[4] = {2, 3, 4, 3};   // unk_7110D - normal classes
     static const uint8_t table_b[4] = {3, 4, 3, 4};   // unk_71111 - classes 0Fh..16h
-    const bool special = (class_byte >= 0x0F && class_byte <= 0x16);
     return special ? table_b[idx & 3] : table_a[idx & 3];
+}
+static uint8_t walk_pose_table(uint8_t class_byte, int idx) {
+    return walk_pose_table(class_byte >= 0x0F && class_byte <= 0x16, idx);
 }
 
 // Exact port of the 4-direction test order in sub_16D3E loc_16E1A / sub_52848.
@@ -2817,35 +2819,48 @@ void CombatII::play_spawn_fall(const VmEvent& ev) {
         }
     };
     for (int f = 0; f < frames; ++f) {
+        // sub_508E6 order (loc_5095A): sub_4559F -> sub_50216 draws the *current* stage ->
+        // even-frame E5A50 increment -> sub_5E9E8 -> sub_499E4. Drawing before the increment is
+        // what makes step 0 visible for the first two frames (the port used to advance first).
+        camera_update_frame();      // sub_4559F
+        present_cutscene_frame();   // sub_5E9E8
+        if (fall_trace) {
+            for (auto& w : ev.walk_units) {
+                const CombatUnitPlacement* u = unit_at(w.unit_index);
+                if (!u) continue;
+                fprintf(stderr, "COMBAT: f=%d unit=%d cnt=%d wait=%d step=%d sil=%d tile=(%d,%d)\n",
+                        f, w.unit_index, (int)u->anim_counter, u->drop_wait,
+                        u->drop_step, u->drop_sil, u->x, u->y);
+            }
+        }
+        if (bump_input()) { land_all(); return; }
         for (auto& w : ev.walk_units) {
             CombatUnitPlacement* u = unit_at(w.unit_index);
             if (!u) continue;
-            if ((f & 1) == 0) {                    // loc_5096A: test di,1 - every even frame
-                if (u->drop_wait > 0) {
-                    --u->drop_wait;                // E5A50++ (-count1 -> 0)
-                } else if (u->anim_counter < 7) {
-                    ++u->anim_counter;
+            if ((f & 1) != 0) continue;            // loc_5096A: test di,1 - every even frame
+            if (u->drop_wait > 0) {
+                --u->drop_wait;                    // E5A50++ (-count1 -> 0)
+                if (u->drop_wait == 0) {
+                    // E5A50 reached 0: the next frame must draw stage 0 (dx = E5A50 = 0).
                     u->drop_step = 7 - (int)u->anim_counter;
-                    u->drop_sil = 9 - (int)u->anim_counter;   // 5F517 cl = 9 - dx
-                } else if (u->anim_counter == 7) {
+                    u->drop_sil = 9 - (int)u->anim_counter;
+                }
+            } else if (u->anim_counter < 8) {
+                ++u->anim_counter;
+                if (u->anim_counter == 8) {
                     // loc_509B2: sub_11F74 writes the base tile into CC998; [64h] is not
                     // written (pose 3 kept)
-                    u->anim_counter = 8;
                     u->anim_frame = 3;
                     u->drop_step = -1;
                     u->drop_sil = 0;
                     u->walk_arrived = true;
+                } else {
+                    u->drop_step = 7 - (int)u->anim_counter;
+                    u->drop_sil = 9 - (int)u->anim_counter;   // 5F517 cl = 9 - dx
                 }
             }
-            if (fall_trace)
-                fprintf(stderr, "COMBAT: f=%d unit=%d cnt=%d wait=%d step=%d sil=%d tile=(%d,%d)\n",
-                        f, w.unit_index, (int)u->anim_counter, u->drop_wait,
-                        u->drop_step, u->drop_sil, u->x, u->y);
         }
-        camera_update_frame();      // sub_4559F
-        present_cutscene_frame();   // sub_5E9E8 + sub_499E4
-        if (bump_input()) { land_all(); return; }
-        wait_game_tick();
+        wait_game_tick();           // sub_499E4
     }
     // The spawn drop is over; return to the normal draw path and clear the step offset.
     for (auto& w : ev.walk_units) {
@@ -2872,14 +2887,19 @@ void CombatII::play_spawn_fall(const VmEvent& ev) {
 //     x-2 >= map width - 4 | y-4 >= map height - 8            (map border)
 //   The unit therefore walks only inside the current camera window, and the moment it would
 //   leave the window is when it disappears (1-1A uses dir=0, so it leaves through the bottom).
-//   Frame count word_EDD74 = max(stored points - unk_E5A50 + 2), and unk_E5A50 = -record byte 4
-//   (when nonzero the original locks state=2 and does nothing).
+//   Frame count word_EDD74 = max(var_8 - unk_E5A50 + 2), and unk_E5A50 = -record byte 4.
+//   var_8 is the stored-point count for mode 0, but a non-zero mode skips path generation and
+//   leaves var_8 = the step byte, so EDD74 = 2*step + 2 there. The byte add is 8-bit and the
+//   result is sign-extended (`cbw`). The delay is not a lock: sub_17071 increments E5A50 for
+//   every unit every frame and releases state 2 -> 0 when the counter reaches 0.
 //
 // ---- presentation (sub_17071) ----
 //   The prologue matches sub_16D3E (loc_16D78): timer 9, poses 2/3 with tables
-//   {3,4,3,4}/{2,3,4,3}, and unk_E5A70=3. Every frame:
-//     (a) while state is 0, aim at path[unk_E5A50], update facing [63h] and increment unk_E5A50.
-//         A target of 0FFh sets state=1 (arrived).
+//   {3,4,3,4}/{2,3,4,3}, and unk_E5A70=3. sub_17071 tests `cmp cl,0Fh; jbe`, so unlike
+//   sub_16D3E the class 0Fh keeps the normal table/pose. Every frame:
+//     (a) while state is 0, aim at path[unk_E5A50] and update facing [63h]; a target of 0FFh
+//         sets state=1 (arrived). unk_E5A50 is incremented for *every* unit afterwards
+//         (loc_171AF), which is what ends the -step delay.
 //     (b) 4 sub-frames of { sub_4559F (map + camera/window) -> sub_5E9E8 (present) ->
 //         sub_499E4 (one tick) }: state==1 removes the unit from the battle at that point and
 //         sets state=2; state==0 advances the pose through sub_16AEF. The tile advance happens
@@ -2905,6 +2925,7 @@ void CombatII::play_retreat(const VmEvent& ev) {
         int dir = 0;                              // record byte 5 (sub_49ABC jump table)
         int step = 0;                             // unk_E5A50[i] = -record byte 4
         int state = 2;                            // var_44[i]: 0 = walking, 1 = arrived, 2 = done
+        bool special_pose = false;                // sub_17071 prologue: class 10h..16h -> pose 2 / table B
         bool target_valid = false;                // whether this frame has a target (path[step])
         int target_x = 0, target_y = 0;
         std::vector<std::pair<int,int>> path;
@@ -2915,8 +2936,13 @@ void CombatII::play_retreat(const VmEvent& ev) {
         if (!unit_at(ev.leave_units[k])) continue;
         RetreatUnit e;
         e.ui = ev.leave_units[k];
-        e.dir = (k < ev.leave_dirs.size()) ? (ev.leave_dirs[k] & 3) : 0;
+        // sub_49ABC itself rejects dir > 3 (`cmp bl,3; ja`), so the byte is not masked.
+        e.dir = (k < ev.leave_dirs.size()) ? ev.leave_dirs[k] : 0;
         e.step = (k < ev.leave_steps.size()) ? ev.leave_steps[k] : 0;
+        // loc_17096 in sub_17071 uses `cmp cl,0Fh; jbe` (not `jb` like sub_16D3E), so class
+        // 0Fh is *not* special here: only 10h..16h use unk_71111 and pose 2.
+        const uint8_t cls = units_[(size_t)e.ui].code_b;
+        e.special_pose = (cls > 0x0F && cls <= 0x16);
         ents.push_back(std::move(e));
     }
     if (ents.empty()) { present_cutscene_frame(); return; }
@@ -2929,31 +2955,42 @@ void CombatII::play_retreat(const VmEvent& ev) {
     for (auto& e : ents) {
         CombatUnitPlacement* u = unit_at(e.ui);
         if (!u) continue;
-        const int sx = u->x, sy = u->y;
-        int x = sx, y = sy, k = 0;
-        while (k < 12) {
-            switch (e.dir) {                        // sub_49ABC jump table
-            case 0: y += 1; break;                  // south
-            case 1: x -= 1; break;                  // west
-            case 2: y -= 1; break;                  // north
-            default: x += 1; break;                 // east
+        // loc_514FA/loc_51538: the record step byte goes into var_8 before the mode test.
+        // `test bl,bl; jnz loc_51625` skips path generation for mode != 0, so var_8 keeps the
+        // step byte there and EDD74 becomes step - E5A50 + 2 = 2*step + 2.
+        uint8_t count_byte = (uint8_t)(-e.step);
+        if (ev.retreat_mode == 0) {
+            int x = u->x, y = u->y, k = 0;
+            while (k < 12) {
+                switch (e.dir) {                    // sub_49ABC jump table
+                case 0: y += 1; break;              // south
+                case 1: x -= 1; break;              // west
+                case 2: y -= 1; break;              // north
+                case 3: x += 1; break;              // east
+                default: break;                     // `cmp bl,3; ja`: no movement
+                }
+                if (x < cam_tile_x_) break;         // cmp ax, word dword_BA83C ; jl
+                if (x > cam_tile_x_ + 11) break;    // cmp edx, cam_x+0Bh ; jg
+                if (y < cam_tile_y_) break;
+                if (y > cam_tile_y_ + 11) break;
+                // loc_51557: `sub eax,2; mov dx,ax` keeps only the low 16 bits before the
+                // signed compare, so x < 2 (y < 4) becomes 0xFFFE/0xFFFF and ends the path.
+                if ((int)(uint16_t)(x - 2) >= (int)map_w_ - 4) break;  // word dword_BA842+2
+                if ((int)(uint16_t)(y - 4) >= (int)map_h_ - 8) break;  // word_BA840
+                e.path.push_back({ x, y });
+                ++k;
             }
-            if (x < cam_tile_x_) break;             // cmp ax, word dword_BA83C ; jl
-            if (x > cam_tile_x_ + 11) break;        // cmp edx, cam_x+0Bh ; jg
-            if (y < cam_tile_y_) break;
-            if (y > cam_tile_y_ + 11) break;
-            if (x - 2 >= (int)map_w_ - 4) break;    // word dword_BA842+2 = map width
-            if (y - 4 >= (int)map_h_ - 8) break;    // word_BA840 = map height
-            e.path.push_back({ x, y });
-            ++k;
+            count_byte = (uint8_t)e.path.size();         // var_8
         }
-        // Only units with unk_E5A50 == 0 walk (the prologue locks state=2 otherwise).
+        // Only units with unk_E5A50 == 0 walk in the first frame (the prologue locks state=2
+        // otherwise; loc_17120 releases them once their byte counter reaches 0).
         e.state = (e.step == 0) ? 0 : 2;
-        const int len = (int)e.path.size() - e.step + 2;
+        // loc_51625: `al = var_8 - E5A50 + 2` is an 8-bit add, then `cbw` sign-extends it.
+        const int len = (int)(int8_t)(uint8_t)(count_byte - (uint8_t)e.step + 2);
         if (len > edd74) edd74 = len;
         if (retreat_trace)
             fprintf(stderr, "COMBAT: unit %d tile=(%d,%d) dir=%d step=%d path=%zu state=%d\n",
-                    u->id, sx, sy, e.dir, e.step, e.path.size(), e.state);
+                    u->id, u->x, u->y, e.dir, e.step, e.path.size(), e.state);
     }
 
     // loc_5168C: mode != 0 leaves sub_17071. Mode 1 calls sub_508E6(4) (light pillar fades),
@@ -2972,7 +3009,7 @@ void CombatII::play_retreat(const VmEvent& ev) {
         if (!u) continue;
         u->anim_counter = 3;
         u->anim_phase = 0;
-        u->anim_frame = (u->code_b >= 0x0F && u->code_b <= 0x16) ? 2 : 3;
+        u->anim_frame = e.special_pose ? 2 : 3;
         u->walk_off_x = u->walk_off_y = 0;
     }
     camera_update_frame();
@@ -2988,23 +3025,28 @@ void CombatII::play_retreat(const VmEvent& ev) {
         // (a) target/facing/step advance (loc_17119 ~ loc_171C1)
         for (auto& e : ents) {
             e.target_valid = false;
-            if (e.step == 0) e.state = 0;            // cmp unk_E5A50[eax],0; jnz -> state unchanged
-            if (e.state != 0) continue;
-            CombatUnitPlacement* u = unit_at(e.ui);
-            if (!u) { e.state = 2; continue; }
-            if (e.step >= 0 && e.step < (int)e.path.size()) {
-                e.target_x = e.path[(size_t)e.step].first;
-                e.target_y = e.path[(size_t)e.step].second;
-                e.target_valid = true;
-                const int8_t fd = walk_facing_toward(u->x, u->y, e.target_x, e.target_y);
-                if (fd >= 0) u->facing = fd;
-            } else {
-                e.state = 1;                         // end of path (0FFh) -> arrived -> removed this frame
+            if (e.step == 0) e.state = 0;            // loc_17120: counter reached 0 -> walking
+            if (e.state == 0) {
+                CombatUnitPlacement* u = unit_at(e.ui);
+                if (!u) {
+                    e.state = 2;
+                } else if (e.step >= 0 && e.step < (int)e.path.size()) {
+                    e.target_x = e.path[(size_t)e.step].first;
+                    e.target_y = e.path[(size_t)e.step].second;
+                    e.target_valid = true;
+                    const int8_t fd = walk_facing_toward(u->x, u->y, e.target_x, e.target_y);
+                    if (fd >= 0) u->facing = fd;
+                } else {
+                    e.state = 1;                     // end of path (0FFh) -> arrived -> removed this frame
+                }
+                if (retreat_trace && e.target_valid)
+                    fprintf(stderr, "COMBAT: f=%d unit %d target=(%d,%d) face=%d\n",
+                            f, u->id, e.target_x, e.target_y, (int)u->facing);
             }
-            e.step++;                                // inc unk_E5A50[eax]
-            if (retreat_trace && e.target_valid)
-                fprintf(stderr, "COMBAT: f=%d unit %d target=(%d,%d) face=%d\n",
-                        f, u->id, e.target_x, e.target_y, (int)u->facing);
+            // loc_171AF runs for every unit regardless of state (`jnz loc_171AF`), and the
+            // original increments the byte in place (it wraps at 0xFF). This is what releases a
+            // delayed unit after `n` frames; skipping it left it pinned in state 2 forever.
+            e.step = (int)(int8_t)(uint8_t)(e.step + 1);
         }
         // (b) 4 sub-frames (loc_171D2 loop)
         for (int sub = 0; sub < 4; ++sub) {
@@ -3041,7 +3083,7 @@ void CombatII::play_retreat(const VmEvent& ev) {
                     if (u->anim_phase >= 2) {
                         u->anim_phase = 0;
                         u->anim_counter = (uint8_t)((u->anim_counter + 1) & 3);
-                        u->anim_frame = walk_pose_table(u->code_b, u->anim_counter);
+                        u->anim_frame = walk_pose_table(e.special_pose, u->anim_counter);
                     }
                 }
             }
@@ -3266,6 +3308,16 @@ void CombatII::animate_unit_walk(const VmEvent& ev) {
             }
         }
         const int steps = std::max(0, ev.walk_frames);   // word_EDD74; sub_16D3E runs 0 times when <= 0
+        // sub_16D3E var_8 = 1 for a single record, otherwise 4: the footstep roll divisor.
+        const int sound_mod = (ev.walk_units.size() == 1) ? 1 : 4;
+        g2move::WalkEnv snd_env;
+        snd_env.map_w = (int)map_w_; snd_env.map_h = (int)map_h_;
+        snd_env.map_kind = (int)sce_map_kind_;
+        snd_env.tile_attr = [this](int x, int y) -> int {
+            if (x < 0 || y < 0 || x >= (int)map_w_ || y >= (int)map_h_) return 0;
+            const size_t i = (size_t)y * map_w_ + (size_t)x;
+            return i < tile_attr_.size() ? (int)tile_attr_[i] : 0;
+        };
         game_timer_set(9);                               // `mov eax,9; call sub_1033B`
         // sub_16D3E prologue (loc_16D78): classes 0Fh..16h use pose 2 and table {3,4,3,4};
         // otherwise pose 3 and table {2,3,4,3}. Counter unk_E5A70 starts at 3.
@@ -3331,9 +3383,27 @@ void CombatII::animate_unit_walk(const VmEvent& ev) {
                     CombatUnitPlacement* u = unit_at(w.unit_index);
                     if (!u) continue;
                     const int pi = iter - w.spawn_delay;
+                    // loc_16ED2: sub_499BD(var_8) is called for every unit on every sub-frame,
+                    // before the state test, then compared with the sub-frame index. state 0
+                    // means a real target (not the delay and not the 0FFh end marker).
+                    const int roll = combat_rand(sound_mod);
                     if (pi < 0) continue;             // still in the unk_E5A50 delay
                     const size_t next = (size_t)pi + 1;
                     if (next < w.path.size()) {
+                        if (roll == sub) {
+                            // sub_16123(x, y, unit) -> word_EDD7E; (x,y) is the tile being
+                            // stepped onto (E520E/E520F at the post-increment counter).
+                            g2move::WalkUnitInfo info;
+                            info.code_b = u->code_b;
+                            info.cls = u->combat_class;
+                            info.flags14 = u->combat_flags_14;
+                            const int t = g2move::walk_sound_type(snd_env, info,
+                                                                  w.path[next].first, w.path[next].second);
+                            if (walk_trace)
+                                fprintf(stderr, "COMBAT: step sound iter=%d sub=%d unit=%d type=%d tile=(%d,%d)\n",
+                                        iter, sub, u->id, t, w.path[next].first, w.path[next].second);
+                            if (t >= 0) sfx(t + 0x0B);   // sub_4F4CD(EDD7E + 0Bh)
+                        }
                         // sub_16AEF -> sub_16A6D: advance the pose table every 2 sub-frames
                         // (`unk_E5A70 = (x+1)&3` when `unk_E5AB0++ == 2`).
                         u->anim_phase = (uint8_t)(u->anim_phase + 1);
@@ -3369,32 +3439,62 @@ void CombatII::animate_unit_walk(const VmEvent& ev) {
             }
         }
     } else {
-        // sub_50BAF: the handler does not touch the start position, so it is the tile the unit
-        // stands on.
+        // sub_50BAF: a teleport with two light pillars, not a walk. Prologue (loc_50BCC):
+        //   save x/y/[63h] -> sub_11F74(x,y,0) removes the old CC998 cell -> [63h] = load ->
+        //   sub_11F74(dest) inserts the unit on the destination tile at once.
+        // Each frame draws sub_50216(unit, 7-E5A50) at the saved departure tile (pillar sinking,
+        // dx 7 -> 0) and sub_50216(unit, E5A50) at the destination (pillar rising, dx 0 -> 7),
+        // increments E5A50 on even frames and never writes [64h]. word_EDD74 += 8 and the loop
+        // runs 2*(EDD74+8)+1 frames.
         const int total_frames = 2 * (ev.walk_frames + 8);
         game_timer_set(0x0C);
-        // loc_50BCC: facing becomes load at the start and is kept for the whole move.
+        struct TeleportUnit { int ui = -1; int counter = 0; };   // counter = unk_E5A50
+        std::vector<TeleportUnit> ps;
         for (auto& w : ev.walk_units) {
             CombatUnitPlacement* u = unit_at(w.unit_index);
-            if (u) u->facing = (int8_t)w.load;
+            if (!u) continue;
+            ps.push_back({w.unit_index, 0});
+            // unk_E5A50 starts at 0 for a group != 0 record (loc_51877), so the departure
+            // side draws dx = 7 - E5A50 = 7 on the first frame (the renderer computes
+            // gdx = 7 - drop_ghost_step and indexes syb[drop_ghost_step]).
+            u->drop_ghost_step = 0;
+            u->drop_ghost_x = u->x;
+            u->drop_ghost_y = u->y;
+            u->drop_ghost_facing = (int)u->facing;
+            if (!w.path.empty()) {
+                u->x = w.path.front().first;
+                u->y = w.path.front().second;
+            }
+            u->facing = (int8_t)w.load;
+            // The destination cell is occupied from the prologue, so the normal map pass draws
+            // the unit body there while the drop path adds the rising pillar.
+            u->drop_in_cc998 = true;
+            u->drop_step = 7;                        // dx = E5A50 = 0 (arrival side)
+            u->drop_sil = 9;
+            u->walk_off_x = u->walk_off_y = 0;
         }
         for (int f = 0; f <= total_frames; ++f) {
-            const double p = (double)std::min(f, 16) / 16.0;   // 8 steps x 2 frames
-            for (auto& w : ev.walk_units) {
-                CombatUnitPlacement* u = unit_at(w.unit_index);
-                if (!u || w.path.empty()) continue;
-                u->walk_off_x = (int)std::lround((w.path[0].first  - u->x) * TOWN_TILE_W * p);
-                u->walk_off_y = (int)std::lround((w.path[0].second - u->y) * TOWN_TILE_H * p);
-                // [64h] is left alone: sub_50BAF never writes a pose, so the unit holds one
-                // posture for the whole move. The sense of motion comes from EVENT.SYB footprints
-                // (the sub_50216 step argument -> the +9 sprite of the 12-byte unk_10059C entry)
-                // and the unit silhouette (sub_5F517, colour = 9-step). The port has no effect
-                // layer, so it interpolates the position instead (p above).
-            }
             camera_update_frame();
             present_cutscene_frame();
-            if (bump_input()) return;
+            if (bump_input()) break;
+            if ((f & 1) == 0) {                      // `test byte ptr [var_4],1` (var_4 = 2E-f)
+                for (auto& p : ps) {
+                    CombatUnitPlacement* u = unit_at(p.ui);
+                    if (!u) continue;
+                    ++p.counter;
+                    u->drop_step = 7 - p.counter;    // dx = E5A50 on the arrival tile
+                    u->drop_sil = 9 - p.counter;
+                    u->drop_ghost_step = p.counter;  // dx = 7 - E5A50 on the departure tile
+                }
+            }
             wait_game_tick();
+        }
+        for (auto& p : ps) {
+            CombatUnitPlacement* u = unit_at(p.ui);
+            if (!u) continue;
+            u->drop_step = -1;
+            u->drop_sil = 0;
+            u->drop_ghost_step = -1;
         }
     }
     camera_update_frame();          // final `call sub_4559F; call sub_5E9E8` after the loop
@@ -3944,7 +4044,7 @@ void CombatII::play_vm_events(const std::vector<VmEvent>& events) {
                         steps * 4.0 * 9.0 / kTimerHz);
             } else {
                 fprintf(stderr,
-                        "COMBAT: play unit move (group %d, %zu unit(s), 2-point interpolation, "
+                        "COMBAT: play unit move (group %d, %zu unit(s), teleport + light pillars, "
                         "%d+1 frames x 12 ticks = %.2fs)\n",
                         wev.walk_group, wev.walk_units.size(),
                         2 * (std::max(1, wev.walk_frames) + 8),
