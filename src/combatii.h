@@ -290,12 +290,13 @@ enum class VmEventType {
                     //   them from the render queue; the port collects events up front, so the
                     //   removal has to happen at playback time)
     UnitEffect,     // 0x09 sub_51FF7 unit effect subcommand 0..6 (hp_unit, value=sub, army=extra)
-    Face,           // 0x66 sub_52848 make two units face each other; facing depends on the
-                    //  unit's current tile, so it is computed at playback, not at parse time
+    Face,           // 0x66 sub_52848 turn the FIRST unit ([sel0][idx0]) towards the second; only
+                    //  its [+63h] is written, and it depends on the live tiles at playback
     Magic,          // 0x08 / 0x6C sub_51E8B scripted spell/weapon effect
     Item,           // 0x06 sub_5196F give/equip an item to the forced/random receiver
     FactionTransform, // 0x0C sub_52463 action 1..4: inline 0x88 record / type change
-    TileChange        // 0x10 sub_52C06: one [layer][x][y][u16 tile][terrain] record
+    TileChange,       // 0x10 sub_52C06: one [layer][x][y][u16 tile][terrain] record
+    SpeakerReset      // sub_52E55 loc_52F01: dword_1102B8 = 0 before a non-0x00/0x02 opcode
 };
 
 // One 0x07 target (dword_F0648[i] + word_F0430[i]).

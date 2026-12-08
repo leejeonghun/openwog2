@@ -415,8 +415,12 @@ uint32_t CombatII::eval_condition(uint32_t offset, bool& satisfied) const {
     if (u_idx != 0) {
         uint8_t want = c.u8();
         const CombatUnitPlacement* u = find_unit_ref(u_sel, u_idx);
-        if ((u != nullptr ? 1 : 0) != (int)want) {
-            if (script_trace_) fprintf(stderr, "COMBAT: cond unit fail (sel=%u idx=%u want=%u found=%d)\n", u_sel, u_idx, want, u != nullptr);
+        // loc_531C3/loc_531CA: the observed 0/1 existing flag is compared with want and `jnz`
+        // jumps to the success path, so an EQUAL value fails the condition. want is a plain
+        // byte: any value outside 0/1 never equals the flag and always passes.
+        const int found = (u != nullptr) ? 1 : 0;
+        if ((int)want == found) {
+            if (script_trace_) fprintf(stderr, "COMBAT: cond unit fail (sel=%u idx=%u want=%u found=%d)\n", u_sel, u_idx, want, found);
             return 0;
         }
     }
@@ -437,7 +441,9 @@ uint32_t CombatII::eval_condition(uint32_t offset, bool& satisfied) const {
         if (!file_exists(bp.c_str())) bp = file_find_case_insensitive(std::string(GAME_DATA_DIR) + "/", "BLACKBOX.DAT");
         if (!bp.empty()) {
             if (FILE* bf = fopen(bp.c_str(), "rb")) {
-                const long off = 0x3EEL + (long)bb_rec * 0x88L - 1L;
+                // `mov edx,[esp+0Dh]; sar edx,18h` sign-extends the record byte before the
+                // *0x88 multiply, so 0x80..0xFF seek before 0x3EE (and fail).
+                const long off = 0x3EEL + (long)(int8_t)bb_rec * 0x88L - 1L;
                 if (fseek(bf, off, SEEK_SET) == 0) {
                     const int ch = fgetc(bf);
                     if (ch >= 0) flag = ch != 0 ? 1 : 0;
@@ -445,7 +451,9 @@ uint32_t CombatII::eval_condition(uint32_t offset, bool& satisfied) const {
                 fclose(bf);
             }
         }
-        if (flag != (int)(bb_want != 0 ? 1 : 0)) {
+        // loc_53271/loc_53278: `cmp [var_4],1` / `cmp [var_4],0` then `jnz` to the success
+        // path, so an equal value fails. want values outside 0/1 always pass.
+        if (flag == (int)bb_want) {
             if (script_trace_)
                 fprintf(stderr, "COMBAT: cond blackbox fail rec=%u flag=%d want=%u\n", bb_rec, flag, bb_want);
             return 0;
@@ -458,14 +466,20 @@ uint32_t CombatII::eval_condition(uint32_t offset, bool& satisfied) const {
     if (!c.ok) return 0;
     if (script_trace_)
         fprintf(stderr, "COMBAT: cond item raw=%u/%u -> off 0x%X\n", iv_field, iv_value, c.off);
-    if (iv_field != 0xFF) {
+    // `mov edx,[esp+9]; sar edx,18h` sign-extends the field byte, while the unit bytes are
+    // zero-extended (`xor ebx,ebx; mov bl,[eax+5Bh]`), so 0x80..0xFE never matches. 0xFF (-1)
+    // is the skip marker. loc_532E2/loc_532F0 compare the 0/1 has flag with the value byte and
+    // `jnz` passes, so an equal value fails.
+    const int iv_field_signed = (int)(int8_t)iv_field;
+    if (iv_field_signed != -1) {
         bool has = false;
         if (script_forced_target_ >= 0 && (size_t)script_forced_target_ < units_.size()) {
             const auto& t = units_[(size_t)script_forced_target_];
-            has = (t.combat_type_5b == iv_field || t.combat_type_5a == iv_field ||
-                   t.combat_type_5d == iv_field || t.inv_5e == iv_field || t.inv_5f == iv_field);
+            has = ((int)t.combat_type_5b == iv_field_signed || (int)t.combat_type_5a == iv_field_signed ||
+                   (int)t.combat_type_5d == iv_field_signed || (int)t.inv_5e == iv_field_signed ||
+                   (int)t.inv_5f == iv_field_signed);
         }
-        if (has != (iv_value != 0)) {
+        if ((int)iv_value == (has ? 1 : 0)) {
             if (script_trace_)
                 fprintf(stderr, "COMBAT: cond target-item fail field=%u has=%d value=%u\n",
                         iv_field, has ? 1 : 0, iv_value);
@@ -546,6 +560,15 @@ CombatII::VmResult CombatII::run_vm(uint32_t offset) {
         op = c.u8();
         if (!c.ok) { r.aborted = true; break; }
         if (op == 0x00) { r.ended = true; r.end_opcode = 0x00; break; } // loc_53026: end of block
+        // loc_52F01: every opcode except 0x00 (end of block) and 0x02 (dialogue) clears
+        // dword_1102B8 before dispatch. A dialogue that follows another command therefore
+        // replays the speaker ellipse even when the same unit spoke before it.
+        if (op != 0x02) {
+            VmEvent reset;
+            reset.type = VmEventType::SpeakerReset;
+            reset.offset = op_pos;
+            r.events.push_back(std::move(reset));
+        }
         r.instructions++;
         uint8_t p1 = 0, p2 = 0;
         if (op == 0x02) { // dialogue: fetch the two payload bytes first (loc_52F2B)
@@ -654,7 +677,8 @@ CombatII::VmResult CombatII::run_vm(uint32_t offset) {
             //        otherwise B iterations
             //   A==3 move relative to unit (sel=B, idx=C): sub_52940 targets unit - 6 and
             //        clamps to the map bounds
-            //   A>3  the original consumes the 4 bytes and does nothing
+            //   A>3  joins loc_52A2C like A==0/1: the request is queued or sub_50339(A,B,C,D)
+            //        is called with A as-is (only A==1 moves immediately)
             uint8_t mode = c.u8(), b = c.u8(), cc = c.u8(), dd = c.u8();
             if (!c.ok) { abort_range(); break; }
             VmEvent ev;
@@ -756,7 +780,7 @@ CombatII::VmResult CombatII::run_vm(uint32_t offset) {
                 fprintf(stderr, "COMBAT: vm morale which=%u delta=%d -> lo=%d hi=%d\n", which, delta, morale_lo_, morale_hi_);
             break;
         }
-        case VM_FACE: { // sub_52848 (0x66): [sel0][idx0][sel1][idx1] makes the pair face each other
+        case VM_FACE: { // sub_52848 (0x66): [sel0][idx0][sel1][idx1] turns only the first unit
             uint8_t s0 = c.u8(), i0 = c.u8(), s1 = c.u8(), i1 = c.u8();
             if (!c.ok) { abort_range(); break; }
             // Facing depends on the unit's current tile, so it must be computed at playback:
@@ -829,10 +853,10 @@ CombatII::VmResult CombatII::run_vm(uint32_t offset) {
                 if (entries == 0) {
                     ev.attacker_unit = ui; ev.attacker_mode = mode;
                     entries++;
-                    if (mode > 1) { c.off += 1; break; }            // loc_51CE8: inc esi; jmp loc_51D4F
+                    if ((int8_t)mode > 1) { c.off += 1; break; }    // loc_51CE8: signed `cmp [mode],1; jle`
                 } else {
                     entries++;
-                    if (mode < 2 || mode > 0x32) {                   // loc_51D16
+                    if ((int8_t)mode < 2 || (int8_t)mode > 0x32) {   // loc_51D09: `cmp ah,2; jl` / `cmp ah,32h; jle`
                         c.off -= 3; break;
                     }
                     VmAttackTarget t; t.unit_index = ui; t.ref_sel = sel; t.ref_id = idx; t.mode = mode;
@@ -952,7 +976,7 @@ CombatII::VmResult CombatII::run_vm(uint32_t offset) {
                         delta == 0 ? " (death)" : "");
             break;
         }
-        case VM_AI: { // sub_522A7 (0x0B): [sel][idx][5B], always 7 bytes; only selector 0xFF skips +80/+82
+        case VM_AI: { // sub_522A7 (0x0B): [sel][idx][5B], always 7 bytes; each of the last two payload bytes skips its own field at FFh
             uint8_t sel = c.u8(), idx = c.u8();
             uint8_t body[5];
             if (!script_fetch(c.off, body, 5)) { abort_range(); break; }
@@ -1014,9 +1038,10 @@ CombatII::VmResult CombatII::run_vm(uint32_t offset) {
                 r.events.push_back(ev);
             }
             // Actions 1/3 overwrite an inline 0x88 record on the target unit (1 = linked
-            // unit, 3 = itself); actions 2/4 update type/slot (4 also refills HP). Nothing
-            // is applied while parsing: these are queued as events to keep playback order.
-            if (act >= 1 && act <= 4 && u != nullptr) {
+            // unit, 3 = itself); actions 2/4 update type/slot (4 also refills HP). Actions
+            // above 4 only reach loc_52742 (`ja`), which is the sub_113E4 call. Nothing is
+            // applied while parsing: these are queued as events to keep playback order.
+            if (act >= 1 && u != nullptr) {
                 VmEvent ev;
                 ev.type = VmEventType::FactionTransform;
                 ev.offset = op_pos;
@@ -1140,6 +1165,7 @@ CombatII::VmResult CombatII::run_vm(uint32_t offset) {
             bool saw_record = false;
             bool all_records_supported = true;
             size_t parsed_record_count = 0;
+            size_t resolved_record_count = 0;   // sub_516D0 var_1C: records whose unit resolved
             std::vector<int> move_unit_indices;
             VmEvent ev;
             ev.type = VmEventType::UnitMove;
@@ -1151,28 +1177,43 @@ CombatII::VmResult CombatII::run_vm(uint32_t offset) {
                 uint8_t group = script_buffer_[c.off + 2]; // var_C / var_10 comparison byte
                 uint8_t load = script_buffer_[c.off + 3];  // -> unk_E5AD0[record]
                 uint8_t count = script_buffer_[c.off + 4]; // -> var_4 = number of path points
-                if (ref_group < 0) {
+                // loc_51744: var_C is re-latched from the current record for as long as
+                // var_1C (the number of records whose unit resolved) is still 0. The compare
+                // at loc_5175A therefore only bites once at least one record registered.
+                if (resolved_record_count == 0) {
                     ref_group = group;
                     ev.walk_group = group;
                     ev.walk_sets_start_tile = group == 0;
                 } else if (group != ref_group) {
-                    // The mismatched record's selector is resolved and occupancy cleared before ASM
-                    // stops the batch.
+                    // loc_5192F: `sub ecx,3` then `dec ecx` leaves the cursor on the separator
+                    // byte 5, which the VM re-reads as a new 0x05 command whose payload starts
+                    // at this record.
                     all_records_supported = false;
                     stop = true;
+                    --c.off;
                     break;
-                } // loc_5175A: records whose group differs are left out of the animation list
+                }
                 c.off += 5;
-                // loc_5177F..loc_51827: with group == 0 the first 2 bytes are the unit's x/y
-                // and the remaining (count-1)*2 bytes are the path array (unk_E5210), so
-                // count*2 bytes in total. With group != 0, var_4 is fixed at 2 and only one
-                // destination (2 bytes) is read.
-                uint32_t points = (uint32_t)(count ? count : 1);
-                uint32_t extra = (group == 0) ? points * 2u : 2u;
-                if (!script_in_range(c.off, extra + 1)) { abort_range(); break; }
+                // loc_5177F..loc_51827: with group == 0 the first 2 bytes overwrite the unit's
+                // [0]/[1] (its tile) and the remaining (count-1)*2 bytes are the path array
+                // (unk_E5210), so count*2 bytes in total. With group != 0, var_4 is fixed at 2
+                // and only one destination (2 bytes) is read. Both lengths use 8-bit
+                // arithmetic: `dec dl` (count-1), `add bh,bh` (read length), and `add ecx,eax`
+                // sign-extends that byte, so count 0 or above 64 moves the cursor backwards
+                // (degenerate data only; measured data uses 1..64).
+                const uint8_t path_index = (uint8_t)(count - 1);
+                const uint8_t path_bytes = (uint8_t)(path_index * 2);
+                uint32_t extra = 2;
+                int advance = 2;
+                if (group == 0) {
+                    extra += (uint32_t)path_bytes;
+                    advance += (int)(int8_t)path_bytes;
+                }
+                if (!script_in_range(c.off, extra)) { abort_range(); break; }
                 saw_record = true;
                 ++parsed_record_count;
                 int move_idx = find_unit_index(sel, idx);
+                if (move_idx >= 0) ++resolved_record_count;   // inc [var_1C] (loc_5190F)
                 VmWalkUnit wu;
                 wu.unit_index = move_idx;
                 wu.load = load;
@@ -1183,11 +1224,16 @@ CombatII::VmResult CombatII::run_vm(uint32_t offset) {
                     wu.path.push_back({ script_buffer_[c.off + k], script_buffer_[c.off + k + 1] });
                 // word_EDD74 = max(var_8) over the records: loc_5180F uses
                 // var_8 = (count-1)+2 = count+1 and loc_5181D (group != 0) uses var_8 = var_4 = 2.
-                // loc_51877 compares with `cmp ax, word_EDD74; jle`, so the maximum survives.
-                int frames = (group == 0) ? (int)points + 1 : 2;
-                if (frames > ev.walk_frames) ev.walk_frames = frames;
+                // loc_51877 reads it with `movsx ax, [var_8]` (a signed byte) and compares
+                // `cmp ax, word_EDD74; jle`, so count+1 above 0x7F is negative and never wins.
+                // The update sits below `test edi,edi; jz loc_51912`, so a record whose unit did
+                // not resolve leaves word_EDD74 alone.
+                if (move_idx >= 0) {
+                    const int frames = (group == 0) ? (int)(int8_t)(uint8_t)(path_index + 2) : 2;
+                    if (frames > ev.walk_frames) ev.walk_frames = frames;
+                }
                 if (sel < 1 || sel > 3 ||
-                    (group == 0 && (count == 0 || points > 31)))
+                    (group == 0 && (count == 0 || path_bytes > 62)))
                     all_records_supported = false;
                 if (move_idx >= 0) {
                     if (sel >= 1 && sel <= 3) {
@@ -1214,7 +1260,9 @@ CombatII::VmResult CombatII::run_vm(uint32_t offset) {
                 } else {
                     all_records_supported = false;
                 }
-                c.off += extra;
+                const int64_t next_off = (int64_t)c.off + advance;
+                if (next_off < 0 || next_off >= (int64_t)script_buffer_.size()) { abort_range(); break; }
+                c.off = (uint32_t)next_off;
                 uint8_t term = script_buffer_[c.off];
                 if (term == 5) { c.off += 1; continue; } // loc_51912: 5 means another record follows
                 stop = true;                             // loc_5192F: final byte stays unconsumed
@@ -1563,11 +1611,11 @@ CombatII::VmResult CombatII::run_vm(uint32_t offset) {
                     const int var14 = battle_spawn_var14((int)count2, (int)count1);
                     if (sev.walk_frames < var14) sev.walk_frames = var14;
                 }
-                if (spawn_idx >= 0 && K == 1) {
-                    // Mode 1: appear on the placement tile with no tile path (loc_51035
-                    // branch, sub_508E6(3) drop). Only the unit index and load go into the
-                    // event. count1 is the appearance delay in even frames: E5A50 = -count1,
-                    // and the unit lands at 8.
+                if (spawn_idx >= 0 && K != 0) {
+                    // loc_5104E (`test al,al; jnz`): any non-zero K reads no path bytes and
+                    // appears on the placement tile through sub_508E6(3) (loc_511FD). Only the
+                    // unit index and load go into the event. count1 is the appearance delay in
+                    // even frames: E5A50 = -count1, and the unit lands at 8.
                     VmWalkUnit wu;
                     wu.unit_index = spawn_idx;
                     wu.count1_off = (uint32_t)(cur + 1);   // sub_5069C slot [0]: count1 stream offset
@@ -1598,7 +1646,7 @@ CombatII::VmResult CombatII::run_vm(uint32_t offset) {
             // for K==1 synchronously. The port stores a Spawn event and replays the walk/drop
             // at the same VM command position.
             const size_t spawned_walk = sev.walk_units.size();
-            sev.spawn_mode = (int)K;      // sub_50D9F var_10: 0 = walk queue, 1 = drop animation
+            sev.spawn_mode = (int)K;      // sub_50D9F var_10: 0 = walk queue, non-zero = drop animation
             VmEvent occupancy_event;
             occupancy_event.type = VmEventType::OccupancyStateUnknown;
             occupancy_event.offset = op_pos;
@@ -1785,14 +1833,18 @@ bool CombatII::walk_trigger_table(uint32_t base, uint32_t match_id, uint8_t* fir
     while (c.ok && guard++ < 512) {
         uint32_t rec = c.off;
         c.skip(2); // the worker does `add ecx, 2` at the loop head
-        uint16_t id = c.u16();
-        uint16_t id_hi = c.u16();   // rec+4: high word of the dword compare (0 to match)
+        // `mov edx,4; call sub_500C9` loads the four bytes at rec+2 into one dword and
+        // `cmp esi,[var_8]` compares that dword with the whole time/sequence value, so a
+        // match id above 0xFFFF must match the high word too.
+        const uint16_t id_lo = c.u16();
+        const uint16_t id_hi = c.u16();   // rec+4: high word of the dword compare
+        const uint32_t id = (uint32_t)id_lo | ((uint32_t)id_hi << 16);
         uint16_t size = c.u16();    // rec+6: record size and end marker (0 = end of table)
         if (!c.ok) break;
         if (script_trace_)
-            fprintf(stderr, "COMBAT: trigger rec @0x%X id=%u hi=%u size=%u\n", rec, id, id_hi, size);
+            fprintf(stderr, "COMBAT: trigger rec @0x%X id=%u size=%u\n", rec, id, size);
         if (size == 0) break; // end of table
-        if (id == match_id && id_hi == 0) {
+        if (id == match_id) {
             bool ok = false;
             uint32_t next = eval_condition(c.off, ok);
             if (ok && next != 0) {
@@ -1851,19 +1903,22 @@ bool CombatII::run_area_trigger(const CombatUnitPlacement& moved_unit, VmResult&
             continue;
         }
 
+        // loc_536F6: selector >= 0Ah compares the moved unit's effective army with selector-9
+        // and writes dword_11024C = moved unit. That write happens before the rectangle test,
+        // and the loc_53767 skip path does not restore it, so the pointer leaks into later
+        // records of this walk (sub_530F1's item check reads it).
         const CombatUnitPlacement* watched = nullptr;
         if (selector < 10) {
             watched = find_unit_ref(selector, index);
         } else if (battle_effective_army(moved_unit) == (int)selector - 9) { // Original compares effective BattleUnit [+0x0E]; remap fallback is approximate.
             watched = &moved_unit;
+            script_forced_target_ = moved_unit_index;
         }
         if (watched != &moved_unit || moved_unit.x < x1 || moved_unit.x > x2 ||
             moved_unit.y < y1 || moved_unit.y > y2) {
             c.off = payload + payload_size;
             continue;
         }
-
-        script_forced_target_ = (selector >= 10) ? moved_unit_index : -1;
         bool satisfied = false;
         const uint32_t vm_offset = eval_condition(payload, satisfied);
         if (!satisfied || vm_offset == 0) {
@@ -2073,11 +2128,15 @@ bool CombatII::run_unit_hp_trigger(int victim_index, int other_index, int mode) 
 
         const CombatUnitPlacement& v = units_[(size_t)victim_index];
         bool hit = false;
+        // The ASM compares the raw (x100) values at [+4Ch] (max) and [+48h] (current):
+        //   loc_53874 `mov eax,[edi+4Ch]; sar eax,1; cmp eax,[edi+48h]; jle skip`
+        //   loc_53882 `idiv 10; cmp eax,[edi+48h]; jle skip`
+        //   loc_5389C `cmp dword ptr [edi+48h],0; jg skip`
         switch (cond) {
-            case 0: hit = true; break;                         // loc_538A2
-            case 1: hit = (v.max_hp >> 1) > v.hp; break;       // loc_53874
-            case 2: hit = (v.max_hp / 10) > v.hp; break;       // loc_53882
-            case 3: hit = v.hp <= 0; break;                    // loc_5389C
+            case 0: hit = true; break;                                       // loc_538A2
+            case 1: hit = (battle_max_hp_raw(v) >> 1) > battle_hp_raw(v); break;   // loc_53874
+            case 2: hit = (battle_max_hp_raw(v) / 10) > battle_hp_raw(v); break;   // loc_53882
+            case 3: hit = battle_hp_raw(v) <= 0; break;                      // loc_5389C
             default: break;
         }
         // loc_538A7: cond > 3 leaves ebx = 0, and a false HP condition jumps to the same
@@ -3374,6 +3433,8 @@ void CombatII::animate_unit_walk(const VmEvent& ev) {
 // so the next record's diamond skips it. The original runs this while the 0x03 command executes,
 // so the grid must be built from the live occupancy at playback time.
 void CombatII::battle_spawn_drop_relocate(const VmEvent& ev) {
+    // loc_51108 `cmp [var_10], 1; jnz loc_51192`: only K == 1 relocates. K above 1 reaches the
+    // same insert (`cmp ax, 1; jz loc_510AB`) but skips sub_169D7/sub_50D3A/sub_13D02.
     if (ev.spawn_mode != 1 || ev.walk_units.empty()) return;
     std::vector<int> drop_e8;
     battle_ai_169d7_reset(ev.walk_units.front().unit_index, drop_e8);   // sub_169D7
@@ -3433,7 +3494,7 @@ void CombatII::battle_spawn_activate(const VmEvent& ev) {
             battle_wc1_occupancy_preserve_or_close("VM 0x03 spawn/list insertion", ev.offset);
             return;
         }
-        if (ev.spawn_mode == 1) {
+        if (ev.spawn_mode != 0) {
             // The var_10 != 0 branch at the end of sub_50D9F: sub_508E6(3) drop animation.
             fprintf(stderr, "COMBAT: play spawn fall (%zu unit(s))\n", ev.walk_units.size());
             play_spawn_fall(ev);
@@ -3715,6 +3776,11 @@ void CombatII::play_vm_events(const std::vector<VmEvent>& events) {
             // activation and the animation.
             battle_wc1_occupancy_preserve_or_close(ev.text.c_str(), ev.offset);
             break;
+        case VmEventType::SpeakerReset:
+            // sub_52E55 loc_52F01: the previous-dialogue-speaker pointer (dword_1102B8) is
+            // cleared for every opcode except 0x00/0x02, so the next 0x02 replays its ellipse.
+            last_dialogue_unit_ = -1;
+            break;
         case VmEventType::Message:
             // loc_52FDE: `call sub_52B4F` then `jmp loc_52EFF` - only the window is reserved.
             // sub_52B4F neither draws nor decrements, and the original does not present a frame
@@ -3932,15 +3998,17 @@ void CombatII::play_vm_events(const std::vector<VmEvent>& events) {
                 unit.ai_decision_state = ev.ai_bytes[0];       // [unit+6Ch]
                 unit.ai_field_6d = ev.ai_bytes[1];            // [unit+6Dh]
                 unit.ai_field_6e = ev.ai_bytes[2];            // [unit+6Eh]
-                if (ev.unit_ref_sel != 0xFF) {
-                    unit.ai_field_80 = ev.ai_bytes[3];         // [+80h]: written only when the raw selector byte is not FFh
-                    unit.ai_mode = (int8_t)ev.ai_bytes[4];     // [+82h]: the condition comes from the first selector byte, not the payload
-                }
+                // sub_522A7 gates each write on the payload byte itself
+                // (`cmp eax,0FFFFFFFFh; jz` after reading payload+5 and payload+6); the
+                // selector has no say in it.
+                if (ev.ai_bytes[3] != 0xFF) unit.ai_field_80 = ev.ai_bytes[3];      // [+80h]
+                if (ev.ai_bytes[4] != 0xFF) unit.ai_mode = (int8_t)ev.ai_bytes[4];  // [+82h]
                 if (script_trace_)
                     fprintf(stderr, "COMBAT: play vm ai unit=%d state=%u fields=(%u,%u) field80=%u mode=%d%s\n",
                             unit.id, unit.ai_decision_state, unit.ai_field_6d, unit.ai_field_6e,
                             unit.ai_field_80, (int)unit.ai_mode,
-                            ev.unit_ref_sel == 0xFF ? " (selector=FF: field80/mode unchanged)" : "");
+                            (ev.ai_bytes[3] == 0xFF || ev.ai_bytes[4] == 0xFF)
+                                ? " (FF payload byte keeps that field)" : "");
             }
             break;
         }
@@ -3976,14 +4044,34 @@ void CombatII::play_vm_events(const std::vector<VmEvent>& events) {
             break;
         }
         case VmEventType::Spawn: {
-            // S17 (sub_50D9F): mode 1 (drop) appears without a test. In mode 0 every record's
-            // destination is tested with sub_16699; the passing records appear together and blocked
-            // records enter the sub_5069C queue one by one.
-            if (ev.spawn_mode == 1) {
-                // sub_50D9F loc_51108..loc_5117A runs sub_169D7/sub_50D3A/sub_13D02 while the
-                // command executes, before sub_508E6(3) plays the drop.
-                battle_spawn_drop_relocate(ev);
-                battle_spawn_activate(ev);
+            // S17 (sub_50D9F): K == 1 appears without a test (`cmp ax,1; jz loc_510AB`) and
+            // every blocked record drops anyway. In mode 0 every record's destination is
+            // tested with sub_16699, the passing records appear together and blocked records
+            // enter the sub_5069C queue one by one. K above 1 does the same test at loc_51199
+            // but shows the passing records through sub_508E6(3) instead of the walk.
+            if (ev.spawn_mode != 0) {
+                // loc_50E71 writes var_24 for every record whatever K is, so K above 1 still
+                // carries the roster slot; only the K==1 path interleaves it with the drop
+                // relocation (sub_169D7/sub_50D3A/sub_13D02) it feeds.
+                if (ev.spawn_mode == 1) {
+                    battle_spawn_drop_relocate(ev);
+                    battle_spawn_activate(ev);
+                    break;
+                }
+                for (const VmWalkUnit& w : ev.walk_units)
+                    if (w.var24_write >= 0) spawn_var24_carry_ = w.var24_write;
+                std::vector<int> ok;
+                for (int ui : ev.spawn_units) {
+                    int x = 0, y = 0, f = 0;
+                    battle_spawn_dest(ev, ui, x, y, f);
+                    if (battle_16699(x, y, f, ui)) { ok.push_back(ui); continue; }
+                    if (battle_trace_)
+                        fprintf(stderr, "COMBAT: spawn blocked (unit %d dest=(%d,%d)) -> sub_5069C queue\n", ui, x, y);
+                    battle_spawn_enqueue(battle_spawn_subevent(ev, std::vector<int>{ ui }), ui);
+                }
+                if (!ok.empty())
+                    battle_spawn_activate(ok.size() == ev.spawn_units.size()
+                                              ? ev : battle_spawn_subevent(ev, ok));
                 break;
             }
             // sub_50D9F writes var_24 for every raw-army-0 record while the 0x03 command
@@ -4033,6 +4121,9 @@ void CombatII::play_vm_events(const std::vector<VmEvent>& events) {
                 }
                 unit.team = (uint8_t)(unit.memory_army >= 0 ? (unit.memory_army <= 2 ? 0 : 1) : (ev.army == 0 ? 0 : 1));
                 fprintf(stderr, "COMBAT: play faction: unit %d payload=%d -> eff %d (FDAF6)\n", unit.id, ev.army, unit.memory_army);
+                // loc_52742: sub_113E4 runs after every resolved faction record, so the
+                // persistent CC990 record (and the hidden-speaker lookup) sees the new state.
+                battle_roster_copy_113e4(unit);
             } else {
                 fprintf(stderr, "COMBAT: play faction: selector (%u,%u) unresolved at playback\n",
                         ev.unit_ref_sel, ev.unit_ref_id);
@@ -4050,6 +4141,11 @@ void CombatII::play_vm_events(const std::vector<VmEvent>& events) {
                                                ev.forced_target_context);
             const int spell = ev.value & 0xFF;
             const int level = ev.army & 0xFF;
+            // loc_51F13: sub_1124A(unit->x, unit->y) centres the camera before the mode
+            // split, for both 0x08 and 0x6C and for the >=0x64 screen effect too.
+            if (ui >= 0 && (size_t)ui < units_.size())
+                camera_center_on((int)(int8_t)units_[(size_t)ui].x,
+                                 (int)(int8_t)units_[(size_t)ui].y);
             if (ev.target_sub == 0) {
                 if (spell < 0x64) {
                     if (ui >= 0 && (size_t)ui < units_.size()) {
@@ -4091,7 +4187,13 @@ void CombatII::play_vm_events(const std::vector<VmEvent>& events) {
             // action 4 = 2 bytes (loc_5267C `mov edx,1` / loc_5270B `mov edx,2`).
             const size_t need = (ev.value == 1 || ev.value == 3) ? (size_t)kSceUnitRecSize
                               : (ev.value == 4) ? 2u : (ev.value == 2) ? 1u : 0u;
-            if (ev.value < 1 || ev.value > 4 || ev.record.size() < need) break;
+            if (ev.value < 1 || ev.value > 4) {
+                // loc_5250C `ja loc_52742`: an action above 4 does nothing but the
+                // sub_113E4 copy at the end of the handler.
+                battle_roster_copy_113e4(units_[(size_t)ui]);
+                break;
+            }
+            if (ev.record.size() < need) break;
             CombatUnitPlacement& unit = units_[(size_t)ui];
             const uint8_t* rec = ev.record.data();
             if (ev.value == 1 || ev.value == 3) {
@@ -4169,6 +4271,7 @@ void CombatII::play_vm_events(const std::vector<VmEvent>& events) {
             if (script_trace_)
                 fprintf(stderr, "COMBAT: play faction transform unit=%d action=%d name=%s face=%d\n",
                         unit.id, ev.value, unit.name.c_str(), unit.face);
+            battle_roster_copy_113e4(unit);   // loc_52742: sub_113E4 runs after the action
             present_cutscene_frame();
             break;
         }
