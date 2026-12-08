@@ -916,6 +916,12 @@ int CombatII::battle_cc998_occupant(int x, int y, bool apply_guard,
         if (!u.active || u.hp <= 0 || u.fx_sprite_hidden) continue;   // sub_11EE4 cleared the cell
         const int ux = (int)(int8_t)u.x, uy = (int)(int8_t)u.y;
         if (ux < 2 || ux >= (int)map_w_ - 2 || uy < 4 || uy >= (int)map_h_ - 4) continue;
+        // sub_15EB5 holds a walking unit in the one cell sub_11F74 wrote (no footprint until
+        // sub_11E04 on arrival).
+        if (u.walk_single_cell) {
+            if (x == ux && y == uy) found = (int)i;
+            continue;
+        }
         // sub_11E04 has no 1x1 fallback: a missing descriptor leaves width/height zero and
         // writes nothing, so such a unit is absent from CC998.
         uint8_t raw[13];

@@ -132,10 +132,11 @@ namespace {
 int floor_div(int a, int b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
 }
 
-// sub_109A3/sub_109CE: screen coordinates -> tile.
+// sub_109A3/sub_109CE: screen coordinates -> tile. X is `idiv` (truncate toward zero) and
+// Y is `sar 4` (floor); sub_4A483 calls both in this order (78646..78654).
 static void mouse_tile(int mx, int my, int cam_tx, int cam_ty, int fine_x, int fine_y,
                        int& tx, int& ty) {
-    tx = cam_tx + floor_div(mx - fine_x - TILE_ANCHOR_X, TOWN_TILE_W);
+    tx = cam_tx + (mx - fine_x - TILE_ANCHOR_X) / TOWN_TILE_W;
     ty = cam_ty + floor_div(my - fine_y - TILE_ANCHOR_Y, TOWN_TILE_H);
 }
 

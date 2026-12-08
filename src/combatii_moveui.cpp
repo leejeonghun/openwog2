@@ -93,18 +93,22 @@ void CombatII::battle_move_cancel() {
 
 void CombatII::battle_move_begin(int unit_index) {
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return;
-    // loc_4D98E entry gate: no move when TP < var_18 (83474-83477; var_18 starts at 0Ah and
-    // sub_167C9 updates it).
-    if (battle_tp() < battle_move_var18_) {
-        if (battle_trace_) fprintf(stderr, "COMBAT: move rejected unit=%d TP=%d <var18=%d\n", units_[(size_t)unit_index].id, battle_tp(), battle_move_var18_);
-        return;
-    }
     // sub_4D674 loc_4D96F -> loc_4D98E: the 4BA7F -2 (move) path hides the ring via
     // sub_4B9D7 (hide 36->0) before sub_16834 (14032+143F3+44D67(1)) shows the move range.
     // Leaving the ring open would keep it drawn during the walk (battle_move_walk, phase 0),
     // so it is hidden on entry as in the original (no-op when already closed).
     ring_sub_close();
     ring_close_anim(); // equivalent to sub_4B9D7 (sfx 0x1F, 36->0 over 9 frames, FDAEE=0)
+    // loc_4D98E entry gate: `cmp ax, si; jl loc_4DA7B` (83474-83477; var_18 starts at 0Ah and
+    // sub_167C9 updates it). loc_4DA7B runs sub_4D582 and rechecks TP against var_18; still
+    // below, so it falls through to loc_4DAAF and ends the turn (var_24 is 0 on the -2 path).
+    // This is the same gate battle_ring_return uses, not a silent return.
+    if (battle_tp() < battle_move_var18_) {
+        if (battle_trace_) fprintf(stderr, "COMBAT: move unit=%d TP=%d <var18=%d, turn ends (4DA7B)\n", units_[(size_t)unit_index].id, battle_tp(), battle_move_var18_);
+        battle_4d582_center(unit_index);
+        battle_player_end_turn(false);
+        return;
+    }
     battle_player_begin_overlay(unit_index);          // re-spread the budget from the current TP/var18 (sub_14300)
     battle_move_budget_ = ((battle_tp() - battle_move_var18_) / 10) * 4; // 83478-83489
     battle_move_phase_ = 1;
@@ -121,9 +125,10 @@ bool CombatII::battle_move_input(int unit_index) {
     const bool left = input_.was_left_clicked();
     const int w = (int)map_w_, h = (int)map_h_;
 
-    // Screen -> tile (sub_109A3 / sub_109CE)
+    // Screen -> tile (sub_109A3 / sub_109CE): X uses `idiv` (truncate toward zero), Y uses
+    // `sar 4` (floor). The numerators are signed, so X must not floor (mx < fineX + 4).
     const int mx = input_.get_mouse_x(), my = input_.get_mouse_y();
-    const int tx = cam_tile_x_ + floor_div_(mx - cam_fine_x_ - TILE_ANCHOR_X, TOWN_TILE_W);
+    const int tx = cam_tile_x_ + (mx - cam_fine_x_ - TILE_ANCHOR_X) / TOWN_TILE_W;
     const int ty = cam_tile_y_ + floor_div_(my - cam_fine_y_ - TILE_ANCHOR_Y, TOWN_TILE_H);
 
     // E8F46 diffusion grid (-128 outside the map, as in sub_13CBD)
@@ -423,6 +428,9 @@ void CombatII::battle_walk_nodes(int unit_index, std::vector<g2move::PathNode> s
         CombatUnitPlacement& u = units_[(size_t)unit_index];
         u.x = s.ux; u.y = s.uy; u.facing = (int8_t)s.facing; u.anim_frame = (uint8_t)s.pose;
         u.walk_off_x = s.off_x; u.walk_off_y = s.off_y;
+        // sub_15EB5 -> sub_11F74: each step occupies the single cell it stands on (see
+        // walk_single_cell). Cleared after the walk, which is the sub_11E04 restore point.
+        u.walk_single_cell = true;
         cam_tile_x_ = s.cam_tx; cam_tile_y_ = s.cam_ty; cam_fine_x_ = s.cam_fx; cam_fine_y_ = s.cam_fy;
     };
     auto present = [&](const g2move::WalkState& s) {
@@ -450,6 +458,7 @@ void CombatII::battle_walk_nodes(int unit_index, std::vector<g2move::PathNode> s
             last_draw = is_draw;
         });
     apply(st);
+    if ((size_t)unit_index < units_.size()) units_[(size_t)unit_index].walk_single_cell = false;   // sub_11E04
 }
 
 // ==== rendering ====
@@ -513,9 +522,10 @@ void CombatII::render_move_overlay() {
     const int w = (int)map_w_, h = (int)map_h_;
     if (battle_move_phase_ == 1) {
         // sub_4A483: draw the marker (49E4E/49EEE) only when the hovered tile is reachable and
-        // free or self.
+        // free or self. The hover tile comes from sub_109A3 (X: idiv/truncate) + sub_109CE
+        // (Y: sar/floor), exactly like the click path.
         const int mx = input_.get_mouse_x(), my = input_.get_mouse_y();
-        const int tx = cam_tile_x_ + floor_div_(mx - cam_fine_x_ - TILE_ANCHOR_X, TOWN_TILE_W);
+        const int tx = cam_tile_x_ + (mx - cam_fine_x_ - TILE_ANCHOR_X) / TOWN_TILE_W;
         const int ty = cam_tile_y_ + floor_div_(my - cam_fine_y_ - TILE_ANCHOR_Y, TOWN_TILE_H);
         if (tx < 0 || ty < 0 || tx >= w || ty >= h) return;
         if (battle_player_diffusion_valid_ && battle_player_diffusion_.size() == (size_t)w * (size_t)h &&

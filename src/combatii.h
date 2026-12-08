@@ -199,6 +199,11 @@ struct CombatUnitPlacement {
     // into CC998 until landing (sub_11F74); their map pass therefore draws no normal sprite or
     // status overlay.
     bool drop_in_cc998 = false;
+    // sub_1620A's step loop (sub_15EB5) clears the unit's old CC998 cells and writes the new
+    // one through sub_11F74, which stores a single cell regardless of the D66A8 footprint.
+    // The full footprint only returns with sub_11E04 on arrival, so a unit is 1x1 in the grid
+    // while it walks with a multi-tile sprite.
+    bool walk_single_cell = false;
     // Pixel dissolve state for large-unit deaths (sub_46A11). While death_dissolve > 0 the
     // renderer draws the strip with the pixels marked in death_mask[] erased to 0xFF.
     // The original builds a W x H strip with sub_10083 (unk_F1BA8) and erases

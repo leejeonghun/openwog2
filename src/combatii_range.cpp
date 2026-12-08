@@ -12,7 +12,13 @@ inline int abs16(int v) { return v < 0 ? -v : v; }
 // ---- Grid (E8F46) ----
 
 void Range::clear_grid() {  // sub_13F8A: fill every tile with 0xFFFF
-    e8.assign((size_t)env_.width * (size_t)env_.height, (int16_t)-1);
+    const size_t want = (size_t)env_.width * (size_t)env_.height;
+    if (e8.size() != want) e8.resize(want, (int16_t)-1);
+    // `mov bx, word ptr dword_BA842+2; imul bx, word_BA840` keeps only the low 16 bits and the
+    // loop tests `cmp dx, bx; jl` (signed). A product of 0x8000..0xFFFF (or 0) therefore
+    // writes nothing and the previous grid contents stay, exactly like the original.
+    const int n = (int)(int16_t)(uint16_t)(want & 0xFFFF);
+    for (int i = 0; i < n; ++i) e8[(size_t)i] = (int16_t)-1;
 }
 
 int Range::grid_read(int x, int y) const {  // sub_13CBD
@@ -23,7 +29,6 @@ int Range::grid_read(int x, int y) const {  // sub_13CBD
 }
 
 void Range::grid_write(int x, int y, int v) {  // sub_13D02: x-2 < W-4, y-4 < H-8
-    if ((uint16_t)(x - 2) >= (uint16_t)0xFFFF && false) return;
     if (!((int)(uint16_t)(x - 2) < env_.width - 4)) return;
     if (!((int)(uint16_t)(y - 4) < env_.height - 8)) return;
     const long idx = (long)(int16_t)y * env_.width + (int16_t)x;
@@ -32,6 +37,9 @@ void Range::grid_write(int x, int y, int v) {  // sub_13D02: x-2 < W-4, y-4 < H-
 }
 
 int Range::tile_attr(int x, int y) const {  // sub_1093D
+    // The original computes width*(int16)y + (int16)x and reads unk_88BD4 without a per-axis
+    // bounds test, so x=-1 reads the previous row's last tile. Only the buffer end is guarded
+    // here (the original would read whatever follows the array).
     const long idx = (long)(int16_t)y * env_.width + (int16_t)x;
     if (!env_.attr || idx < 0 || idx >= (long)env_.width * env_.height) return 0;
     return env_.attr[idx];
@@ -496,7 +504,9 @@ void Range::los(int x_in, int y_in, int facing, int cx, int range) {
                 grid_write(X, Y, 1);
             } else if (b8e_ == 1) {
                 const int occ = occupant(X, Y);
-                if (occ >= 0 && env_.hostile((int8_t)b88_, (int8_t)env_.unit_army(occ)) == (b84hi_ != 0))
+                // 1B8B7..1B8E4 compares the sub_1201D AX against the raw F0B86 word
+                // (`cmp ax, word ptr dword_F0B84+2; jnz`), not against a boolean.
+                if (occ >= 0 && (int)env_.hostile((int8_t)b88_, (int8_t)env_.unit_army(occ)) == (int)b84hi_)
                     list.push_back(occ);
             }
             continue;
@@ -562,7 +572,7 @@ void Range::line_scan(int x_in, int y_in, int facing, int count, int range) {
 // inner rect. Strict maximum, first centre wins ties.
 int Range::fan_center_1aac4(const Unit& u, int& x, int& y, int facing, int radius) {
     clear_grid();                                 // sub_13F8A
-    set_los_mode(1, 0, 0);                        // sub_1B7BF(1, 0, 0)
+    set_los_mode(1, 1, 0);                        // sub_1B7BF(ax=1, dx=1, bx=0)
     const int16_t fx = w16(x), fy = w16(y);
     line_scan(fx, fy, facing, 2, radius);         // sub_1A625(x, y, facing, 2, radius)
     rect_init(fx, fy, 1, facing, radius);         // sub_1A452(x, y, 1, facing, radius)
@@ -578,6 +588,9 @@ int Range::fan_center_1aac4(const Unit& u, int& x, int& y, int facing, int radiu
         int px, py;
         while (rect_next(px, py)) {               // loc_1AB9A
             const int occ = occupant(px, py);     // sub_11DB2
+            // 1ABA8..1ABB3 reads [eax+0Bh] from the sub_11DB2 result without a null test, so an
+            // empty cell reads linear address 0x0E (outside the game data) as its army. The
+            // port cannot reproduce that value, so it skips the empty cell.
             if (occ < 0) continue;
             if (!env_.hostile((int8_t)u.army, (int8_t)env_.unit_army(occ))) continue; // sub_1201D
             ++n;

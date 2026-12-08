@@ -31,7 +31,11 @@ struct Unit {
     int flags14 = 0;         // [+14h]
     int facing = 0;          // [+63h] 0 = south, 1 = west, 2 = north, 3 = east
     int weapon_class = 0;    // result of sub_174CF (0..0x13)
-    int sprite_type = -1;    // [+61h] type code for the unk_D66A8 lookup; -1 disables it
+    // Port key for the D66A8 descriptor: the [+61h] NC2 type code. The original indexes
+    // unk_D66A8 with the [+5Dh] image slot plus the [+60h] pose/frame byte (sub_1A146, sub_49FE1);
+    // the port's slot<->type mapping is 1:1 and it resolves the frame from the NC2 cache, so
+    // the type code reproduces the same entry. -1 disables the lookup.
+    int sprite_type = -1;
     int foot_w = 1, foot_h = 1;  // unk_D66A8 [0]/[1] for facing; fallback when Env::footprint is unset
 };
 
@@ -59,7 +63,7 @@ public:
     std::vector<int> list;                   // F0648; F0B9C+2 holds the count (= list.size())
     std::vector<int16_t> e8;                 // E8F46+2 (width*height, -1 = 0xFFFF)
 
-    void clear_grid();                       // sub_13F8A
+    void clear_grid();                       // sub_13F8A (16-bit signed count: >= 0x8000 clears nothing)
     int  grid_read(int x, int y) const;      // sub_13CBD (out of range returns -128)
     void grid_write(int x, int y, int v);    // sub_13D02 (padding guard)
 

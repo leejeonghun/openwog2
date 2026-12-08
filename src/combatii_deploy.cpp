@@ -177,7 +177,8 @@ int CombatII::battle_deploy_zone_at(int x, int y) const {
 //   (unsnapped) cell under the click and true; Esc or right press returns false (original -1).
 bool CombatII::battle_deploy_pick_tile(int unit_index, int& rx, int& ry) {
     const int w = (int)map_w_, h = (int)map_h_;
-    auto tile_x = [&](int mx) { return cam_tile_x_ + floor_div_(mx - cam_fine_x_ - TILE_ANCHOR_X, TOWN_TILE_W); };   // sub_109A3
+    // sub_109A3 divides with `idiv` (truncate toward zero); sub_109CE shifts with `sar 4` (floor).
+    auto tile_x = [&](int mx) { return cam_tile_x_ + (mx - cam_fine_x_ - TILE_ANCHOR_X) / TOWN_TILE_W; };            // sub_109A3
     auto tile_y = [&](int my) { return cam_tile_y_ + floor_div_(my - cam_fine_y_ - TILE_ANCHOR_Y, TOWN_TILE_H); };   // sub_109CE
     auto valid = [&](int x, int y) {
         if (battle_deploy_zone_at(x, y) < 0) return false;                  // sub_13CBD ; test ax,ax ; jl
