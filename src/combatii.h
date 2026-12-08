@@ -572,7 +572,7 @@ private:
     void reset_weather_palette_base();          // unk_FDC68 <- current palette (on SCE load)
     void apply_weather_palette(bool animate);   // sub_44F30 (+sub_49A3E fade, +sub_5F9AE commit)
     void weather_tick_phase();                  // sub_450F9: phase = (phase+1) % 9
-    void render_weather_layer();                // sub_4512E: 3-column x 2-row overlay
+    void render_weather_layer();                // sub_4512E: 3 columns x 3 row sets (5F42D/5F3FD/5F4AF)
 
     // ---- Top/bottom HUD frames and 16 px side bars (sub_45431) ----
     // sub_454B3 = sub_10AEB (map) -> sub_12BEE (units) -> sub_4512E (weather) and then
@@ -583,12 +583,16 @@ private:
     // and the 4 px top and bottom to match the original.
     bool load_hud_frames();                     // sub_44AB6: sprites 14..17 of frame.syb
     void render_hud_frame();                    // sub_45431
-    // Span blit from sub_5F3FD/5F42D/5F4AF. Coordinates are linear like the original
-    // sub_5EB00 and wrap at the end of the buffer when they leave the 64K segment, so a pass
-    // with negative y reappears at the bottom of the screen (the original does the same).
-    // data_size is only a range guard. The original's row count (ecx) has no effect on pixel
-    // output, so the port does not carry it (see render_weather_layer).
-    void blit_weather_mask(int x, int y, const uint8_t* mask, int data_size = 0);
+    // Span blit from sub_5F3FD/5F42D/5F4AF. x/y are the original's screen coordinates and the
+    // address is computed like sub_5EB00 on the battle scratch canvas (dword_755DA = 480,
+    // dword_755D6 = 0xBB80): row = addr/480, and only columns 0..319 of rows 0..199 are the
+    // 320x200 view, so nothing wraps. The loaded weather frames are already patched to the 480
+    // stride by sub_10031 (SPRParser::convert_stride_480).
+    // `rows`/`skip_rows` select the blitter: rows < 0 draws all (sub_5F3FD), rows >= 0 with
+    // skip_rows drops that many leading pattern rows first (sub_5F42D), rows >= 0 without it
+    // stops at the rows-th row crossing (sub_5F4AF). data_size is only a range guard.
+    void blit_weather_mask(int x, int y, const uint8_t* mask, int data_size,
+                           int rows = -1, bool skip_rows = false);
     // Draws only for 0x71/header weather 1..4 (sub_4512E: `dec al; cmp al,3; ja`).
     bool weather_layer_active() const { return weather_ >= 1 && weather_ <= 4 && weather_loaded_; }
 

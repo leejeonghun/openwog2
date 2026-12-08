@@ -3,6 +3,7 @@
 #include "combatii.h"
 #include "devutil.h"
 #include "combatii_internal.h"
+#include <cstdlib>
 
 // Names in the original tables (off_70024 and friends) with a base name of 9+ characters were cut
 // to 8 characters by the DOS/ISO9660 8.3 rule when the release was mastered. Measured: table
@@ -64,6 +65,10 @@ constexpr uint16_t kRiderImageForm5To6[225] = {
 int CombatII::battle_rider_image_type(const CombatUnitPlacement& u) const {
     if (!u.stored_77) return -1;
     const int form = (int)u.code_b;
+    // sub_11B77: `cmp bl,4; ja` -> forms 5/6 use word_70896; `cmp bl,6; jbe`; above 6 the
+    // original skips sub_1198D and returns 0, i.e. the preserved record keeps image slot 0.
+    // -1 here means "no mapped type": every caller that stores a slot writes 0 for it
+    // (`mapped >= 0 ? battle_image_slot(mapped) : 0`), so [+60h] ends up the same.
     if (form > 6) return -1;
     // mov dx, [record+61h] / movsx eax, dx: the type is a signed 16-bit field.
     const int type = (int)(int16_t)(uint16_t)u.stored_77->sprite_type;
@@ -218,14 +223,24 @@ int CombatII::battle_image_slot_force_new() {
 void CombatII::battle_image_slot_release(int slot) {
     if (slot < 0 || slot >= 100) return;
     if (battle_image_slot_ref_[slot] == 0) {
-        // The original would wrap 0 to 0FFh and take its fatal "Character Image Slot Used
-        // Fail!" path (sub_55EBC + sub_61CFF(1)); the port keeps the slot untouched.
-        return;
+        // sub_119B6: `dec ah` wraps 0 to 0FFh, `cmp ah,0C8h; jbe` fails, and loc_11A9F prints
+        // "Error : Character Image Slot Used Fail!!!" (dseg 6DCDh) + "%d %d" (6DF8h, slot and
+        // the wrapped count) before sub_61CFF(1) -> exit(1).
+        fprintf(stderr, "COMBAT: Error : Character Image Slot Used Fail!!!\n");
+        fprintf(stderr, "%d %d\n", slot, 0xFF);
+        std::exit(1);
     }
     if (--battle_image_slot_ref_[slot] != 0) return;
-    for (auto it = battle_image_slots_.begin(); it != battle_image_slots_.end();) {
-        if (it->second == slot) it = battle_image_slots_.erase(it);
-        else ++it;
+    // The original frees the slot's 44 frame buffers (dword_D66B1); the port keeps its NC2
+    // cache keyed by type.
+    // loc_11B00: unk_E502D, then unk_E510E, then unk_D65D8 - only the first matching tag is
+    // cleared and the function returns (loc_1211E). The port's type->slot map is one-to-one,
+    // so at most one tag matches.
+    for (auto it = battle_image_slots_.begin(); it != battle_image_slots_.end(); ++it) {
+        if (it->second == slot) {
+            battle_image_slots_.erase(it);
+            break;
+        }
     }
     battle_slot_recolored_[slot] = false;
 }
@@ -3051,6 +3066,9 @@ bool CombatII::load_weather_effects(const std::string& map_filename) {
         fprintf(stderr, "COMBAT: warning: Failed to load WEATHER.SYB: %s\n", weather_sprites_.error().c_str());
         return false;
     }
+    // sub_44AB6 loc_44BB2: every frame is passed through sub_10031 right after loading, so the
+    // 320-wide span stream is patched to the 480-pitch canvas (+0xA0 at each row crossing).
+    weather_sprites_.convert_stride_480();
     weather_loaded_ = true;
     fprintf(stderr, "COMBAT: WEATHER.SYB loaded %d frames (sub_44AB6, 144x96 mask/span stream)\n",
             weather_sprites_.count());
@@ -3230,8 +3248,10 @@ void CombatII::apply_weather_palette(bool animate) {
     for (int i = 0; i < 256; ++i)
         for (int ch = 0; ch < 3; ++ch)
             delta[i][ch] = (int)target[i][ch] - (int)weather_cur_palette_[i][ch];
-    const bool changed = memcmp(target, weather_cur_palette_, sizeof(target)) != 0;
-    if (animate && changed && !auto_advance_) {
+    // sub_44F30 always calls sub_49A3E(0, 0x100, ...): the 51-step fade runs even when the
+    // transformed palette equals the current one (weather 0/5+, or the same value again), so
+    // the ~0.7s of vertical-retrace waits happens regardless of `changed`.
+    if (animate && !auto_advance_) {
         // 51 steps x one vertical retrace each = about 0.7s. sub_49A3E keeps start=0, end=0x100
         // fixed and passes the percentage step f = 0,2,...,100 into sub_5FD1C, updating all 256
         // DAC entries together at each step.
@@ -3267,21 +3287,26 @@ void CombatII::weather_tick_phase() {
 // ---- sub_4512E: weather overlay ----
 //   A weather.syb frame measures 196 chunks and 135 payload bytes (chunk = {skip:u16, dc:u8,
 //   bc:u8} + dc*4+bc bytes, all values 01h), and the last chunk lands at position 30544
-//   (= 95.45 rows of 320), so the mask is a sparse dot pattern of 320 columns x 96 rows (the
-//   144x96 header only sets the 144px column spacing). The original overlays it as 3 columns
-//   (x, +144, +288) x 2 rows (y, y+96) and advances the pointer without clipping, so dots past
-//   the screen wrap at the end of the buffer.
+//   (= 95.45 rows of 320) in the file; sub_44AB6 passes every frame through sub_10031, which
+//   adds 0xA0 at each 320-column crossing, so the loaded stream is a sparse dot pattern of
+//   96 rows on the 480-pitch scratch canvas (the 144x96 header only sets the 144px column
+//   spacing). The original overlays it as three columns (x, +144, +288) in three row sets,
+//   each through its own span blitter:
 //
-//   The two row positions (loc_451E6..loc_45251, verified): with edi = 16*(camY%12) - fineY,
-//     0 < edi < 96  -> yA = 4-edi,   yB = 100-edi   (loc_4523A path)
-//     edi > 96      -> yA = 100-edi, yB = 196-edi   (loc_45228 path)
-//     edi <= 0 / 96 -> yA = 4,       yB = 100       (loc_4524A / loc_4522F -> loc_453A6 path)
-//   In all non-negative cases yB = yA + 96 and yA = 4 - (edi % 96); edi <= 0 fixes yA = 4.
+//     set  call        y        rows drawn
+//     A    sub_5F42D   yA       skip k leading rows (loc_5F453 consumes them without copying),
+//                              then draw the rest from loc_5F49A on
+//     B    sub_5F3FD   yA+96    the whole stream
+//     C    sub_5F4AF   yA+192   stop at the 96-(yA+96) row crossing
 //
-//   Row counts: sub_5F42D takes ecx as the row count (edi / edi-96) while sub_5F3FD has none,
-//   but once the count is exhausted control falls into loc_5F491 (unlimited) and keeps drawing
-//   the same stream, so both passes produce identical pixels. The port therefore draws the whole
-//   mask in both passes.
+//   Row positions (loc_451E6..loc_45251, verified) with ed = 16*(camY%12) - fineY:
+//     0 < ed < 96   -> k = ed,      yA = 4-ed     (loc_4523A path)
+//     ed > 96       -> k = ed-96,   yA = 100-ed   (loc_45228 path)
+//     ed <= 0 / 96  -> k = 0,       yA = 4        (loc_4524A / loc_4522F -> loc_453A6)
+//   so in every case yA = 4-k, yA+96 = 100-ed (ed<96) / 196-ed (ed>96) and yA+192 = 196-ed /
+//   292-ed. ed <= 0 and ed == 96 leave var_18 = 4 and take loc_453A6, whose loop runs exactly
+//   twice (`inc edi; cmp di,2; jl`) and draws the two full sets at y=4 and y=100 with sub_5F3FD;
+//   it never calls sub_5F42D/sub_5F4AF.
 void CombatII::render_weather_layer() {
     // sub_4512E head: `mov al,[BA84A+3]; dec al; cmp al,3; ja loc_45427` - only weather 1..4 draws.
     if (!weather_layer_active() || weather_sprites_.count() <= 0) return;
@@ -3299,10 +3324,14 @@ void CombatII::render_weather_layer() {
     if (x0 >= 144) { xstart = 144 - x0; frame1 = A + 1; }
     else           { xstart = -x0;      frame2 = A + 1; }
     xstart += 16;
-    // Two rows (loc_451E6..loc_45251): edi <= 0 takes loc_4524A -> loc_453A6 (yA = 4, yB = 100);
-    // positive edi uses yA = 4 - (edi % 96), yB = yA + 96.
-    const int edi = 16 * (cam_tile_y_ % 12) - cam_fine_y_;
-    const int ystart = (edi <= 0) ? 4 : 4 - (edi % 96);
+    // Three row sets (loc_451E6..loc_45251); see the block comment above.
+    const int ed = 16 * (cam_tile_y_ % 12) - cam_fine_y_;
+    const bool two_sets = (ed <= 0 || ed == 96);          // loc_453A6
+    const int k = two_sets ? 0 : (ed < 96 ? ed : ed - 96); // ebp = 4 - (edi+4)
+    const int ya = 4 - k;                                 // var_8 + 4
+    const int yb = ya + 96;                               // var_18 + 96
+    const int yc = ya + 192;                              // var_18 + 0x60
+    const int rows_c = -ya;                               // ecx = 0x60 - yA
     const SpriteEntry* f1 = weather_sprites_.get(frame1 % nframes);
     const SpriteEntry* f2 = weather_sprites_.get(frame2 % nframes);
     if (!f1 || !f1->pixel_data) return;
@@ -3310,58 +3339,97 @@ void CombatII::render_weather_layer() {
     // Dev hook: log position/frames only when the phase changes (G2_WEATHER_TRACE=1).
     if (DevUtil::weather_trace()) {
         static int last = -1, last_y0 = 9999;
-        if (last != (int)weather_phase_ || last_y0 != ystart) {
+        if (last != (int)weather_phase_ || last_y0 != ya) {
             last = (int)weather_phase_;
-            last_y0 = ystart;
-            fprintf(stderr, "COMBAT: weather layer phase=%u A=%d frames=%d/%d x=%d..%d y=(%d,%d) cam=(%d,%d) fine=(%d,%d) edi=%d\n",
+            last_y0 = ya;
+            fprintf(stderr, "COMBAT: weather layer phase=%u A=%d frames=%d/%d x=%d..%d y=(%d,%d,%d) k=%d rowsC=%d cam=(%d,%d) fine=(%d,%d) ed=%d\n",
                     weather_phase_, A, frame1 % nframes, frame2 % nframes,
-                    xstart, xstart + 288, ystart, ystart + 96, cam_tile_x_, cam_tile_y_,
-                    cam_fine_x_, cam_fine_y_, edi);
+                    xstart, xstart + 288, ya, yb, yc, k, rows_c, cam_tile_x_, cam_tile_y_,
+                    cam_fine_x_, cam_fine_y_, ed);
         }
     }
     const int xs[3] = { xstart, xstart + 144, xstart + 288 };
-    // Original order: the three yA columns first (sub_5F42D), then the three yB columns
-    // (sub_5F3FD).
+    // Original order: the three A columns (sub_5F42D, skip k rows), then the three B columns
+    // (sub_5F3FD, whole stream), then the three C columns (sub_5F4AF, 96-yB rows).
     for (int col = 0; col < 3; ++col) {
         const SpriteEntry* s = (col == 1 ? f2 : f1);
-        blit_weather_mask(xs[col], ystart, s->pixel_data, s->data_size);
+        blit_weather_mask(xs[col], ya, s->pixel_data, s->data_size, k, true);
     }
     for (int col = 0; col < 3; ++col) {
         const SpriteEntry* s = (col == 1 ? f2 : f1);
-        blit_weather_mask(xs[col], ystart + 96, s->pixel_data, s->data_size);
+        blit_weather_mask(xs[col], yb, s->pixel_data, s->data_size);
+    }
+    if (!two_sets) {
+        for (int col = 0; col < 3; ++col) {
+            const SpriteEntry* s = (col == 1 ? f2 : f1);
+            blit_weather_mask(xs[col], yc, s->pixel_data, s->data_size, rows_c, false);
+        }
     }
 }
 
 // sub_5F3FD / sub_5F42D / sub_5F4AF: span-stream blit.
 //   `lodsd` reads (skip:u16, dword count:u8, byte count:u8), advances the destination pointer by
 //   skip and copies dword count*4 + byte count bytes verbatim.
-//   The destination is sub_5EB00 = base + (y * pitch with an unsigned mul) + x + dword_755D6,
-//   where base is a segment address (the battle buffer is the dword_755CC heap, cutscenes/scroll
-//   use 0xA0000 -> segment 0xA000, a 64K window). Offsets therefore wrap at 16 bits, and dots
-//   above the screen (y < 0) are not clipped: they wrap around the segment end and land below.
-//   The port reproduces the 16-bit rule: (pos + b) & 0xFFFF, written only when it falls inside
-//   the 320x200 = 64,000-byte buffer; 64,000..65,535 is segment tail and is dropped.
-void CombatII::blit_weather_mask(int x, int y, const uint8_t* mask, int data_size) {
+//   The destination is sub_5EB00 = y*dword_755DA + x + dword_755D6 + dword_755D0, a 32-bit
+//   linear offset. During battle dword_755DA is 0x1E0 and dword_755D6 is 0xBB80 (sub_5F804:
+//   the 480x400 scratch canvas, dword_755CC, with the 320x200 view at row 100, column 0), so
+//   the address is mapped back with row = addr/480, column = addr%480 and only columns 0..319
+//   of rows 0..199 are visible. Nothing wraps: a negative x lands in the hidden 320..479 part
+//   of the previous canvas row and a negative y above the view, both invisible.
+//   `rows`/`skip_rows` select the original's row handling:
+//     rows < 0              : sub_5F3FD - draw every chunk.
+//     rows >= 0, skip_rows  : sub_5F42D - consume `rows` pattern rows without copying, then
+//                             draw from there (rows == 0 takes loc_5F491 and draws it all).
+//     rows >= 0, !skip_rows : sub_5F4AF - stop at the `rows`-th row crossing (0 draws nothing,
+//                             a negative count never reaches zero and draws the whole stream).
+//   Row crossings accumulate the chunk skip and payload in edx (dword_755DA = 480) and
+//   decrement the counter once per crossing, exactly like the original.
+void CombatII::blit_weather_mask(int x, int y, const uint8_t* mask, int data_size,
+                                 int rows, bool skip_rows) {
     if (!mask) return;
+    if (!skip_rows && rows == 0) return;                  // sub_5F4AF: `cmp cx,0; jz loc_5F513`
     uint8_t* dest = video_.get_backbuffer();
     if (!dest) return;
+    constexpr int64_t pitch = 480;                        // dword_755DA (sub_5F804)
     const uint16_t chunks = (uint16_t)(mask[0] | (mask[1] << 8));
     const uint8_t* p = mask + 2;
-    const long total = (long)SCREEN_W * SCREEN_H;
-    long pos = (long)y * SCREEN_W + x;
+    int64_t pos = 0;                                      // edi: linear stream offset
+    int64_t dx = 0;                                       // edx: in-row accumulator
+    bool skipping = skip_rows && rows != 0;               // sub_5F42D loc_5F491 when cx == 0
     for (uint16_t i = 0; i < chunks; ++i) {
+        if (data_size > 0 && (int)(p - mask) + 4 > data_size) break;
         const uint16_t skip = (uint16_t)(p[0] | (p[1] << 8));
         const uint8_t dc = p[2], bc = p[3];
         p += 4;
-        pos += skip;
         const int n = dc * 4 + bc;
         if (data_size > 0 && (int)(p - mask) + n > data_size) break; // guard not present in the original
+        pos += skip;
+        dx += skip;
+        if (dx >= pitch) {                                // cmp edx, dword_755DA ; jl
+            dx -= pitch;
+            if (--rows == 0) {
+                if (skipping) skipping = false;           // loc_5F42D -> loc_5F49A draws this chunk
+                else return;                              // sub_5F4AF loc_5F513
+            }
+        }
+        if (skipping) {                                   // loc_5F475: advance without copying
+            p += n;
+            pos += n;
+            dx += n;
+            continue;
+        }
         for (int b = 0; b < n; ++b) {
-            const long d = (long)((uint32_t)(pos + b) & 0xFFFFu);
-            if (d < total) dest[d] = p[b];
+            const int64_t raw = (int64_t)x + pos + b;
+            int64_t row = raw / pitch;
+            int64_t cx = raw % pitch;
+            if (cx < 0) { cx += pitch; --row; }
+            const int64_t py = (int64_t)y + row;
+            if (cx < SCREEN_W && py >= 0 && py < SCREEN_H)
+                dest[(size_t)py * SCREEN_W + (size_t)cx] = p[b];
         }
         p += n;
         pos += n;
+        dx += n;
     }
 }
 

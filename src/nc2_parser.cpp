@@ -98,16 +98,16 @@ bool NC2Parser::load(const std::string& filepath, int type_code) {
     }
     buf.resize(got);
 
-    const uint16_t nrec = (uint16_t)(buf[0x42] | (buf[0x43] << 8));
-    if (nrec == 0 || nrec > 64) {
-        error_ = "Invalid record count in " + filepath;
-        return false;
-    }
+    // sub_11575 reads the u16 at +0x42 into var_C and then ignores it: the record loop is a
+    // constant 0x2C (44) iterations (`cmp [esp+1Ch+var_8], 2Ch; jl loc_11757`). Classes 1/2
+    // then read 8 poses per direction and skip three spare entries after each group (below).
     // sub_11575: only class 0 reads the +0x80 flag and the 40-byte occupancy tile table.
     size_t pos = layout.reads_flag ? (buf[0x80] ? layout.start_with_flag : layout.start_no_flag)
                                    : layout.start_no_flag;
-    // Head table (unk_BA8AD..): no table when the flag is 0, so every entry stays -1.
-    memset(head_table_, 0xFF, sizeof(head_table_));
+    // Head table (byte_BA8B0): `mov byte_BA8B0[slot*40], 0FFh` clears only the first byte, then
+    // the 40 bytes at +0x81 overwrite it when the flag is set. Consumers test [0] == -1 first.
+    memset(head_table_, 0, sizeof(head_table_));
+    head_table_[0] = -1;
     has_head_table_ = false;
     if (layout.reads_flag && buf[0x80] && buf.size() >= 0x81 + 40) {
         memcpy(head_table_, buf.data() + 0x81, 40);
@@ -115,7 +115,7 @@ bool NC2Parser::load(const std::string& filepath, int type_code) {
     }
 
     frames_.assign((size_t)DIR_COUNT * POSE_COUNT, NC2Frame{});
-    for (uint16_t i = 0; i < nrec; i++) {
+    for (int frame = 0; frame < 0x2C; frame++) {
         if (pos + kRecordHeader > buf.size()) {
             error_ = "Truncated record header in " + filepath;
             break;
@@ -142,24 +142,31 @@ bool NC2Parser::load(const std::string& filepath, int type_code) {
         if (dsize == 0 || pos + dsize > buf.size() ||
             fr.w <= 0 || fr.h <= 0 || (size_t)fr.w * fr.h > 0x40000) {
             char msg[160];
-            snprintf(msg, sizeof(msg), "Bad record %u in %s (size=%u %dx%d)",
-                     (unsigned)i, filepath.c_str(), (unsigned)dsize, fr.w, fr.h);
+            snprintf(msg, sizeof(msg), "Bad record %d in %s (size=%u %dx%d)",
+                     frame, filepath.c_str(), (unsigned)dsize, fr.w, fr.h);
             error_ = msg;
             break;
         }
         if (!decode_strip(buf.data() + pos, dsize, fr)) {
             char msg[160];
-            snprintf(msg, sizeof(msg), "Bad span stream in record %u of %s", (unsigned)i,
+            snprintf(msg, sizeof(msg), "Bad span stream in record %d of %s", frame,
                      filepath.c_str());
             error_ = msg;
             break;
         }
         pos += dsize;
-        // Classes 1/2 store only 8 poses per direction (the `var_8 += 3` skip in sub_11575).
-        const int dir = i / layout.poses_per_dir;
-        const int pose = i % layout.poses_per_dir;
+        // dir = 11*dir + pose; classes 1/2 never reach pose 8..10 because of the skip below.
+        const int dir = frame / POSE_COUNT;
+        const int pose = frame % POSE_COUNT;
         const size_t slot = (size_t)(dir * POSE_COUNT + pose);
         if (slot < frames_.size()) frames_[slot] = std::move(fr);
+        // sub_11575 loc_1193A: for classes 1/2, when ((frame+1) % 11) % 8 == 0 the loader adds
+        // 3 to the frame index, so the spare entries 8..10 / 19..21 / 30..32 / 41..43 are never
+        // read and each direction's 8 poses come from 11-record groups.
+        if (layout.poses_per_dir < POSE_COUNT) {
+            const int next = frame + 1;
+            if (next % POSE_COUNT == 0 || next % POSE_COUNT == layout.poses_per_dir) frame += 3;
+        }
     }
 
     if (count() == 0) {
