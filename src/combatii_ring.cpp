@@ -144,12 +144,14 @@ bool CombatII::ring_load_icons() {
 // sub_4D674 stores the centre from sub_4D582 (83194..83203), not sub_135EB: the y is
 // `y_off - 2 + h/2` while unit_screen_center uses `+2`, a 4 px difference that would
 // shift every icon and the +/-12 px miss box (4BA7F).
+// The pixel offsets are the ones sub_4D582 last wrote (var_C/var_20): 4D7EA and 4D98E
+// reuse them without recomputing, so a facing change after a move or attack keeps the
+// previous facing's offsets until the next 4D582 (entry, 4DA7B, 4D902).
 void CombatII::ring_unit_center(const CombatUnitPlacement& u, int& cx, int& cy) const {
     const int sx = (u.x - cam_tile_x_) * TOWN_TILE_W + cam_fine_x_ + TILE_ANCHOR_X;
     const int sy = (u.y - cam_tile_y_) * TOWN_TILE_H + cam_fine_y_ + TILE_ANCHOR_Y;
-    const NC2Frame* f = nc2_frame_for(u.sprite_type, u.facing & 3, 0);
-    if (f) { cx = sx + 12 + (int)f->x_off + f->w / 2; cy = sy - 2 + (int)f->y_off + f->h / 2; }
-    else   { cx = sx + 12;                           cy = sy - 2 + 6; }
+    cx = sx + battle_4d582_px_x_;
+    cy = sy + battle_4d582_px_y_;
 }
 
 // sub_4AEE5 truncates each offset separately (__CHP + fistp) before sub_4B0FB adds it to

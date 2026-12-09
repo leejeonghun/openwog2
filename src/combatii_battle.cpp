@@ -5401,8 +5401,8 @@ bool CombatII::battle_player_input() {
     // Ring hover update (the [ecx+5] of sub_4AC8A): relayout every frame so camera moves track.
     if (ring_open_ && !battle_magic_select_ && !battle_item_select_ && !battle_weapon_select_) {
         // sub_455BD (83277..83284): loc_4D7EA recentres on the stored 4D582 tile, then
-        // recomputes var_14/var_10 (4D582's pixel offsets + 10971/10988 of the plain unit
-        // tile) and passes those to 455BD before 4B8EB - the mouse is not used here; it
+        // rebuilds var_14/var_10 from the stored var_C/var_20 and 10971/10988 of the plain
+        // unit tile and passes those to 455BD before 4B8EB - the mouse is not used here; it
         // only reaches 4AC8A through 4BA7F.
         int ring_sx = 0, ring_sy = 0;
         ring_unit_center(u, ring_sx, ring_sy);
@@ -6267,13 +6267,24 @@ static int floor_div_4d582(int a, int b) { return a >= 0 ? a / b : -((-a + b - 1
 std::pair<int,int> CombatII::battle_4d582_tile(int unit_index) {
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return {cam_tile_x_ + 6, cam_tile_y_ + 6};
     const CombatUnitPlacement& u = units_[(size_t)unit_index];
+    // sub_4D582 writes var_C/var_20 first (83054..83070): the pose-0 D66A8 entry's
+    // 12 + x_off + w/2 and -2 + y_off + h/2. 4D674 keeps them for the 4D7EA/4D98E 455BD
+    // tests, which do not call 4D582 again, so the offsets outlive a facing change (a move
+    // or an attack) until the next 4D582 (entry, 4DA7B, 4D902).
+    // sub_4D582 indexes D66A8 + 572*slot + 143*facing: the pose-0 entry, not [64h].
+    const NC2Frame* fr = nc2_frame_for(u.sprite_type, u.facing & 3, 0);
+    if (fr) {
+        battle_4d582_px_x_ = 12 + (int)fr->x_off + fr->w / 2;
+        battle_4d582_px_y_ = -2 + (int)fr->y_off + fr->h / 2;
+    } else {
+        battle_4d582_px_x_ = 12; // no NC2: the CITIZEN convention is unknown
+        battle_4d582_px_y_ = 4;
+    }
     if (u.x < 0 || u.y < 0 || u.x >= (int)map_w_ || u.y >= (int)map_h_) return {u.x, u.y};
     // Tile top-left for the current cam (sub_10971/10988, TILE_ANCHOR 4/4).
     const int sx = (u.x - cam_tile_x_) * TOWN_TILE_W + cam_fine_x_ + TILE_ANCHOR_X;
     const int sy = (u.y - cam_tile_y_) * TOWN_TILE_H + cam_fine_y_ + TILE_ANCHOR_Y;
-    // sub_4D582 indexes D66A8 + 572*slot + 143*facing: the pose-0 entry, not [64h].
-    const NC2Frame* fr = nc2_frame_for(u.sprite_type, u.facing & 3, 0);
-    if (!fr) return {u.x, u.y}; // no NC2: the CITIZEN convention is unknown, use the unit tile
+    if (!fr) return {u.x, u.y}; // no NC2: use the unit tile
     // D66A8 raw footprint; large sprites use the same formula (the +-3 branch is only a wc gate).
     if (battle_trace_) {
         uint8_t raw[13];
@@ -6284,9 +6295,9 @@ std::pair<int,int> CombatII::battle_4d582_tile(int unit_index) {
                     u.sprite_type, foot_w, foot_h);
         (void)raw;
     }
-    // Visual centre: X = sx+12+x_off+w/2, Y = sy-2+y_off+h/2 (draw(sx+12,sy-2) + half).
-    const int cx = sx + 12 + (int)fr->x_off + fr->w / 2;
-    const int cy = sy - 2 + (int)fr->y_off + fr->h / 2;
+    // Visual centre: X = sx+var_C, Y = sy+var_20 (draw(sx+12,sy-2) + half).
+    const int cx = sx + battle_4d582_px_x_;
+    const int cy = sy + battle_4d582_px_y_;
     // Screen -> tile: sub_109A3 (x) uses `idiv` (truncate toward zero), sub_109CE (y)
     // uses `sar` (floor). Only x differs for negative off-screen pixels.
     int tx = cam_tile_x_ + trunc_div_4d582(cx - cam_fine_x_ - TILE_ANCHOR_X, TOWN_TILE_W);
@@ -6396,7 +6407,7 @@ bool CombatII::battle_player_enter_ring(int unit_index) {
     battle_ring_center_ty_ = ring_tile.second;
     camera_center_on(ring_tile.first, ring_tile.second); // sub_1124A (the later 49FE1 + 4A106 is drawn as hover/ring)
     // sub_455BD (83186..83210): the point tested is this unit's sprite centre on screen,
-    // recomputed after 1124A as 10971(unit.x)+var_C / 10988(unit.y)+var_20 - not the mouse.
+    // rebuilt after 1124A as 10971(unit.x)+var_C / 10988(unit.y)+var_20 - not the mouse.
     // 4D582's pixel offsets carry no wc 5/0Bh facing step (that only moves the tile it
     // returns for 1124A), so the test point is the same as ring_unit_center's. Call sites:
     //   78827 sub_4A483+272  -> mouse (5D22E event poll)  - battle_move_input

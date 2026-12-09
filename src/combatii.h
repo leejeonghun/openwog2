@@ -2192,7 +2192,7 @@ private:
     bool ring_load_icons();                       // sub_4B0A7 equivalent
     void ring_compute_layout(int unit_index);     // final layout of sub_4B0FB
     void ring_compute_layout_at(int unit_index, double radius, double start_angle); // intermediate layout of 4AEE5
-    void ring_unit_center(const CombatUnitPlacement& u, int& cx, int& cy) const; // sub_4D582 visual centre (y - 2, not sub_135EB's +2)
+    void ring_unit_center(const CombatUnitPlacement& u, int& cx, int& cy) const; // sub_4D582's stored var_C/var_20 on the unit tile (y - 2, not sub_135EB's +2)
     int ring_hit_test(int mx, int my) const;      // sub_4AC8A equivalent; layout index or -1
     void ring_open_anim(int unit_index);          // 4B767 (first open 276 -> 36) / 4B8EB (show 0 -> 36)
     void ring_close_anim();                       // 4B842 (close 36 -> 276) / 4B9D7 (hide 36 -> 0)
@@ -2401,6 +2401,10 @@ private:
     // loc_4DA7B. The loc_4D7EA redisplay loop recentres with this stored tile, not a fresh 4D582
     // (an attack can change the facing, which moves the wc5/0x0B tile).
     int battle_ring_center_tx_ = 0, battle_ring_center_ty_ = 0;
+    // sub_4D674 var_C/var_20: the pose-0 pixel offsets sub_4D582 writes (12 + x_off + w/2,
+    // -2 + y_off + h/2). The 4D7EA/4D98E 455BD tests reuse them without a fresh 4D582, so a
+    // facing change after a move or attack leaves the previous facing's offsets in place.
+    int battle_4d582_px_x_ = 12, battle_4d582_px_y_ = 4;
     bool battle_free_input();                    // sub_5580F free wait (hover, click, right click, info, Space)
     void battle_ring_cancel_to_free(int unit_index); // ring cancel -1 -> 4DAAF (4B842 + 197AD/gauge restore)
     void battle_show_info_modal(int unit_index); // sub_493A3 equivalent (banner off + dim + blocking 499EF(4B0h) wait)
