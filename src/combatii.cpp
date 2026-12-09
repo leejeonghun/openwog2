@@ -162,8 +162,10 @@ void CombatII::camera_center_on(int tx, int ty) {
         video_.present();                                          // sub_5E9E8
     };
     if (battle_instant_camera_) { // equivalent of sub_111BE (FDAEA!=0, no animation)
+        // sub_111BE writes only the camera tile (dword_BA83C); the fine scroll offsets keep
+        // the phase they had before the jump. Resetting them to rest shifted every unit and
+        // tile by that leftover phase (up to 12px horizontally, 16px vertically).
         cam_tile_x_ = cx; cam_tile_y_ = cy;
-        cam_fine_x_ = CAM_FINE_X_REST; cam_fine_y_ = CAM_FINE_Y_REST;
         // sub_1124A's FDAEA path is sub_111BE + sub_454B3, then the shared loc_112B7 sequence
         // (4A321/49FE1 -> 454B3 -> 4A106 -> 5E9E8). It never calls sub_5046B, so these frames
         // must not draw or decrement a pending message window either.

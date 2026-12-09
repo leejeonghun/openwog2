@@ -2396,6 +2396,10 @@ private:
     bool battle_player_enter_ring(int unit_index); // sub_4D674 entry (4D582+1124A+455BD+1CC09+ring, FDAF2 branch)
     std::pair<int,int> battle_4d582_tile(int unit_index); // sub_4D582 (D66A8 visual centre + wc5/0x0B facing 3 px -> tile)
     void battle_4d582_center(int unit_index); // sub_4D582+1124A (large units use the raw footprint)
+    // sub_4D674 var_4/var_1C: the 4D582 tile saved by the entry prologue and refreshed by
+    // loc_4DA7B. The loc_4D7EA redisplay loop recentres with this stored tile, not a fresh 4D582
+    // (an attack can change the facing, which moves the wc5/0x0B tile).
+    int battle_ring_center_tx_ = 0, battle_ring_center_ty_ = 0;
     bool battle_free_input();                    // sub_5580F free wait (hover, click, right click, info, Space)
     void battle_ring_cancel_to_free(int unit_index); // ring cancel -1 -> 4DAAF (4B842 + 197AD/gauge restore)
     void battle_show_info_modal(int unit_index); // sub_493A3 equivalent (banner off + dim + blocking 499EF(4B0h) wait)

@@ -37,6 +37,13 @@ void CombatII::battle_ring_return(int unit_index) {
     battle_magic_select_ = false;
     battle_item_select_ = false;
     battle_weapon_select_ = false;
+    // loc_4DA7B always refreshes the stored 4D582 tile (var_4/var_1C) before the gates; it has
+    // no camera side effect. 4D7EA later recentres with this tile, not with a fresh 4D582.
+    {
+        const auto t = battle_4d582_tile(unit_index);
+        battle_ring_center_tx_ = t.first;
+        battle_ring_center_ty_ = t.second;
+    }
     // loc_4DA7B: end the turn when TP < var18 or var24 != 0, otherwise reopen the ring (4D7EA).
     if (battle_tp() < battle_move_var18_) {
         if (battle_trace_) fprintf(stderr, "COMBAT: ring TP=%d <var18=%d, turn ends (4DA7B)\n", battle_tp(), battle_move_var18_);
@@ -47,9 +54,8 @@ void CombatII::battle_ring_return(int unit_index) {
         battle_player_end_turn(true);
         return;
     }
-    // Re-enter the 4D7EA loop: recentre with 4D582+1124A, then 1CC09 + ring (4D582 uses the
-    // post-move destination).
-    battle_4d582_center(unit_index);
+    // Re-enter the 4D7EA loop: 1CC09 + ring, then the sub_1124A recentre with the stored tile
+    // (battle_player_show_menu does it because ring_open_ is false here).
     battle_player_show_menu(unit_index); // 1CC09 + ring (not the move diffusion)
 }
 

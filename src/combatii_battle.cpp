@@ -4871,7 +4871,7 @@ bool CombatII::battle_player_input() {
     };
     // Back to the ring (si==0/-2): end the turn when TP < var18 (4DA7B), else redraw the
     // menu (4D7EA). No move diffusion is laid down here; E8 is the sub_1CC09 range.
-    auto back_to_ring = [&]() {
+    auto back_to_ring = [&](bool refresh_4d582 = false) {
         if (should_exit_) return; // do not reopen the ring after a battle-ending cast
         battle_attack_cancel();
         battle_move_cancel();
@@ -4883,6 +4883,14 @@ bool CombatII::battle_player_input() {
         battle_item_select_ = false;
         battle_weapon_select_ = false;
         ring_sub_close();
+        // loc_4D902: loc_4D490 (the weapon dispatcher) returns -2 after sub_4C98A, and 4D674
+        // recomputes 4D582 into var_4/var_1C before the 4D93E gate and 4D7EA recentre. The
+        // other dispatcher returns (0/1/2) skip this refresh and keep the stored tile.
+        if (refresh_4d582 && ui >= 0 && (size_t)ui < units_.size()) {
+            const auto t = battle_4d582_tile(ui);
+            battle_ring_center_tx_ = t.first;
+            battle_ring_center_ty_ = t.second;
+        }
         if (battle_tp() < battle_move_var18_) {
             if (battle_trace_) fprintf(stderr, "COMBAT: ring TP=%d <var18=%d, turn ends (4DA7B)\n", battle_tp(), battle_move_var18_);
             battle_player_end_turn(false);
@@ -5238,7 +5246,7 @@ bool CombatII::battle_player_input() {
                                 battle_used_bits_ = (uint16_t)(battle_used_bits_ | (1u << (si - 1)));
                             if (battle_tp_changed() && si != -3)
                                 units_[(size_t)ui].combat_acc57 = 0;
-                            back_to_ring();
+                            back_to_ring(si == -2); // 4CB5E -2 -> 4D902 refresh
                         }
                     }
                     return false;
@@ -5251,7 +5259,7 @@ bool CombatII::battle_player_input() {
                     if (battle_tp_changed()) units_[(size_t)ui].combat_acc57 = 0;
                     // 4A483 target cursor pending: do not reopen the ring.
                     if (battle_weapon_pending_si_ >= 0) return false;
-                    back_to_ring();
+                    back_to_ring(true); // 4D490 returns -2 -> 4D902 refresh
                     return false;
                 }
                 case SubRingKind::AI1: {
@@ -5412,7 +5420,7 @@ bool CombatII::battle_player_input() {
         battle_weapon_pending_kind_ = 0;
         battle_weapon_pending_2ca40_ = -1;
         battle_pick_tx_ = battle_pick_ty_ = -1;
-        back_to_ring();
+        back_to_ring(true); // 4C98A cancelled -> 4D490 still returns -2 -> 4D902 refresh
         return true;
     }
     // 4A483 target cancellation (right click/1Bh/3 -> -1): a single-target or area
@@ -5580,7 +5588,7 @@ bool CombatII::battle_player_input() {
             battle_pick_tx_ = battle_pick_ty_ = -1;
             if (battle_tp_changed() && (size_t)ui < units_.size())
                 units_[(size_t)ui].combat_acc57 = 0; // 83317
-            back_to_ring();
+            back_to_ring(true); // 4D490 returns -2 -> 4D902 refresh
             return false;
         }
         // Magic target selection: 4A483 unit click for 28982, or the centre click
@@ -5653,7 +5661,7 @@ bool CombatII::battle_player_input() {
             else {
                 if (si > 0) battle_used_bits_ = (uint16_t)(battle_used_bits_ | (1u << (si - 1)));
                 if (battle_tp_changed() && si != -3 && (size_t)ui < units_.size()) units_[(size_t)ui].combat_acc57 = 0; // 83317
-                back_to_ring();
+                back_to_ring(si == -2); // 4CB5E -2 -> 4D902 refresh
             }
             return false;
         }
@@ -5838,7 +5846,7 @@ bool CombatII::battle_player_input() {
                 if (si > 0) battle_used_bits_ = (uint16_t)(battle_used_bits_ | (1u << (si - 1)));
                 if (battle_tp_changed() && si != -3 && (size_t)ui < units_.size())
                     units_[(size_t)ui].combat_acc57 = 0;
-                back_to_ring();
+                back_to_ring(si == -2); // 4CB5E -2 -> 4D902 refresh
             }
             return false;
         }
@@ -5851,7 +5859,7 @@ bool CombatII::battle_player_input() {
                 units_[(size_t)ui].combat_acc57 = 0; // 83317
             // 4A483 target cursor pending: do not reopen the ring.
             if (battle_weapon_pending_si_ >= 0) return false;
-            back_to_ring();
+            back_to_ring(true); // 4D490 returns -2 -> 4D902 refresh
             return false;
         }
     }
@@ -6230,6 +6238,14 @@ void CombatII::battle_player_show_menu(int unit_index, bool first_entry) {
     // (45ACF/45A41) and sets F042F = 2. The 4D7EA redraw loop (ring returns after a move
     // or attack) does not call 1A0F0.
     if (first_entry) battle_set_420f(2);
+    // loc_4D7EA runs this block only while the ring is hidden (word_FDAEE == 0): it draws the
+    // ring range/markers, then recentres with the tile saved by sub_4D582 and finally runs the
+    // 4B8EB open. The first 4D674 entry has already centred in its prologue (FDAEE == 1 there),
+    // so first_entry skips the duplicate.
+    if (!first_entry && !ring_open_) {
+        camera_center_on(battle_ring_center_tx_, battle_ring_center_ty_); // sub_1124A
+        if (should_exit_) return;
+    }
     ring_open_anim(unit_index); // the sub_4B767/4B8EB ring open (sfx 0x1F + FDAEE=1 + layout)
 }
 
@@ -6374,8 +6390,12 @@ bool CombatII::battle_player_enter_ring(int unit_index) {
     // hover block below) and 83407 (target cursor loop - battle_attack_input).
     battle_hud_panel_relocate(input_.get_mouse_x(), input_.get_mouse_y());
     // sub_4D582 + 1124A: D66A8 visual centre + wc5/0x0B facing offset -> tile; large
-    // sprites use the raw footprint.
-    battle_4d582_center(unit_index); // sub_1124A (the later 49FE1 + 4A106 is drawn as hover/ring)
+    // sprites use the raw footprint. 4D674 keeps the result in var_4/var_1C for the 4D7EA
+    // redisplay loop (which does not recompute 4D582).
+    const auto ring_tile = battle_4d582_tile(unit_index);
+    battle_ring_center_tx_ = ring_tile.first;
+    battle_ring_center_ty_ = ring_tile.second;
+    camera_center_on(ring_tile.first, ring_tile.second); // sub_1124A (the later 49FE1 + 4A106 is drawn as hover/ring)
     if (should_exit_) return true;
     // No diffusion in the ring phase; E8 is the 1CC09 range.
     battle_player_diffusion_.clear();
