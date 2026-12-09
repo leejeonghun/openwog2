@@ -79,7 +79,9 @@ public:
     //   [d*10 + s*5 + 0] = WEA_EFFC trail sprite base (-1 = no trail, gated by var_20)
     //   [+1]/[+2]        = trail x/y offset for f8 != 1 (p != 2)  (unk_BA8B1/2)
     //   [+3]/[+4]        = trail x/y offset for f8 == 1 (p == 2)  (unk_BA8B3/4)
-    // The index is base + f8 (f8 = p-1, 20817-20819). With no flag (no table) all are -1.
+    // The index is base + f8 (f8 = p-1, 20817-20819). Without a table the loader only
+    // writes byte [0] = -1 and the other 39 stay 0, exactly like sub_11575; consumers gate
+    // on [0] != -1, sub_1E2EA itself has no gate (base + f8 may still be valid).
     int8_t head(int i) const { return (i >= 0 && i < 40) ? head_table_[i] : -1; }
     bool has_head_table() const { return has_head_table_; }
     // Test helper: sum of all frame pixels, compared against the Python decoder.

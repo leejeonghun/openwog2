@@ -1608,8 +1608,12 @@ void CombatII::play_attack_sequence(const VmEvent& ev, std::vector<VmAttackTarge
                     const int base = np->head(d * 10 + s * 5 + 0);
                     const int ox = (f8 == 1) ? np->head(d * 10 + s * 5 + 3) : np->head(d * 10 + s * 5 + 1);
                     const int oy = (f8 == 1) ? np->head(d * 10 + s * 5 + 4) : np->head(d * 10 + s * 5 + 2);
+                    // sub_1E2EA has no base < 0 gate (only sub_1E61D's earlier head[0] test).
+                    // A per-(dir,set) base of -1 must still be used as base + f8, so f8 == 1
+                    // resolves to WEA_EFFC[0]. Only the negative index (f8 == 0, the
+                    // original's out-of-bounds read) is skipped.
                     const int idx = base + f8;
-                    if (base >= 0 && idx >= 0 && idx < (int)wea_effc_.size() && !wea_effc_[(size_t)idx].rle.empty()) {
+                    if (idx >= 0 && idx < (int)wea_effc_.size() && !wea_effc_[(size_t)idx].rle.empty()) {
                         // sub_1E2EA: sub_10971+0Ch - head[...], sub_10988+2 - head[...] ->
                         // sub_5F3FD (480 stride)
                         const int sx = (A.x - cam_tile_x_) * TOWN_TILE_W + cam_fine_x_ + TILE_ANCHOR_X + CENTER_ADD_X - ox;
@@ -1678,8 +1682,10 @@ void CombatII::battle_draw_weapon_trail(int unit_index, int f8, int s) {
     const int d = A.facing & 3;
     // sub_1E2EA normalises ebx to 0/1 (`test bx,bx; jz; mov ebx,1`); s is a flag.
     const int sn = s ? 1 : 0;
+    // sub_1E2EA has no base < 0 gate (sub_2F71E calls it unconditionally after sub_1D124);
+    // it uses base + f8 directly. Keep only the negative-index guard (base -1 with f8 == 0,
+    // the original's out-of-bounds table read).
     const int base = np->head(d * 10 + sn * 5 + 0);
-    if (base < 0) return;
     const int kx = (f8 == 1) ? 3 : 1;
     const int ky = (f8 == 1) ? 4 : 2;
     const int idx = base + f8;
@@ -5929,7 +5935,9 @@ void CombatII::render_player_move_overlay() {
             const int mx = input_.get_mouse_x(), my = input_.get_mouse_y();
             int htx = -1, hty = -1;
             if (mx >= 0 && my >= 0) {
-                htx = cam_tile_x_ + (mx - cam_fine_x_ - TILE_ANCHOR_X + 24 * 64) / TOWN_TILE_W - 64;
+                // sub_1F19C: sub_109A3 uses `idiv` for X (truncate toward zero), sub_109CE
+                // uses `sar 4` for Y (floor). Do not floor X with the +24*64 trick.
+                htx = cam_tile_x_ + (mx - cam_fine_x_ - TILE_ANCHOR_X) / TOWN_TILE_W;
                 hty = cam_tile_y_ + (my - cam_fine_y_ - TILE_ANCHOR_Y + 16 * 64) / TOWN_TILE_H - 64;
             }
             bool hover_ok = false;
@@ -5948,7 +5956,7 @@ void CombatII::render_player_move_overlay() {
             // Otherwise keep the attacker box drawn above
         } else if (battle_atk_phase_ == 2) {
             const int mx = input_.get_mouse_x(), my = input_.get_mouse_y();
-            const int hx = cam_tile_x_ + (mx - cam_fine_x_ - TILE_ANCHOR_X + 24 * 64) / TOWN_TILE_W - 64;
+            const int hx = cam_tile_x_ + (mx - cam_fine_x_ - TILE_ANCHOR_X) / TOWN_TILE_W;
             const int hy = cam_tile_y_ + (my - cam_fine_y_ - TILE_ANCHOR_Y + 16 * 64) / TOWN_TILE_H - 64;
             if (hx >= 0 && hy >= 0 && hx < (int)map_w_ && hy < (int)map_h_ &&
                 (size_t)hy * map_w_ + (size_t)hx < battle_range_e8_.size() &&

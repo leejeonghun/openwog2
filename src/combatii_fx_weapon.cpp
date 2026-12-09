@@ -900,8 +900,11 @@ void CombatII::fx_37fa4_hit_block(int unit_index, int irus_frame, int pose, int 
             const NC2Parser* np = nullptr;
             auto it = nc2_chars_.find(A.sprite_type);
             if (it != nc2_chars_.end()) np = it->second.get();
+            // sub_1E2EA has no base < 0 gate: base = head[...] is used as base + f8 even
+            // when it is -1 (f8 == 1 -> WEA_EFFC[0]). Only f8 == 0 with base -1 stays
+            // skipped (the original's out-of-bounds read).
             const int base = np ? np->head(d * 10 + s * 5 + 0) : -1;
-            if (np && base >= 0) {
+            if (np) {
                 const int kx = (f8 == 1) ? 3 : 1;               // unk_BA8B3 / unk_BA8B1
                 const int ky = (f8 == 1) ? 4 : 2;               // unk_BA8B4 / unk_BA8B2
                 const int idx = base + f8;

@@ -100,12 +100,11 @@ void CombatII::battle_move_begin(int unit_index) {
     ring_sub_close();
     ring_close_anim(); // equivalent to sub_4B9D7 (sfx 0x1F, 36->0 over 9 frames, FDAEE=0)
     // loc_4D98E entry gate: `cmp ax, si; jl loc_4DA7B` (83474-83477; var_18 starts at 0Ah and
-    // sub_167C9 updates it). loc_4DA7B runs sub_4D582 and rechecks TP against var_18; still
-    // below, so it falls through to loc_4DAAF and ends the turn (var_24 is 0 on the -2 path).
-    // This is the same gate battle_ring_return uses, not a silent return.
+    // sub_167C9 updates it). loc_4DA7B calls sub_4D582 (pure coordinate maths, no camera) and
+    // rechecks TP against var_18; still below, so it falls through to loc_4DAAF and ends the
+    // turn (var_24 is 0 on the -2 path). No sub_1124A here: the camera must not move.
     if (battle_tp() < battle_move_var18_) {
         if (battle_trace_) fprintf(stderr, "COMBAT: move unit=%d TP=%d <var18=%d, turn ends (4DA7B)\n", units_[(size_t)unit_index].id, battle_tp(), battle_move_var18_);
-        battle_4d582_center(unit_index);
         battle_player_end_turn(false);
         return;
     }
