@@ -227,9 +227,8 @@ bool CombatII::battle_attack_input(int unit_index) {
     const int w = (int)map_w_, h = (int)map_h_;
     int tx, ty;
     mouse_tile(input_.get_mouse_x(), input_.get_mouse_y(), cam_tile_x_, cam_tile_y_, cam_fine_x_, cam_fine_y_, tx, ty);
-    // sub_455BD (83407): the target cursor loop (loc_4D98E) also checks HUD panel overlap each
-    // iteration.
-    battle_hud_panel_relocate(input_.get_mouse_x(), input_.get_mouse_y());
+    // sub_1F19C / sub_1F466 / sub_4A815 do not call sub_455BD (the only 455BD calls are
+    // 78827 sub_4A483, 83210/83284/83407 sub_4D674), so this cursor moves no HUD panel.
 
     // Inputs the original treats as cancel: Esc (1Bh) and a right click (event 3).
     const bool esc = input_.is_key_pressed(SDLK_ESCAPE);

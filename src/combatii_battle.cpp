@@ -5400,10 +5400,13 @@ bool CombatII::battle_player_input() {
 
     // Ring hover update (the [ecx+5] of sub_4AC8A): relayout every frame so camera moves track.
     if (ring_open_ && !battle_magic_select_ && !battle_item_select_ && !battle_weapon_select_) {
-        // sub_455BD (83284): the ring display loop (loc_4D88F) checks for HUD panel overlap
-        // before 4B8EB on every iteration - when the mouse covers the panel it moves to
-        // another slot.
-        battle_hud_panel_relocate(input_.get_mouse_x(), input_.get_mouse_y());
+        // sub_455BD (83277..83284): loc_4D7EA recentres on the stored 4D582 tile, then
+        // recomputes var_14/var_10 from the plain unit tile (no wc 5/0Bh facing step) and
+        // passes those to 455BD before 4B8EB - the mouse is not used here; it only reaches
+        // 4AC8A through 4BA7F.
+        int ring_sx = 0, ring_sy = 0;
+        battle_4d582_screen(ui, false, ring_sx, ring_sy);
+        battle_hud_panel_relocate(ring_sx, ring_sy);
         ring_compute_layout(ui);
         const int hx = input_.get_mouse_x(), hy = input_.get_mouse_y();
         if (hover_scan_due(ring_hover_scan_us_) && hx >= 0 && hy >= 0)
@@ -6307,6 +6310,34 @@ std::pair<int,int> CombatII::battle_4d582_tile(int unit_index) {
     }
     return {tx, ty};
 }
+
+// sub_4D582 pixel output (var_14/var_10 of sub_4D674): the pose-0 visual centre
+// (12 + x_off + w/2, -2 + y_off + h/2) added to sub_10971/10988 of the unit tile.
+// `facing_offset` applies the wc 5/0Bh +-3-tile step *before* 10971/10988, exactly as the
+// 4D582 body does (4D611..4D633); loc_4D7EA/loc_4D98E recompute the same two variables
+// from the plain unit tile (ASM 83260..83276 / 83385..83402), so they pass false.
+// This is sub_455BD's argument at 83210/83284/83407 - the unit's screen centre, not the mouse.
+void CombatII::battle_4d582_screen(int unit_index, bool facing_offset, int& cx, int& cy) const {
+    if (unit_index < 0 || (size_t)unit_index >= units_.size()) { cx = cy = 0; return; }
+    const CombatUnitPlacement& u = units_[(size_t)unit_index];
+    int tx = u.x, ty = u.y;
+    if (facing_offset) {
+        const int wc = weapon_class(u);
+        const int off = (wc == 5 || wc == 0x0B) ? 3 : 0;
+        switch (u.facing & 3) {
+            case 0: ty += off; break;  // south: y+
+            case 1: tx -= off; break;  // west: x-
+            case 2: ty -= off; break;  // north: y-
+            default: tx += off; break; // east: x+
+        }
+    }
+    const int sx = (tx - cam_tile_x_) * TOWN_TILE_W + cam_fine_x_ + TILE_ANCHOR_X; // sub_10971
+    const int sy = (ty - cam_tile_y_) * TOWN_TILE_H + cam_fine_y_ + TILE_ANCHOR_Y; // sub_10988
+    const NC2Frame* fr = nc2_frame_for(u.sprite_type, u.facing & 3, 0);
+    if (fr) { cx = sx + 12 + (int)fr->x_off + fr->w / 2; cy = sy - 2 + (int)fr->y_off + fr->h / 2; }
+    else    { cx = sx + 12;                             cy = sy - 2 + 6; }
+}
+
 void CombatII::battle_4d582_center(int unit_index) {
     auto t = battle_4d582_tile(unit_index);
     camera_center_on(t.first, t.second); // sub_1124A (the later 49FE1 + 4A106 is drawn as hover/ring)
@@ -6384,11 +6415,6 @@ bool CombatII::battle_player_enter_ring(int unit_index) {
     battle_magic_confirm_ = false;
     battle_magic_confirm_tx_ = battle_magic_confirm_ty_ = -1;
     battle_item_pending_dx_ = -1;
-    // sub_455BD: when the mouse covers the HUD panel at ring entry, move the panel to
-    // another slot. Original call sites: 78827 (sub_4A483 destination cursor loop -
-    // battle_move_input), 83210 (entry after 4D582), 83284 (ring display loop - the ring
-    // hover block below) and 83407 (target cursor loop - battle_attack_input).
-    battle_hud_panel_relocate(input_.get_mouse_x(), input_.get_mouse_y());
     // sub_4D582 + 1124A: D66A8 visual centre + wc5/0x0B facing offset -> tile; large
     // sprites use the raw footprint. 4D674 keeps the result in var_4/var_1C for the 4D7EA
     // redisplay loop (which does not recompute 4D582).
@@ -6396,6 +6422,16 @@ bool CombatII::battle_player_enter_ring(int unit_index) {
     battle_ring_center_tx_ = ring_tile.first;
     battle_ring_center_ty_ = ring_tile.second;
     camera_center_on(ring_tile.first, ring_tile.second); // sub_1124A (the later 49FE1 + 4A106 is drawn as hover/ring)
+    // sub_455BD (83186..83210): the point tested is this unit's *screen* centre, recomputed
+    // after 1124A from 4D582's pixel offsets and sub_10971/10988 of the facing-adjusted
+    // tile (var_14/var_10) - not the mouse. Call sites and their arguments:
+    //   78827 sub_4A483+272  -> mouse (5D22E event poll)            - battle_move_input
+    //   83210 4D674 entry    -> var_14/var_10, facing-adjusted 4D582 - here
+    //   83284 loc_4D7EA loop -> var_14/var_10, plain unit tile      - ring hover block
+    //   83407 loc_4D98E loop -> var_14/var_10, plain unit tile      - battle_move_begin
+    int ring_sx = 0, ring_sy = 0;
+    battle_4d582_screen(unit_index, true, ring_sx, ring_sy);
+    battle_hud_panel_relocate(ring_sx, ring_sy);
     if (should_exit_) return true;
     // No diffusion in the ring phase; E8 is the 1CC09 range.
     battle_player_diffusion_.clear();

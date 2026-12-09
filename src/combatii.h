@@ -2059,10 +2059,11 @@ private:
     // sub_455BD moves between three slots: 0 = (0x4B,0x26), 1 = (0xFA,0x26), 2 = (0xFA,0x9B).
     int battle_gauge_x_ = 0xFA;          // dword_75008 high word (75008+2) equivalent
     int battle_gauge_y_ = 0x26;          // word_7500C equivalent
-    // sub_455BD: picks another slot when the mouse covers the panel rectangle (0x4C x 0x3E).
-    //   true = hit (slot relocated). Callers in the original: the 4A483 destination cursor loop
-    //   and the 4D674 entry/ring-display/target-cursor loops (78827/83210/83284/83407).
-    bool battle_hud_panel_relocate(int mx, int my);
+    // sub_455BD: picks another slot when (x,y) covers the panel rectangle (0x4C x 0x3E).
+    //   true = hit (slot relocated). (x,y) is the mouse only at 78827 (sub_4A483's event
+    //   loop); the three 4D674 sites pass the unit's screen centre instead:
+    //   83210 entry (facing-adjusted 4D582 centre), 83284 loc_4D7EA, 83407 loc_4D98E.
+    bool battle_hud_panel_relocate(int x, int y);
     bool battle_gauge_visible_ = true;   // word_7500E equivalent (0 only during the sub_45A41/45ACF animations, 1 afterwards)
     void ellipse_solid_span(int x, int y, int w, uint8_t color); // sub_5EC44 equivalent
     void render_tp_gauge();              // sub_45686: TP gauge disc (F042F != 1)
@@ -2395,6 +2396,13 @@ private:
     void battle_player_show_menu(int unit_index, bool first_entry = false);
     bool battle_player_enter_ring(int unit_index); // sub_4D674 entry (4D582+1124A+455BD+1CC09+ring, FDAF2 branch)
     std::pair<int,int> battle_4d582_tile(int unit_index); // sub_4D582 (D66A8 visual centre + wc5/0x0B facing 3 px -> tile)
+    // sub_4D582's pixel output (var_14/var_10 of sub_4D674): pose-0 visual centre
+    // (12 + x_off + w/2, -2 + y_off + h/2) added to sub_10971/10988 of the unit tile.
+    // `facing_offset` adds the wc 5/0Bh +-3-tile step before 10971/10988 (4D611..4D633);
+    // the 4D7EA/4D98E loops recompute the same value from the plain unit tile (ASM
+    // 83260..83276 / 83385..83402), so they pass false. This is what sub_455BD tests at
+    // 83210/83284/83407.
+    void battle_4d582_screen(int unit_index, bool facing_offset, int& cx, int& cy) const;
     void battle_4d582_center(int unit_index); // sub_4D582+1124A (large units use the raw footprint)
     // sub_4D674 var_4/var_1C: the 4D582 tile saved by the entry prologue and refreshed by
     // loc_4DA7B. The loc_4D7EA redisplay loop recentres with this stored tile, not a fresh 4D582

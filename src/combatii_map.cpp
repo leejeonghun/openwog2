@@ -3183,28 +3183,29 @@ void CombatII::render_hud_frame() {
 
     // ---- sub_454D5: status icons after sub_45431 (pause etc.) ----
     render_battle_state_overlay();
-}// ---- sub_455BD: move the HUD panel to another slot when the mouse covers it ----
+}// ---- sub_455BD: move the HUD panel to another slot when (x,y) covers it ----
 //   bx = word ptr dword_75008+2 (panel X), cx = word_7500C (panel Y)
 //   bx -= 0x26, cx -= 0x1D -> rectangle (bx, cx) of size (0x4C, 0x3E)
-//   (ax, dx) = mouse x/y; bounds are inclusive:
+//   (ax, dx) = point to test: the mouse at 78827 (sub_4A483 event loop), the unit's
+//   screen centre at 83210/83284/83407 (sub_4D674). Bounds are inclusive:
 //     bx > ax -> miss / bx+0x4C < ax -> miss / cx > dx -> miss / cx+0x3E < dx -> miss
 //   On a hit, pick a slot:
 //     dx < 0x5A -> 2: dword_75008+2 = 0xFA, word_7500C = 0x9B (bottom)
 //     ax > 0xA0 -> 0: 0x4B, 0x26 (top left)
 //     otherwise -> 1: 0xFA, 0x26 (top right, the initial value)
 //   The coordinates are rewritten either way and 1 is returned (loc_4562C/4564A/45664 -> 4567C).
-//   Called from the four original sites: sub_4A483 destination cursor loop, sub_4D674 entry,
-//   ring display loop, and the target cursor loop.
-bool CombatII::battle_hud_panel_relocate(int mx, int my) {
+//   Called from the four original sites: sub_4A483 event loop (mouse), sub_4D674 entry,
+//   loc_4D7EA redisplay loop and loc_4D98E move loop (unit screen centre).
+bool CombatII::battle_hud_panel_relocate(int x, int y) {
     const int left   = battle_gauge_x_ - 0x26;
     const int top    = battle_gauge_y_ - 0x1D;
-    if (left > mx) return false;                 // cmp bx, ax ; jg loc_455F9
-    if (left + 0x4C < mx) return false;          // add ebx,4Ch ; cmp/jl
-    if (top > my) return false;                  // cmp cx, dx ; jg loc_455F9
-    if (top + 0x3E < my) return false;           // add ebx,3Eh ; cmp/jge loc_45600
+    if (left > x) return false;                  // cmp bx, ax ; jg loc_455F9
+    if (left + 0x4C < x) return false;           // add ebx,4Ch ; cmp/jl
+    if (top > y) return false;                   // cmp cx, dx ; jg loc_455F9
+    if (top + 0x3E < y) return false;            // add ebx,3Eh ; cmp/jge loc_45600
     int slot = 1;
-    if (my < 0x5A) slot = 2;                     // cmp dx,5Ah ; jge -> next test
-    else if (mx > 0xA0) slot = 0;                // cmp ax,0A0h ; jle -> slot 1
+    if (y < 0x5A) slot = 2;                      // cmp dx,5Ah ; jge -> next test
+    else if (x > 0xA0) slot = 0;                 // cmp ax,0A0h ; jle -> slot 1
     switch (slot) {
         case 0: battle_gauge_x_ = 0x4B; battle_gauge_y_ = 0x26; break;
         case 2: battle_gauge_x_ = 0xFA; battle_gauge_y_ = 0x9B; break;
@@ -3212,7 +3213,7 @@ bool CombatII::battle_hud_panel_relocate(int mx, int my) {
     }
     if (battle_trace_)
         fprintf(stderr, "COMBAT: 455BD hud panel hit (%d,%d) slot=%d -> (%d,%d)\n",
-                mx, my, slot, battle_gauge_x_, battle_gauge_y_);
+                x, y, slot, battle_gauge_x_, battle_gauge_y_);
     return true;
 }
 
