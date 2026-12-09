@@ -116,12 +116,12 @@ void CombatII::battle_move_begin(int unit_index) {
     }
     battle_player_begin_overlay(unit_index);          // re-spread the budget from the current TP/var18 (sub_14300)
     battle_move_budget_ = ((battle_tp() - battle_move_var18_) / 10) * 4; // 83478-83489
-    // loc_4D98E (83385..83407): recompute var_14/var_10 from the plain unit tile and call
-    // sub_455BD with those (not the mouse) before sub_16834. sub_16834's own 4A483 loop
-    // calls it again with the mouse on every event (78827) in battle_move_input.
+    // loc_4D98E (83385..83407): recompute var_14/var_10 (4D582's pixel offsets on the plain
+    // unit tile) and call sub_455BD with those (not the mouse) before sub_16834. sub_16834's
+    // own 4A483 loop calls it again with the mouse on every event (78827) in battle_move_input.
     {
         int ring_sx = 0, ring_sy = 0;
-        battle_4d582_screen(unit_index, false, ring_sx, ring_sy);
+        ring_unit_center(units_[(size_t)unit_index], ring_sx, ring_sy);
         battle_hud_panel_relocate(ring_sx, ring_sy);
     }
     battle_move_phase_ = 1;
