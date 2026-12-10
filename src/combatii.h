@@ -504,6 +504,9 @@ struct DrawEntry {
     int order_x = 0;
     int order_owner = -1;
     int order_seq = 0;
+    // sub_12BEE clears the E4960 water list once and appends rows in order, so the water list
+    // is sorted by row before pass/column. INT_MAX order_row entries carry the unit row here.
+    int order_wrow = 0;
 };
 
 class CombatII {

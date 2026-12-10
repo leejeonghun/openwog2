@@ -1012,7 +1012,10 @@ bool CombatII::load_battle_map(const std::string& map_filename, bool use_sce_uni
         if (fp.read(&dsize,4,1)!=1) break;
         fp.read(&w,2,1); fp.read(&h,2,1);
         int16_t yoff=0;
-        if (h <= 0x10) yoff=0;
+        // sub_10CBD loc_10CEB queues y = (fineY + 0x14 + 16*row) - h, i.e. yoff = 16 - h for
+        // every height. h <= 16 is the one range where the old table used 0 instead, which put
+        // short tiles 16-h pixels too low.
+        if (h <= 0x10) yoff=(int16_t)(16 - h);
         else if (h==0x20) yoff=-16;
         else if (h==0x30) yoff=-32;
         else if (h==0x40) yoff=-48;
@@ -1407,14 +1410,10 @@ void CombatII::init_dummy_units(bool parse_sce_snapshot) {
                         p.auto_battle = u[0x83];
                         p.ai_decision_state = u[0x6C];
                         p.ai_field_6d = u[0x6D]; p.ai_field_6e = u[0x6E];
-                        // sub_4ED18 loc_4F069 zeroes [56h]/[81h]/[84h]/[7Fh] right after loading
-                        // (`mov byte ptr [ebp+56h],0` ... `mov al,[ebp+81h]; mov [ebp+7Fh],al`).
-                        // The SCE record's own [7Fh]/[81h] values are never used, so they are not
-                        // read.
-                        p.battle_gauge = 0;                                  // [56h]=0
-                        p.ai_field_81 = 0;                                   // [81h]=0
-                        p.flags_84 = 0;                                      // [84h]=0
-                        p.ai_field_7f = 0;                                   // [7Fh]=[81h]=0
+                        // sub_4ED18 loc_4F069 zeroes [56h]/[81h]/[84h]/[7Fh] right after
+                        // sub_12124. The zeroing is moved below the pose calculation because
+                        // sub_12124 reads the record's [56h]; the SCE record's own [7Fh]/[81h] are
+                        // never used.
                         p.ai_random_29 = u[0x29]; p.ai_random_2a = u[0x2A];
                         p.ai_home_x = u[0x6F]; p.ai_home_y = u[0x70];
                         if (DevUtil::ai_trace())
@@ -1430,40 +1429,59 @@ void CombatII::init_dummy_units(bool parse_sce_snapshot) {
                         // post-pass.
                         p.ai_target_marker = (u[0x73] | u[0x74] | u[0x75] | u[0x76]) != 0;
                         p.code_b = u[0x5C];
+                        // [0x63]: sub_4E81F saves [63h] before it overwrites the record, so facing
+                        // must come from the SCE record before the group-0 reload below.
+                        p.facing     = (int8_t)(u[0x63] & 3);
+                        // sub_4ED18 loc_4F00E: a group-0 record goes through sub_4E81F, which
+                        // overwrites all 0x88 bytes from BLACKBOX.DAT 0x4E26+(id-1)*0x88 and then
+                        // restores only coordinates, [63h], [77h], the AI runtime fields
+                        // ([6Ch..70h], [73h..76h], [71h], [72h], [80h], [82h]) and the transform
+                        // stash. Name, type, face, class, level, HP/MP, equipment and [87h] come
+                        // from the persistent sheet (review 5-1). The inline SCE copy remains only
+                        // as the fallback when BLACKBOX.DAT cannot be read.
+                        if (grp == 0) {
+                            // sub_4E81F uses the SCE-linked record ([77h]) as the transform stash:
+                            // it overwrites the stash with the current record and then calls
+                            // sub_17E6D with the saved [5Ch]. The static parser does not keep the
+                            // link record as a placement, and the stash contents are overwritten
+                            // before use, so a placeholder is enough.
+                            if (p.code_b != 0 && rec_span > kSceUnitRecSize && !p.stored_77)
+                                p.stored_77 = std::make_shared<CombatUnitPlacement>(p);
+                            battle_reload_record_4e81f(p);
+                            // loc_4F02F: sub_1198D re-derives the image slot from the reloaded
+                            // type, and [3Fh] is part of the overwritten record.
+                            p.slot_hint = battle_image_slot(p.sprite_type);
+                            p.code_a = p.growth_3f;
+                            // loc_4F02F also stores sub_11B77(unit) into the preserved record's
+                            // [60h] (the mapped rider-image slot used for the overlay recolor).
+                            if (p.stored_77) {
+                                const int rider = battle_rider_image_type(p);
+                                p.stored_77->slot_hint = (rider >= 0) ? battle_image_slot(rider) : 0;
+                            }
+                        } else {
+                            apply_record_hp(p, u);       // [+0x48]/[+0x4C] = HP x100 (displayed by sub_13498)
+                        }
+                        // loc_4F069: sub_12124 computes the load-time pose from the record's
+                        // [56h], [14h] and type BEFORE [56h] is cleared and before loc_4F0FF ORs
+                        // in the code_b flying bit. (Unit activation later forces 2/3.) The SCE
+                        // +0x64 byte is intentionally ignored.
+                        p.anim_frame = (p.sprite_type < 0x12C && p.battle_gauge != 0xFF &&
+                                        !(p.combat_flags_14 & 1)) ? 3 : 0;
+                        p.battle_gauge = 0;                                  // [56h]=0
+                        p.ai_field_81 = 0;                                   // [81h]=0
+                        p.flags_84 = 0;                                      // [84h]=0
+                        p.ai_field_7f = 0;                                   // [7Fh]=[81h]=0
                         // sub_4ED18 loc_4F0FF, right after CC990/CC968 insertion:
                         //   `mov bh,[ebp+5Ch]; cmp 5/6/20h -> or byte [ebp+14h],1`.
                         // Transformation and mount forms therefore carry the flying/mounted bit
-                        // from
-                        // load time, the same bit sub_17E6D sets.
-                        if (p.code_b == 5 || p.code_b == 6 || p.code_b == 0x20) {
+                        // from load time, the same bit sub_17E6D sets. [14h] bit 0 is the bit the
+                        // pose, shadow and sink paths test, so mirror it into `flying`.
+                        if (p.code_b == 5 || p.code_b == 6 || p.code_b == 0x20)
                             p.combat_flags_14 = (uint8_t)(p.combat_flags_14 | 1);
-                            p.flying = true;
-                        }
-                        apply_record_hp(p, u);           // [+0x48]/[+0x4C] = HP x100 (displayed by sub_13498)
-                        // sub_4ED18 loc_4F103: weapon_class is derived from the class/code_b/link
-                        // fields read so far.
+                        p.flying = (p.combat_flags_14 & 1) != 0;
+                        // sub_4ED18 loc_4F103: sub_174CF runs after the reload, so the final
+                        // record decides the weapon class.
                         if (weapon_class(p) == 5 && p.ai_mode == 0) p.ai_mode = -1;
-                        // ---- Initial facing/pose: an SCE unit record is a 0x88-byte BattleUnit
-                        // snapshot ----
-                        // Evidence: 1-1.SCE group0 = {id18 type136 +0x63=02, id118 type16 +0x63=03,
-                        // id119 type213 +0x63=00}, and G.Scavenger (id18) appears facing up (north,
-                        // back) on screen. sub_40295 (unit activation) also stores the record byte
-                        // in
-                        // the unit with `mov [esi+63h], al` (near loc_407BF), the same offset that
-                        // loc_16F57 restores [63h] to when a walk ends.
-                        // [0x64] is the initial pose (deploy records are all 0 = standing).
-                        p.facing     = (int8_t)(u[0x63] & 3);
-                        // [64h] initial pose: the original ignores the SCE +0x64 byte. Unit activation
-                        // and the cutscene driver (sub_1620A loc_16253, sub_16D3E loc_16D78,
-                        // sub_17071
-                        // loc_17096) force pose 2 (+ table unk_71111) for units whose code_b
-                        // ([5Ch]) is
-                        // in 0Fh..16h and pose 3 for the rest. Pose 3 is the swordless idle frame
-                        // of the
-                        // NC2 direction block (e.g. S_GS dir2 rec25); using +0x64 (=0) would show
-                        // pose 0
-                        // (the sword frame, rec22) and differ from the original.
-                        p.anim_frame = (u[0x5C] >= 0x0F && u[0x5C] <= 0x16) ? 2 : 3;
                         parsed.push_back(p);
                         pos += rec_span;
                     }
@@ -1796,7 +1814,7 @@ void CombatII::battle_restore_blackbox_party() {
             }
             if (duplicate) {
                 if (battle_trace_) fprintf(stderr, "COMBAT: BLACKBOX party slot=%d id=%d already present - skip\n", slot, id);
-                break;
+                continue;   // sub_4EA22 keeps scanning the slot's records
             }
             CombatUnitPlacement p;
             p.x = rec[0] < map_w_ ? (int)rec[0] : (int)map_w_ / 2;
@@ -1841,14 +1859,14 @@ void CombatII::battle_restore_blackbox_party() {
                 ++restored;
                 if (battle_trace_)
                     fprintf(stderr, "COMBAT: BLACKBOX party slot=%d record=%d id=%d -> CC990 roster only (deploy)\n", slot, j, p.id);
-                break;
+                continue;   // sub_4EA22 has no early exit: every matching record is restored
             }
             units_.push_back(p);
             ++restored;
             if (battle_trace_)
                 fprintf(stderr, "COMBAT: BLACKBOX party slot=%d record=%d id=%d hp=%d/%d level=%u class=%u (sub_4EA22)\n",
                         slot, j, p.id, p.hp, p.max_hp, (unsigned)p.combat_level_2b, (unsigned)p.combat_class);
-            break;
+            continue;
         }
     }
     fclose(bf);
@@ -2358,9 +2376,10 @@ void CombatII::render_battle_map_pass(bool magic_pass, bool overlay_only, bool s
                 auto &sp = top_tile_sprites_[(size_t)rt_idx];
                 int sx=(tx - cam_tile_x_)*TOWN_TILE_W + cam_fine_x_ + TILE_ANCHOR_X;
                 int sy=(ty - cam_tile_y_)*TOWN_TILE_H + cam_fine_y_ + TILE_ANCHOR_Y + sp.yoff;
-                int right = sx + sp.w;
-                int bottom = sy + sp.h;
-                if(right <=1 || sx >= 318 || bottom <=1 || sy >= 197 || sp.h >=100) continue;
+                // sub_10CBD culls only the queued y: `add edi,50h; cmp di,114h; jnb` keeps
+                // -80 <= y <= 195. It has no x/bottom/height cull, so large top tiles that cross
+                // the screen edge are still queued (sub_5F3FD clips per pixel).
+                if (sy < -0x50 || sy > 0xC3) continue;
                 int foot_y = ty*TOWN_TILE_H + sp.foot;
                 DrawEntry e;
                 e.x = sx; e.y = sy; e.foot = foot_y; e.type = 0; e.idx = rt_idx;
@@ -2421,9 +2440,10 @@ void CombatII::render_battle_map_pass(bool magic_pass, bool overlay_only, bool s
             // sub_11EE4 released this unit's CC998 footprint for an effect that draws the unit
             // itself (3AEE8's io.nsp poses); sub_12567 queues only grid occupants.
             if (u.fx_sprite_hidden) continue;
-            if (units_only_12e01) {
-                if (u.y < u_min_y || u.y >= u_max_y || u.x < u_min_x || u.x >= u_max_x) continue;
-            }
+            // sub_122C4/sub_12567 window: columns [camX-min(5,camX), camX+13+E4FC6) and rows
+            // camY..camY+16. The original applies it for every caller (sub_12BEE and sub_12E01),
+            // not only the 12E01 pass.
+            if (u.y < u_min_y || u.y >= u_max_y || u.x < u_min_x || u.x >= u_max_x) continue;
             // Add the [unit+0x65]/[unit+0x66] walk sub-pixel offsets directly (sub_16A6D).
             // sub_12F2A: var_18 = sub_10971+0Ch (+16), var_1C = sub_10988-2 (+2).
             // The x_off/y_off of entry[4]/[5] are added later, in the draw step.
@@ -2452,6 +2472,7 @@ void CombatII::render_battle_map_pass(bool magic_pass, bool overlay_only, bool s
                 // after them; the sprite/overlay goes to the normal/attacking/water list.
                 e.order_row = (e.type == 6) ? u.y : (unit_list == 6 ? 0x7FFFFFFF : u.y);
                 e.order_list = (e.type == 6) ? 1 : unit_list;
+                e.order_wrow = (e.type != 6 && unit_list == 6) ? u.y : 0;
                 e.order_pass = unit_pass;
                 e.order_x = u.x;    // sub_12567 inserts by tile column, not by pixel x
                 e.order_owner = (int)i;
@@ -2468,6 +2489,7 @@ void CombatII::render_battle_map_pass(bool magic_pass, bool overlay_only, bool s
                     DrawEntry& e = draw_list[k];
                     e.order_row = (unit_list == 6) ? 0x7FFFFFFF : u.y;
                     e.order_list = unit_list;
+                    e.order_wrow = (unit_list == 6) ? u.y : 0;
                     e.order_pass = unit_pass;
                     e.order_x = u.x;    // same tile-column key as the unit's own entries
                     e.order_owner = (int)i;
@@ -2590,6 +2612,7 @@ void CombatII::render_battle_map_pass(bool magic_pass, bool overlay_only, bool s
                     de.nc2 = &dissolve_frames.back();
                     de.order_row = (unit_list == 6) ? 0x7FFFFFFF : u.y;
                     de.order_list = unit_list;
+                    de.order_wrow = (unit_list == 6) ? u.y : 0;
                     de.order_pass = unit_pass;   // same key as the unit's other entries
                     de.order_x = u.x;
                     de.order_owner = (int)i;
@@ -2658,6 +2681,7 @@ void CombatII::render_battle_map_pass(bool magic_pass, bool overlay_only, bool s
                                 DrawEntry& ae = draw_list[k];
                                 ae.order_row = 0x7FFFFFFF;
                                 ae.order_list = 6;
+                                ae.order_wrow = u.y;
                                 ae.order_x = cx;   // sub_12567 inserts by tile column
                             }
                         }
@@ -2669,6 +2693,7 @@ void CombatII::render_battle_map_pass(bool magic_pass, bool overlay_only, bool s
                         e.nc2 = ncf;
                         e.order_row = 0x7FFFFFFF;             // the E4962 list is flushed after 17 rows
                         e.order_list = 6;
+                        e.order_wrow = u.y;                    // rows are appended in row order
                         e.order_pass = unit_pass;
                         e.order_x = cx;                       // sub_12567 inserts by tile column
                         e.order_owner = (int)i;
@@ -2683,6 +2708,7 @@ void CombatII::render_battle_map_pass(bool magic_pass, bool overlay_only, bool s
                                 we.x += cell_dx;
                                 we.order_row = 0x7FFFFFFF;
                                 we.order_list = 6;
+                                we.order_wrow = u.y;
                                 we.order_x = cx;
                             }
                         }
@@ -2695,6 +2721,7 @@ void CombatII::render_battle_map_pass(bool magic_pass, bool overlay_only, bool s
                                 oe.x += cell_dx;
                                 oe.order_row = 0x7FFFFFFF;
                                 oe.order_list = 6;
+                                oe.order_wrow = u.y;
                                 oe.order_x = cx;
                             }
                         }
@@ -2710,48 +2737,45 @@ void CombatII::render_battle_map_pass(bool magic_pass, bool overlay_only, bool s
                             ncf->w, ncf->h, ncf->x_off, ncf->y_off,
                             sx + ncf->x_off, sy + ncf->y_off, u.x, u.y, u.walk_off_x, u.walk_off_y);
                 }
-                // ---- sub_12567 row-pass recreation (same sink block as sub_12F2A) ----
+                // ---- sub_12567 row-pass recreation ----
                 // Unit render y anchor: sy = (ty-cam)*16 + cam_fine_y + 4 (var_1C = sub_10988-2).
                 // u65/u66 are the walk sub-pixel offsets [65h]/[66h]. Entry fields:
                 // [4] x_off, [5] y_off, [6] shadow, [7] sil_x, [8] sil_y; the sink depth is
                 // unk_70A58[(attr-65h)&0Fh].
-                //   (1) sprite (common): (sx + x_off + u65, sy + y_off + u66 + depth)
-                //   (2) branch (loc_12FDE): type < 12Ch -> loc_12FE4; type >= 12Ch uses
-                //       loc_13016 only when the tile attr is >= 64h, otherwise loc_12FE4.
-                //       Both paths fall into the shared sink block (loc_1302F), so
-                //       class 0 also gets sink/clip/decal on tiles with attr > 100. Entering
-                //       loc_1302F sets edx/ebx per class:
-                //         class 0 (loc_12FE4): shadow var_C = sx + sil_x,
-                //           var_10 = sy + sil_y + 12, clip var_28 = sil_y - y_off + 22 - depth
-                //         class 1/2 (loc_13016): shadow var_C = sx - 12,
-                //           var_10 = sy + 4, clip var_28 = 14 - y_off - depth
-                //       (while sinking var_10/var_C += depth+2, which gives the decal position)
-                //   (3) shadow = dword_D6658[entry[6]] (SHADOW.SYB; class 0 hardcodes entry[6]=0,
-                //       class 1 reads record +0x0E). Skipped while sinking: the var_18+2 dword
-                //       read aliases the depth slot, so the tested -1 is the FFFFh sentinel of
-                //       var_14, cleared once the sink branch loads a depth. Water
-                //       ((attr & 0Fh) == 8) also skips the shadow. The sink path has none.
+                //   (1) sprite (common): (sx + x_off, sy + y_off + depth); sy already has u66.
+                //   (2) sub_12567's class branch is the pass (var_3C == 0 for type >= 12Ch), not
+                //       sub_12F2A's attr test. In the sink block `cmp [var_3C],0` recomputes the
+                //       decal anchor as (sx-12, sy+4) for pass 0 and keeps
+                //       (sx+sil_x, sy+sil_y+12) for pass 1, giving clip 14 - y_off - depth vs
+                //       sil_y - y_off + 22 - depth (loc_12922/loc_12943).
+                //   (3) shadow (loc_129E7, only when var_34 == -1: map kind < 4 and no sink):
+                //       always (sx + sil_x, sy + sil_y + 12) regardless of class. Water
+                //       (attr < 64h with low nibble 8) skips it; flying does NOT.
                 //   (4) decal (loc_13123, sinking only): MAP_EFFC[(terr&0Fh)*2 + BA84A+2], repeated
-                //       entry[0] times at 24px steps from (var_C, var_10):
-                //       class 0 -> (sx + sil_x, sy + sil_y + 14 + depth) (entry[0] = 1),
-                //       class 1/2 -> (sx - 12, sy + 6 + depth).
+                //       entry[0] times at 24px steps from the class anchor:
+                //       pass 1 -> (sx + sil_x, sy + sil_y + 14 + depth),
+                //       pass 0 -> (sx - 12, sy + 6 + depth).
                 //   (5) stored form (sub_12567 12A73 / sub_12F2A loc_13165): [77h] != 0 and [5Ch] <= 6,
                 //       the preserved record's frame is drawn last at the live unit's anchor
                 //       with the live facing/pose and +depth on y.
-                //   Flying ([esi+14h]&1) and map kind >= 4 skip both shadow and sink (jge loc_130DC).
+                //   Map kind >= 4 skips both shadow and sink (loc_12A61); flying skips only the
+                //   sink (jumps to loc_129E7, not loc_130DC like sub_12F2A).
                 int shadow_spr = -1;
                 bool special_terrain = false;
                 int depth = 0;
                 int tile_attr = -1;
                 const int tile_idx = (u.x >= 0 && u.y >= 0 && u.x < map_w_ && u.y < map_h_)
                                      ? (int)((size_t)u.y * map_w_ + u.x) : -1;
-                if (sce_map_kind_ < 4 && !u.flying && tile_idx >= 0 && !tile_attr_.empty()) {
+                if (sce_map_kind_ < 4 && tile_idx >= 0 && !tile_attr_.empty()) {
                     const int attr = tile_attr_[(size_t)tile_idx];
                     tile_attr = attr;
-                    const bool wide = ((attr >> 4) == 0xFF);   // sar 10h -> 0FFFFFFFh
-                    if (!wide && (attr & 0xF) != 8)
+                    // loc_1264C: var_4 = attr & 0Fh only when attr < 64h, otherwise 0. The water
+                    // nibble skips the shadow in every case (loc_129E7 cmp dl,8), while the sink
+                    // block below is the only part gated on flying.
+                    const int terrain_nibble = (attr < 0x64) ? (attr & 0x0F) : 0;
+                    if (terrain_nibble != 8)
                         shadow_spr = ncf->shadow_idx;          // dword_D6658[entry6*3]
-                    if (attr > 0x64) {
+                    if (!u.flying && attr > 0x64) {
                         special_terrain = true;
                         depth = TERRAIN_DEPTH[(attr - 0x65) & 0xF];
                     }
@@ -2759,13 +2783,12 @@ void CombatII::render_battle_map_pass(bool magic_pass, bool overlay_only, bool s
                 const int aura_cell_attr = (tile_idx >= 0 && !tile_attr_.empty())
                                            ? tile_attr_[(size_t)tile_idx] : -1;
                 if (!special_terrain) {
-                    // Normal path: the sprite position is common (sx/sy already include u65/u66)
-                    // and
-                    // only the shadow position is class-specific (loc_12FE4). The type-2 push uses
-                    // base coordinates; the draw switch adds the offsets.
-                    const bool big = (u.sprite_type >= 0x12C && tile_attr >= 0x64);
-                    const int sh_x = big ? sx - 12 : sx + ncf->sil_x;
-                    const int sh_y = big ? sy + 4 : sy + ncf->sil_y + 12;
+                    // Normal path: the sprite position is common (sx/sy already include u65/u66).
+                    // loc_129E7: sub_12567's shadow has no class branch (the -12/+4 branch is
+                    // sub_12F2A's loc_13016), so it always uses entry[7]/[8] + 12. Only the sink
+                    // block below splits on the pass (big sprites are pass 0).
+                    const int sh_x = sx + ncf->sil_x;
+                    const int sh_y = sy + ncf->sil_y + 12;
                     if (u.death_dissolve == 0 && shadow_spr >= 0 && shadow_spr < 7 &&
                         !shadow_sprites_[shadow_spr].rle.empty())
                         unit_push({sh_x, sh_y, foot_y, 6, shadow_spr,
@@ -2879,6 +2902,9 @@ void CombatII::render_battle_map_pass(bool magic_pass, bool overlay_only, bool s
     std::stable_sort(draw_list.begin(), draw_list.end(), [](const DrawEntry& a, const DrawEntry& b) {
         if (a.order_row != b.order_row) return a.order_row < b.order_row;
         if (a.order_list != b.order_list) return a.order_list < b.order_list;
+        // sub_12BEE appends the E4960 water list row by row and flushes it after all 17 rows,
+        // so water entries order by row first, then pass/column (review 6-1).
+        if (a.order_wrow != b.order_wrow) return a.order_wrow < b.order_wrow;
         if (a.order_pass != b.order_pass) return a.order_pass < b.order_pass;
         if (a.order_x != b.order_x) return a.order_x < b.order_x;
         if (a.order_owner != b.order_owner) return a.order_owner < b.order_owner;
@@ -2988,9 +3014,10 @@ void CombatII::blit_draw_entry(const DrawEntry& e) {
         // KNIGHT1 20x23 is (-11,-10), both "horizontally centred, feet at -13").
         const NC2Frame* fr = e.nc2;
         if (!fr) return;
+        // sub_5F3FD has no whole-sprite cull: it writes into the 480x400 canvas and clips per
+        // pixel, so a sprite whose origin is off-screen can still show its visible part.
         int draw_x = e.x + fr->x_off;
         int draw_y = e.y + fr->y_off;
-        if (draw_x < -64 || draw_x >= SCREEN_W+64 || draw_y < -64 || draw_y >= SCREEN_H+64) return;
         blit_nc2_frame(draw_x, draw_y, *fr);
         g_last_nc2_draw = {draw_x, draw_y, fr->w, fr->h, fr};
     } else if (e.type==3) {
@@ -2999,7 +3026,6 @@ void CombatII::blit_draw_entry(const DrawEntry& e) {
         if (!fr) return;
         int draw_x = e.x + fr->x_off;
         int draw_y = e.y + fr->y_off;
-        if (draw_x < -64 || draw_x >= SCREEN_W+64 || draw_y < -64 || draw_y >= SCREEN_H+64) return;
         blit_nc2_frame_solid(draw_x, draw_y, *fr, (uint8_t)e.idx);
     } else if (e.type==4) {
         // sub_12F2A loc_13102: a non-zero clip height uses sub_5F4AF (scanlines below the feet
@@ -3035,7 +3061,6 @@ void CombatII::blit_draw_entry(const DrawEntry& e) {
         if (!spr || !spr->pixel_data) return;
         int draw_x = e.x + spr->x_offset;
         int draw_y = e.y + spr->y_offset;
-        if (draw_x < -64 || draw_x >= SCREEN_W+64 || draw_y < -64 || draw_y >= SCREEN_H+64) return;
         blit_sprite_rle(draw_x, draw_y, spr->pixel_data);
     }
 }
@@ -3923,8 +3948,9 @@ void CombatII::draw_unit_hp_number(const CombatUnitPlacement& u) {
 // call sub_13498.
 // Original window: X in [camX, camX+12] (13 columns, var_4 = camX+0x0D exclusive),
 //                  Y in [camY+1, camY+11] (11 rows, var_C = camY+1+0x0B exclusive).
-// The port walks units_ and culls by the window; the CC998 stale guard is a coordinate match.
-// sub_11EE4 removes hidden units from CC998, so they are skipped here as well.
+// The port reads each window cell's CC998 occupant and re-checks its coordinates, like the
+// original's `mov eax,[ebx]` head test. sub_11EE4 removes hidden units from CC998, so they are
+// skipped here as well.
 // Call order (sub_454D5): after dim, after 12161/44DCC and before 45431 (HUD), so the HUD bars
 // cover the overdraw. The FA8BA gate is battle_show_all_hp() (ring_open_ || ring_sub_open_).
 void CombatII::render_all_unit_hp() {
@@ -3934,11 +3960,19 @@ void CombatII::render_all_unit_hp() {
     const int y0 = cam_tile_y_ + 1;
     const int y1 = cam_tile_y_ + 11;   // inclusive
     int n = 0;
-    for (const CombatUnitPlacement& u : units_) {
-        if (!u.active || u.fx_sprite_hidden) continue;   // 11EE4 cleared its CC998 cells
-        if (u.x < x0 || u.x > x1 || u.y < y0 || u.y > y1) continue;
-        draw_unit_hp_number(u);
-        n++;
+    // sub_13546 reads dword_CC998[cell] directly and only tests that cell's pointer (then
+    // re-checks its coordinates), so overlapping units show just the occupant of each cell and a
+    // large footprint can draw the same unit once per covered cell. The port derives CC998 from
+    // units_, so look the cell up instead of iterating units_ (review 4-3).
+    for (int y = y0; y <= y1; ++y) {
+        for (int x = x0; x <= x1; ++x) {
+            const int idx = battle_cc998_occupant(x, y, false);
+            if (idx < 0 || idx >= (int)units_.size()) continue;
+            const CombatUnitPlacement& u = units_[(size_t)idx];
+            if ((int)(int8_t)u.x != x || (int)(int8_t)u.y != y) continue;   // movsx byte [eax]/[eax+1]
+            draw_unit_hp_number(u);
+            n++;
+        }
     }
     if (battle_trace_) {
         static int last_n = -1;

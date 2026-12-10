@@ -7464,9 +7464,11 @@ void CombatII::battle_reload_record_4e81f(CombatUnitPlacement& u) {
     u.combat_acc57 = (uint16_t)(rec[0x57] | (rec[0x58] << 8));
 
     // ---- [87h] owner -> word_FDAF6 remap (loc_4E8FF..loc_4E982) ----
-    u.owner_87 = rec[0x87];
     int owner = rec[0x87];
+    // loc_4E8FF: an owner of 0/63h is replaced by the low byte of word_FDF85 and written back
+    // into the record before the FDAF6 remap.
     if (owner == 0 || owner == 0x63) owner = (int)fdf85_lo_;
+    u.owner_87 = (uint8_t)owner;                             // mov [ebp+87h], al
     int fdaf6 = sce_fdaf6_lookup(owner);                     // word_FDAF6[owner] low
     if (fdaf6 < 0) fdaf6 = 0;
     int army_byte = (int)(uint8_t)(fdaf6 - 1);               // dec al
