@@ -1280,7 +1280,6 @@ void CombatII::init_dummy_units(bool parse_sce_snapshot) {
                             break;
                         }
                         const uint8_t* u = &sce_raw_[pos];
-                        const bool record_linked = sce_unit_record_linked(u);
                         // sub_4ED18 loc_4EFCB: [+0x77] != 0 means one extra 0x88 linked record
                         // follows.
                         // A linked record is an attachment to the preceding unit, not a unit of its
@@ -1299,12 +1298,12 @@ void CombatII::init_dummy_units(bool parse_sce_snapshot) {
                         int x = u[0];
                         int y = u[1];
                         const bool direct_signed_position = (int8_t)u[0] >= 0 && (int8_t)u[1] >= 0 &&
-                            x < (int)map_w_ && y < (int)map_h_ && !record_linked;
+                            x < (int)map_w_ && y < (int)map_h_;
                         if (!direct_signed_position) all_placements_direct = false;
-                        // A skipped invalid primary record or a linked descriptor changes the
-                        // original lists/occupancy beyond units_.
-                        if (rec_span != kSceUnitRecSize ||
-                            x >= (int)map_w_ || y >= (int)map_h_)
+                        // The linked descriptor is part of this unit (its [+77h] stash), so it
+                        // does not change the CC968/CC990 picture. Only a record skipped entirely
+                        // (no in-range position) leaves the modeled lists incomplete.
+                        if (x >= (int)map_w_ || y >= (int)map_h_)
                             all_placements_direct = false;
                         // The name occupies the first bytes as a Johab string, so offset 0 can hold
                         // a
@@ -1383,9 +1382,6 @@ void CombatII::init_dummy_units(bool parse_sce_snapshot) {
                         } else {
                             p.memory_army = -1;
                         }
-                        p.battle_list_membership_modeled = grp >= 1 && grp <= 3 &&
-                            p.memory_army >= 1 && p.memory_army <= 4 && !record_linked &&
-                            rec_span == kSceUnitRecSize;
                         // The character type code is the u16 at +0x61: loc_4F02F reads it with
                         // `mov eax,[ebp+5Fh]; sar eax,10h` and passes it to sub_1198D(type), and
                         // sub_12567 tests the same word with `mov bx,[esi+61h]; cmp bx,12Ch`.
@@ -1458,6 +1454,14 @@ void CombatII::init_dummy_units(bool parse_sce_snapshot) {
                         } else {
                             apply_record_hp(p, u);       // [+0x48]/[+0x4C] = HP x100 (displayed by sub_13498)
                         }
+                        // loc_4F0D3 inserts every surviving record into CC968[[+0Eh] - 1] (the
+                        // dword at +0Bh whose top byte is +0Eh), linked or not; the outer group
+                        // only decides the CC990 copy at loc_4F069. A group-0 record freed by the
+                        // sub_4E81F remap never reaches the insertion (the caller skipped it).
+                        // The test must run after the group-0 reload, whose [+87h] remap is the
+                        // value the original inserts.
+                        p.battle_list_membership_modeled =
+                            p.memory_army >= 1 && p.memory_army <= 4;
                         // loc_4F02F: [stash+0Eh] = [unit+0Eh] (the post-increment value), then
                         // [stash+60h] = sub_11B77(unit), and a linked unit's [5Fh]/[5Eh] are
                         // cleared. The linked record itself is read at loc_4EFCB above.
@@ -1467,6 +1471,7 @@ void CombatII::init_dummy_units(bool parse_sce_snapshot) {
                             p.stored_77->memory_army = eff;
                             const int rider = battle_rider_image_type(p);
                             p.stored_77->slot_hint = (rider >= 0) ? battle_image_slot(rider) : 0;
+                            p.stored_77->slot_owned = rider >= 0;
                             p.inv_5e = 0;
                             p.inv_5f = 0;
                         }
@@ -1510,10 +1515,8 @@ void CombatII::init_dummy_units(bool parse_sce_snapshot) {
                     // resolves nonzero [+73h] markers via [+6F/+70], then sets [+6F]=FFh.
                     // loc_4F190 initializes every unit in slot 0 (effective [+0Eh]==1). The port
                     // loop
-                    // approximates CC968 membership by stored effective army for ordinary outer
-                    // groups 1..3;
-                    // group-0 remap/copy membership is not represented by units_ and falls back to
-                    // raw+1.
+                    // uses the stored effective army for every surviving record (linked and
+                    // group-0 records included; only the CC990 copy is not part of units_).
                     // loc_4F103's weapon_class==5 && [+82]==0 -> FFh is handled during record
                     // parsing.
                     for (int army = 0; army < 4; ++army) {

@@ -90,6 +90,10 @@ struct CombatUnitPlacement {
     uint8_t hit_seq_2c = 0;      // BattleUnit +0x2C critical pattern row (sub_1D6B1)
     uint8_t hit_seq_2d = 0;      // BattleUnit +0x2D critical pattern column counter
     std::shared_ptr<CombatUnitPlacement> stored_77; // [+77h] preserved record: the SCE linked record, or the pre-transform copy from sub_3C548; restored by sub_1808A
+    // Port-only bookkeeping for the preserved record: true when stored_77's slot_hint holds a
+    // sub_11B77/sub_1198D reference that sub_1808A must hand back (the loader, deploy, mount and
+    // spawn paths allocate one; the recall stash copies an already-released slot and is false).
+    bool slot_owned = false;
     int linked_class = -1;       // class [+11h] of the linked record ([+77h]); sub_174CF maps 0x17 to weapon class 5
     int hp_deficit = 0;          // original HP(x100) = hp*100 - deficit; negative over-max, >99 when [+48h] < 0
     int max_hp_deficit = 0;      // same rule for max HP ([+4Ch])
@@ -1096,8 +1100,8 @@ private:
     int32_t map_width_fixed_ = 0; // dword_BA842 (W << 16)
 
     std::vector<CombatUnitPlacement> units_;
-    // True only when all four static SCE groups and every declared direct, unlinked placement were
-    // parsed.
+    // True only when all four static SCE groups and every declared direct placement (a linked
+    // unit's [+77h] stash included) were parsed without skipping a record.
     bool battle_sce_snapshot_complete_ = false;
     // Cleared once an unmodeled operation can desynchronize the vector from CC968/CC998.
     bool battle_wc1_occupancy_state_known_ = false;

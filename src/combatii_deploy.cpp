@@ -154,6 +154,7 @@ void CombatII::battle_deploy_prepare(CombatUnitPlacement& nu, const CombatUnitPl
     if (nu.stored_77) {                                        // loc_55351: [77h][60h] = sub_1198D(sub_11B77)
         const int mapped = battle_rider_image_type(nu);
         nu.stored_77->slot_hint = (mapped >= 0) ? battle_image_slot(mapped) : 0;
+        nu.stored_77->slot_owned = mapped >= 0;
     }
     nu.slot_hint = battle_image_slot((int16_t)(uint16_t)nu.sprite_type);   // loc_5536B
     nu.hp = nu.max_hp; nu.hp_deficit = nu.max_hp_deficit;        // [48h]=[4Ch]

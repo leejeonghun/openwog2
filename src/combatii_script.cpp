@@ -3578,6 +3578,13 @@ void CombatII::battle_spawn_activate(const VmEvent& ev) {
                 // loc_510AB/loc_51380: [60h] = sub_1198D([5Fh]) after the record has been put
                 // into the army list, so a raw-army-0 record's roster copy is already applied.
                 u.slot_hint = battle_image_slot(u.sprite_type);
+                // loc_510CF/loc_513C8: with a link and [5Ch] <= 6 the stash receives its own
+                // sub_11B77 allocation for the pre-spawn form; sub_1808A hands it back later.
+                if (u.stored_77 && (uint8_t)u.code_b <= 6) {
+                    const int mapped = battle_rider_image_type(u);
+                    u.stored_77->slot_hint = (mapped >= 0) ? battle_image_slot(mapped) : 0;
+                    u.stored_77->slot_owned = mapped >= 0;
+                }
                 u.spawn_queued = false;
                 u.active = true;
                 u.list_seq = battle_next_list_seq(); // sub_1134F tail insert
@@ -4357,6 +4364,7 @@ void CombatII::play_vm_events(const std::vector<VmEvent>& events) {
                     } else {
                         const int mapped = battle_rider_image_type(unit);
                         unit.stored_77->slot_hint = (mapped >= 0) ? battle_image_slot(mapped) : 0;
+                        unit.stored_77->slot_owned = mapped >= 0;
                     }
                 } else {
                     // loc_5270B (action 4): always the unit's own [60h]; no link write.

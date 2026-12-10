@@ -647,10 +647,13 @@ bool CombatII::battle_wc1_static_occupancy_unambiguous() const {
     std::vector<uint8_t> occupied(map_cells, 0);
     for (const CombatUnitPlacement& unit : units_) {
         if (!unit.active) continue;
+        // Membership follows loc_4F0D3 (every surviving record is in CC968[[+0Eh]-1]); the
+        // outer SCE group and a [+77h] link do not change it, so linked and group-0 units take
+        // part in the modeled occupancy exactly like ordinary ones.
         if (unit.hp <= 0 || !unit.occupancy_hp_known || !unit.battle_list_membership_modeled ||
-            unit.group < 1 || unit.group > 3 || unit.memory_army < 1 || unit.memory_army > 4 ||
+            unit.memory_army < 1 || unit.memory_army > 4 ||
             unit.x < 0 || unit.y < 0 || unit.x >= (int)map_w_ || unit.y >= (int)map_h_ ||
-            unit.sprite_type < 0 || unit.sprite_type >= 0x12C || unit.linked_class >= 0 ||
+            unit.sprite_type < 0 || unit.sprite_type >= 0x12C ||
             !char_file_name_for_type(unit.sprite_type)) return false;
         // sub_11E04 uses the D66A8 footprint (not the NC2 render frame's tile_w/tile_h).
         // Require the complete NC2 descriptor set for drawing, but derive occupancy from the
@@ -712,7 +715,7 @@ bool CombatII::battle_wc1_group0_move_preserves_occupancy(const VmEvent& ev, con
         if (moving[ui] != 0) return reject("VM 0x05 selects the same unit more than once");
         moving[ui] = 1;
         const CombatUnitPlacement& unit = units_[ui];
-        if (!unit.active || !unit.battle_list_membership_modeled || unit.group < 1 || unit.group > 3 ||
+        if (!unit.active || !unit.battle_list_membership_modeled ||
             unit.memory_army < 1 || unit.memory_army > 4)
             return reject("VM 0x05 unit is outside the modeled ordinary army lists");
         if (group0) {
@@ -2993,6 +2996,7 @@ bool CombatII::battle_quick_load_4fd25() {
                 u.stored_77 = std::make_shared<CombatUnitPlacement>(battle_unpack_unit_record(link_rec));
                 const int rider = battle_rider_image_type(u);
                 u.stored_77->slot_hint = (rider >= 0) ? battle_image_slot(rider) : 0;
+                u.stored_77->slot_owned = rider >= 0;
             }
             loaded.push_back(u);
         }
@@ -8713,20 +8717,17 @@ void CombatII::battle_restore_stored_1808a(int unit_index, bool preserve_facing,
     restored.code_b = 0;                                                    // [5Ch]=0
     restored.stored_77.reset();                                             // release the node (sub_1134A)
     restored.linked_class = -1;                                             // [77h]==0 -> [[77h]+11h] projection released too
-    // sub_1808A also calls sub_119B6([[77h]+60h]) when [5Ch] <= 6. The port keeps that release
-    // out of this shared restore because the stash's slot provenance differs by path:
-    //   - sub_3C548's recall stash holds the slot it already released; recall forms are > 6, so
-    //     the ASM gate skips it anyway.
-    //   - the VM-spawn stash (combatii_script.cpp loc 1422) copies the unit's parse-time slot
-    //     number, so a release here would be indistinguishable from dropping the live unit's
-    //     own reference.
-    //   - the mount/deploy stashes do own a separate sub_11B77 rider slot, so skipping the gate
-    //     leaks that one slot on dismount/death. That leak is bounded (one per mount cycle) and
-    //     safer than a wrong decrement.
-    // The callers that can prove ownership handle it themselves (3C548/3C70C release the
-    // current slot before the restore; battle_item_3b7ce releases the caster's old slot).
+    // sub_1808A: `cmp byte ptr [ecx+5Ch],6; ja loc_180A9`, then sub_119B6([[77h]+60h])
+    // before the memcpy. The stash slot is a real sub_11B77 (sub_1198D) allocation for the
+    // loader/deploy/mount/spawn stashes; the recall stash copies the slot 3C548 already
+    // released and its forms are > 6, so the gate skips it exactly like the original.
+    if ((uint8_t)cur.code_b <= 6 && cur.stored_77->slot_owned) {
+        battle_image_slot_release(cur.stored_77->slot_hint);
+        cur.stored_77->slot_owned = false;
+    }
     if (preserve_facing) restored.facing = saved_facing;                    // [63h]=var_4
     cur = restored;
+    cur.slot_owned = false;                                                 // the live record holds no stash reference
     cur.active = was_active;                                                // 1808A never changes CC968 membership
     cur.battle_list_membership_modeled = was_membership_modeled;
     cur.occupancy_hp_known = battle_hp_raw(cur) > 0;                        // restored HP is explicit
@@ -8858,8 +8859,10 @@ int CombatII::battle_item_3b7ce(int unit_index, int tx, int ty) {
     {
         auto& mounted = units_[(size_t)unit_index];
         const int mapped = battle_rider_image_type(mounted);
-        if (mounted.stored_77)
+        if (mounted.stored_77) {
             mounted.stored_77->slot_hint = (mapped >= 0) ? battle_image_slot(mapped) : 0;
+            mounted.stored_77->slot_owned = mapped >= 0;
+        }
     }
     battle_wc1_occupancy_preserve_or_close("mount (3B7CE)");          // sub_11E04
     present_cutscene_frame();                                         // sub_45559
