@@ -1294,7 +1294,7 @@ void CombatII::init_dummy_units(bool parse_sce_snapshot) {
                             break;
                         }
                         if (rec_span > kSceUnitRecSize)
-                            fprintf(stderr, "COMBAT: unit record @0x%zX (group %d #%d, id=%d) has linked 0x88 record (+0x77 != 0) - skipped\n",
+                            fprintf(stderr, "COMBAT: unit record @0x%zX (group %d #%d, id=%d) has linked 0x88 record (+0x77 != 0) - attached to this unit\n",
                                     pos, grp, i, (int)u[0x0F]);
                         int x = u[0];
                         int y = u[1];
@@ -1325,7 +1325,14 @@ void CombatII::init_dummy_units(bool parse_sce_snapshot) {
                         }
                         CombatUnitPlacement p;
                         p.x = x; p.y = y;
-                        if (rec_span > kSceUnitRecSize) p.linked_class = (int)u[kSceUnitRecSize + 0x11];   // sub_174CF: [[+77h]+11h]
+                        if (rec_span > kSceUnitRecSize) {
+                            p.linked_class = (int)u[kSceUnitRecSize + 0x11];   // sub_174CF: [[+77h]+11h]
+                            // sub_4ED18 loc_4EFCB: the second 0x88 record is allocated and linked
+                            // through [77h]; sub_113E4, sub_174CF and the preserved-form overlay
+                            // (loc_12A73) read that record as the base form.
+                            p.stored_77 = std::make_shared<CombatUnitPlacement>(
+                                battle_record_to_placement(u + kSceUnitRecSize));
+                        }
                         // ---- Fields read directly from the original unit record (sub_4ED18 /
                         // sub_500ED / loc_4F0D3) ----
                         p.id       = u[0x0F];             // unit ID referenced by scripts
@@ -1388,8 +1395,11 @@ void CombatII::init_dummy_units(bool parse_sce_snapshot) {
                         p.sprite_type = (int)u[0x61] | ((int)u[0x62] << 8);
                         // loc_4F02F: `mov eax,[ebp+5Fh]; sar eax,10h; call sub_1198D; mov
                         // [ebp+60h],al`. The SCE byte at +0x60 is overwritten; the slot is the
-                        // one sub_11575 assigned to this type.
-                        p.slot_hint   = battle_image_slot(p.sprite_type);
+                        // one sub_11575 assigned to this type. Group 0 reloads the record first,
+                        // so the original allocates only the BLACKBOX type's slot there (the
+                        // group-0 branch below); claiming the inline SCE type here would consume
+                        // an extra slot and shift every later slot number.
+                        if (grp != 0) p.slot_hint = battle_image_slot(p.sprite_type);
                         // The dialogue portrait is [+10h]: sub_482A5 reads `mov bl,[ebp+10h]` and
                         // passes it to sub_48132("portrait.syf", index=bx). PORTRAIT.SYF holds 85
                         // entries (u16 at 0x42) and the 1-1 values 0x2d/0x4b/0x4c are all below
@@ -1440,26 +1450,25 @@ void CombatII::init_dummy_units(bool parse_sce_snapshot) {
                         // from the persistent sheet (review 5-1). The inline SCE copy remains only
                         // as the fallback when BLACKBOX.DAT cannot be read.
                         if (grp == 0) {
-                            // sub_4E81F uses the SCE-linked record ([77h]) as the transform stash:
-                            // it overwrites the stash with the current record and then calls
-                            // sub_17E6D with the saved [5Ch]. The static parser does not keep the
-                            // link record as a placement, and the stash contents are overwritten
-                            // before use, so a placeholder is enough.
-                            if (p.code_b != 0 && rec_span > kSceUnitRecSize && !p.stored_77)
-                                p.stored_77 = std::make_shared<CombatUnitPlacement>(p);
                             battle_reload_record_4e81f(p);
                             // loc_4F02F: sub_1198D re-derives the image slot from the reloaded
                             // type, and [3Fh] is part of the overwritten record.
                             p.slot_hint = battle_image_slot(p.sprite_type);
                             p.code_a = p.growth_3f;
-                            // loc_4F02F also stores sub_11B77(unit) into the preserved record's
-                            // [60h] (the mapped rider-image slot used for the overlay recolor).
-                            if (p.stored_77) {
-                                const int rider = battle_rider_image_type(p);
-                                p.stored_77->slot_hint = (rider >= 0) ? battle_image_slot(rider) : 0;
-                            }
                         } else {
                             apply_record_hp(p, u);       // [+0x48]/[+0x4C] = HP x100 (displayed by sub_13498)
+                        }
+                        // loc_4F02F: [stash+0Eh] = [unit+0Eh] (the post-increment value), then
+                        // [stash+60h] = sub_11B77(unit), and a linked unit's [5Fh]/[5Eh] are
+                        // cleared. The linked record itself is read at loc_4EFCB above.
+                        if (p.stored_77) {
+                            const int eff = battle_effective_army(p);
+                            p.stored_77->army = (uint8_t)eff;
+                            p.stored_77->memory_army = eff;
+                            const int rider = battle_rider_image_type(p);
+                            p.stored_77->slot_hint = (rider >= 0) ? battle_image_slot(rider) : 0;
+                            p.inv_5e = 0;
+                            p.inv_5f = 0;
                         }
                         // loc_4F069: sub_12124 computes the load-time pose from the record's
                         // [56h], [14h] and type BEFORE [56h] is cleared and before loc_4F0FF ORs

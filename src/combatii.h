@@ -89,7 +89,7 @@ struct CombatUnitPlacement {
     uint8_t unit_kind_0d = 0;    // BattleUnit +0x0D (sub_1D770: target kind 2 takes 0 from armor-ignore classes)
     uint8_t hit_seq_2c = 0;      // BattleUnit +0x2C critical pattern row (sub_1D6B1)
     uint8_t hit_seq_2d = 0;      // BattleUnit +0x2D critical pattern column counter
-    std::shared_ptr<CombatUnitPlacement> stored_77; // [+77h] preserved record (pre-transform copy from sub_3C548, restored by sub_1808A). SCE link records are not loaded (linked_class only)
+    std::shared_ptr<CombatUnitPlacement> stored_77; // [+77h] preserved record: the SCE linked record, or the pre-transform copy from sub_3C548; restored by sub_1808A
     int linked_class = -1;       // class [+11h] of the linked record ([+77h]); sub_174CF maps 0x17 to weapon class 5
     int hp_deficit = 0;          // original HP(x100) = hp*100 - deficit; negative over-max, >99 when [+48h] < 0
     int max_hp_deficit = 0;      // same rule for max HP ([+4Ch])

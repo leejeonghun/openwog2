@@ -129,6 +129,10 @@ inline size_t sce_unit_record_span(const uint8_t* rec, size_t remaining) {
 }
 } // namespace
 
+// Unpack one 0x88-byte BattleUnit snapshot. Used for BLACKBOX/qsv records and for the
+// [+77h] linked record of a scenario placement.
+CombatUnitPlacement battle_record_to_placement(const uint8_t* rec);
+
 // In a unit record (the 0x88-byte BattleUnit snapshot) [+0x48]/[+0x4C] hold current and max HP
 // scaled by 100 (sub_5211D adds and subtracts script values times 100; sub_13498 displays
 // ceil(HP/100)). The port keeps hp/max_hp in display units, so convert here; a non-positive

@@ -7391,6 +7391,12 @@ CombatUnitPlacement battle_unpack_unit_record(const uint8_t* rec) {
 }
 } // namespace
 
+// Shared with the scenario loader: unpack the [+77h] linked record into the preserved-form stash
+// (same 0x88 layout as BLACKBOX/qsv records).
+CombatUnitPlacement battle_record_to_placement(const uint8_t* rec) {
+    return battle_unpack_unit_record(rec);
+}
+
 // sub_4E81F: re-reads the 0x88 record at BLACKBOX.DAT 0x4E26+(ID-1)*0x88 and overwrites
 // the unit outright, then restores only the coordinates [0]/[1], facing [63h] and the AI
 // runtime fields ([6Ch..70h], [73h], [71h], [72h], [80h], [82h]). The [+87h] owner is
@@ -8874,12 +8880,13 @@ int CombatII::battle_item_3b7ce(int unit_index, int tx, int ty) {
 //   then become the clicked tile, with [5Ch]=0, [77h]=0, [60h]=1198D([61h]) and the clicked
 //   tile occupied by the caster. [63h] stays the rider facing written by sub_1808A; unlike
 //   3C70C, 3B614 does not rewrite it.
-//   The link record SCE wrote is never loaded by the port, so a missing stored_77 returns 0.
+//   A placement's linked record is loaded with the unit, so stored_77 is present whenever
+//   the original's [+77h] would be.
 int CombatII::battle_item_3b614(int unit_index, int tx, int ty) {
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return 0;
     if (map_w_ == 0 || map_h_ == 0) return 0;
     if (!units_[(size_t)unit_index].stored_77) {
-        if (battle_trace_) fprintf(stderr, "COMBAT: dismount unit=%d has no stored record (SCE link record unmodeled)\n",
+        if (battle_trace_) fprintf(stderr, "COMBAT: dismount unit=%d has no stored record\n",
                                     units_[(size_t)unit_index].id);
         return 0;
     }
