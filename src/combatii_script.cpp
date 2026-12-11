@@ -2014,7 +2014,11 @@ void CombatII::battle_roster_apply_50105(CombatUnitPlacement& spawn, const Comba
     if (old_form != 0 && old_77) {
         old_77->active = false;
         old_77->stored_77.reset();
+        old_77->linked_class = -1;                           // node [77h] cleared
         old_77->x = spawn.x; old_77->y = spawn.y;
+        // sub_50105 copies the roster-derived record into [77h], so [[77h]+11h] is that record's
+        // class before sub_17E6D rewrites the spawn's own class.
+        spawn.linked_class = (int)spawn.combat_class;
         battle_form_17e6d(spawn, old_form);                  // sub_17E6D(unit, [5Ch])
         spawn.stored_77 = old_77;
     }
@@ -2027,6 +2031,7 @@ void CombatII::battle_roster_push_cc990(const CombatUnitPlacement& rec) {
     CombatUnitPlacement c = rec;
     c.active = false;
     c.stored_77.reset();
+    c.linked_class = -1;                                     // roster record has no [77h]
     c.memory_army = 1;                                       // [0Eh] = 1
     c.battle_gauge = 0;                                      // [56h] = 0
     battle_roster_cc990_.push_back(c);
@@ -4332,6 +4337,9 @@ void CombatII::play_vm_events(const std::vector<VmEvent>& events) {
                     if (linked) {
                         // loc_52670: `mov [ecx+10h],al` then sub_17E6D(ecx, [ecx+5Ch]).
                         unit.face = dst->face;
+                        // [77h]+11h just took rec[0x11]; sub_174CF reads it before sub_17E6D
+                        // rewrites the unit's own class.
+                        unit.linked_class = (int)dst->combat_class;
                         battle_form_17e6d(unit, unit.code_b);
                     }
                 } else {

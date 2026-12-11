@@ -125,6 +125,7 @@ void CombatII::battle_deploy_prepare(CombatUnitPlacement& nu, const CombatUnitPl
     const int map_kind = (int)sce_map_kind_;
     nu = edi;
     nu.stored_77.reset();
+    nu.linked_class = -1;                                        // [77h] cleared -> no [[77h]+11h]
     nu.deploy_roster = true;
     nu.active = false;
     const bool formed = (edi.code_b != 0) || map_kind == 4;
@@ -136,7 +137,9 @@ void CombatII::battle_deploy_prepare(CombatUnitPlacement& nu, const CombatUnitPl
     stored->code_b = 0;                                          // [ecx+5Ch]=0
     stored->list_seq = 0;                                        // [ecx+7Bh]=0
     stored->active = false;
+    stored->linked_class = -1;                                   // no [77h] on the new node
     nu.stored_77 = stored;                                       // [esi+77h]=ecx
+    nu.linked_class = (int)stored->combat_class;                 // sub_174CF: [[77h]+11h] = the roster record's class
     int form;
     if (map_kind < 4) {
         form = t754ae((int)edi.code_b * 2);                      // byte_754AE[[edi+5Ch]*2]
@@ -408,6 +411,7 @@ void CombatII::battle_deploy_54a82(const std::vector<size_t>& party, std::vector
         CombatUnitPlacement& edi = battle_roster_cc990_[ri];
         CombatUnitPlacement nu = edi;                                    // sub_112FD + memcpy 0x88
         nu.stored_77.reset();
+        nu.linked_class = -1;                                            // [77h]=0 -> no [[77h]+11h]
         edi.battle_gauge = 0x80;
         deploy_finish_unit(nu, x, y, (int)sce_deploy_facing_, battle_next_list_seq());
         nu.slot_hint = battle_image_slot((int16_t)(uint16_t)nu.sprite_type);   // loc_54B04

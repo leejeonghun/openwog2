@@ -2994,6 +2994,9 @@ bool CombatII::battle_quick_load_4fd25() {
             // sub_11B77(unit)` (the pre-transform form's image slot via sub_1198D).
             if (ok && has_link) {
                 u.stored_77 = std::make_shared<CombatUnitPlacement>(battle_unpack_unit_record(link_rec));
+                // sub_4F85C reads the second 0x88 into the new node; sub_174CF then reads
+                // [[77h]+11h], i.e. the linked record's class.
+                u.linked_class = (int)link_rec[0x11];
                 const int rider = battle_rider_image_type(u);
                 u.stored_77->slot_hint = (rider >= 0) ? battle_image_slot(rider) : 0;
                 u.stored_77->slot_owned = rider >= 0;
@@ -7450,11 +7453,19 @@ void CombatII::battle_reload_record_4e81f(CombatUnitPlacement& u) {
     // ---- read_ 0x88: overwrite the whole record ----
     u = battle_unpack_unit_record(rec);
     u.x = saved_x; u.y = saved_y; u.facing = saved_facing;
-    u.stored_77 = saved_77;
+    // loc_4E982 restores the saved [77h] only when the saved [5Ch] is non-zero:
+    //   cmp [esp+40h+var_14],0 ; jz loc_4E9CF
+    // With [5Ch]==0 the read_ value of [+77h] stays in the record (the persistent sheet has no
+    // live link, so the unit ends up unlinked) and the SCE link node read at loc_4EFCB is dropped
+    // (review 3.1).
+    const bool link_kept = saved_form != 0 && saved_77 != nullptr;
+    u.stored_77 = link_kept ? saved_77 : nullptr;
     u.ai_decision_state = s6c; u.ai_field_6d = s6d; u.ai_field_6e = s6e;
     u.ai_home_x = s6f; u.ai_home_y = s70; u.ai_target_unit = s73;
     u.ai_watch_sel = s71; u.ai_watch_id = s72; u.ai_field_80 = s80; u.ai_mode = s82;
-    u.linked_class = keep.linked_class;
+    // sub_174CF reads [[77h]+11h]. When the stash is kept, the transform branch below overwrites it
+    // with this record, so the projection is the reloaded class. Without a [77h] there is none.
+    u.linked_class = link_kept ? (int)u.combat_class : -1;
     u.ai_target_marker = keep.ai_target_marker;
     u.active = keep.active;
     u.group = keep.group;
@@ -7500,6 +7511,7 @@ void CombatII::battle_reload_record_4e81f(CombatUnitPlacement& u) {
             copy.memory_army = 1;
             copy.battle_gauge = 0;
             copy.stored_77.reset();
+            copy.linked_class = -1;                          // CC990 copy carries no [77h]
             battle_roster_cc990_.push_back(copy);                // sub_1134F: link at the end of the list
             if (battle_trace_)
                 fprintf(stderr, "COMBAT: 4E81F id=%d army0 -> CC990 copy (army 1)\n", u.id);
@@ -7509,8 +7521,12 @@ void CombatII::battle_reload_record_4e81f(CombatUnitPlacement& u) {
     // ---- stored [5Ch] != 0: [77h] copy + sub_17E6D + [48h] = [4Ch] ----
     if (saved_form != 0 && saved_77) {
         *saved_77 = u;                                       // repne movsd: ebp -> [77h]
-        saved_77->stored_77.reset();                         // the original leaves a pointer to itself behind
+        // The copied 0x88 carries the read_ [+77h] (a stale BLACKBOX pointer in the original); the
+        // port keeps the node unlinked because it cannot reuse file pointers.
+        saved_77->stored_77.reset();
+        saved_77->linked_class = -1;                         // the stash has no [77h] of its own
         u.stored_77 = saved_77;
+        u.linked_class = (int)saved_77->combat_class;        // sub_174CF: [[77h]+11h] = the copied record's class
         battle_form_17e6d(u, saved_form);                    // sub_17E6D(unit, stored [5Ch])
         u.hp = u.max_hp;                                     // mov eax,[4Ch]; mov [48h],eax
         u.hp_deficit = u.max_hp_deficit;
@@ -7761,6 +7777,7 @@ int CombatII::battle_spell_summon(int unit_index, int k, int row, int sprite, in
         // ---- sub_299DA: copy the caster's 0x88 record and overwrite only the fields below ----
         CombatUnitPlacement nu = caster;
         nu.stored_77.reset();                                         // [77h]=0
+        nu.linked_class = -1;                                         // [77h]=0 -> no [[77h]+11h]
         // sub_299DA 35345-35366: the 9-byte fixed string at VA 0x776E4 ("AD A1 20 D1 C5 20
         // AE 81 00" = "소 환 수") replaces the copied caster name.
         nu.name = std::string("\xAD\xA1 \xD1\xC5 \xAE\x81", 8);
@@ -8646,7 +8663,12 @@ int CombatII::battle_item_3c548(int unit_index, int form) {
     battle_image_slot_release(u.slot_hint);
     auto stored = std::make_shared<CombatUnitPlacement>(u);                 // sub_112FD + copy 0x88
     stored->list_seq = 0;                                                   // [edx+7Bh]=0
+    // The copy holds the image slot released just above, not a new sub_11B77 allocation, so
+    // sub_1808A must not hand it back a second time (review 3.2).
+    stored->slot_owned = false;
+    // The copy keeps u's [77h] (ASM repne movsd), so its [[77h]+11h] projection is u.linked_class.
     u.stored_77 = stored;                                                   // [ebp+77h]=node
+    u.linked_class = (int)stored->combat_class;                             // sub_174CF: [[77h]+11h] = the pre-transform class
     u.facing = 0;                                                           // [63h]=0
     battle_form_17e6d(u, form);                                             // sub_17E6D
     u.combat_flags_1e = 0;
@@ -8838,6 +8860,7 @@ int CombatII::battle_item_3b7ce(int unit_index, int tx, int ty) {
     // written here.
     units_[(size_t)ti].active = false;
     units_[(size_t)ti].stored_77.reset();
+    units_[(size_t)ti].linked_class = -1;
     units_[(size_t)ti].name = saved.name;
     units_[(size_t)ti].face = saved.face;
     merged.name = saved.name;

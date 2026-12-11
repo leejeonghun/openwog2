@@ -3580,6 +3580,7 @@ bool CombatII::battle_ai_class_a4_4426d(int unit_index) {
             nu.sprite_type = 0x182;                             // [61h]=182h
             nu.anim_frame = 0;                                  // [64h]=0
             nu.stored_77.reset();                               // [77h]=0
+            nu.linked_class = -1;                               // [77h]=0 -> no [[77h]+11h]
             nu.ai_field_81 = 0;                                 // [81h]=0
             nu.ai_mode = -1;                                    // [82h]=FFh
             nu.item_use_12 = (uint8_t)(boss_id + 10);           // [12h]=[0Fh]+0Ah
