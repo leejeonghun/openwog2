@@ -1989,9 +1989,10 @@ CombatUnitPlacement* CombatII::battle_roster_find_500ed(int id) {
 }
 
 // sub_50105(eax = spawn record, edx = roster record): save [0], [1], [63h] and [5Ch], overwrite
-//   the 0x88 bytes with the roster record, then restore position and facing. [48h]=[4Ch] and
-//   [50h]=[52h] refill HP and MP. When the saved [5Ch] is nonzero the new data is also copied to
-//   the [77h] stored record and sub_17E6D turns the current unit into that form (ASM 86634~86658).
+//   the 0x88 bytes with the roster record, then restore position and facing. When the saved
+//   [5Ch] is nonzero the whole post-roster record is also copied onto the existing [77h] node
+//   (86631~86641) and sub_17E6D turns the current unit into that form. Finally [48h]=[4Ch] and
+//   [50h]=[52h] refill HP and MP (loc_50186, after the form change).
 void CombatII::battle_roster_apply_50105(CombatUnitPlacement& spawn, const CombatUnitPlacement& roster_rec) {
     const int saved_x = spawn.x, saved_y = spawn.y;          // var_C / var_4
     const int8_t saved_facing = spawn.facing;                // var_8
@@ -2005,23 +2006,47 @@ void CombatII::battle_roster_apply_50105(CombatUnitPlacement& spawn, const Comba
     src.group = spawn.group;
     src.memory_army = spawn.memory_army;
     src.battle_list_membership_modeled = spawn.battle_list_membership_modeled;
-    src.stored_77 = old_77;
+    // [77h] itself is part of the 0x88 copy (86615~86622). With no saved form the roster
+    // record's link is left in place (86629/86630), so the spawn does not get its old node back.
     src.ai_target_unit = -1;
-    src.hp = src.max_hp;                                     // [48h] = [4Ch]
-    src.hp_deficit = 0;
-    src.combat_mp_50 = src.combat_mp_max_52;                 // [50h] = [52h]
     spawn = src;
     if (old_form != 0 && old_77) {
+        // 86631~86641: the whole post-roster record (roster content, restored x/y/facing) goes
+        // onto the existing [77h] node before sub_17E6D transforms the live record.
+        // The node is only the 0x88 record, so the port-only runtime state (the original keeps
+        // the drop counters, dissolve mask and 11EE4 occupancy outside the record) stays as the
+        // node had it, as in sub_4E81F's keep list.
+        const CombatUnitPlacement keep = *old_77;
+        *old_77 = spawn;
         old_77->active = false;
-        old_77->stored_77.reset();
-        old_77->linked_class = -1;                           // node [77h] cleared
-        old_77->x = spawn.x; old_77->y = spawn.y;
+        old_77->stored_77.reset();                           // link record: no [77h]
+        old_77->linked_class = -1;
+        old_77->slot_owned = false;                          // the copied [60h] is not an owned slot
+        old_77->deploy_roster = keep.deploy_roster;
+        old_77->anim_counter = keep.anim_counter; old_77->anim_phase = keep.anim_phase;
+        old_77->walk_arrived = keep.walk_arrived;
+        old_77->drop_step = keep.drop_step; old_77->drop_wait = keep.drop_wait;
+        old_77->drop_sil = keep.drop_sil; old_77->drop_in_cc998 = keep.drop_in_cc998;
+        old_77->drop_ghost_step = keep.drop_ghost_step;
+        old_77->drop_ghost_x = keep.drop_ghost_x; old_77->drop_ghost_y = keep.drop_ghost_y;
+        old_77->drop_ghost_facing = keep.drop_ghost_facing;
+        old_77->fx_sprite_hidden = keep.fx_sprite_hidden;
+        old_77->death_dissolve = keep.death_dissolve; old_77->death_mask = keep.death_mask;
+        old_77->death_w = keep.death_w; old_77->death_h = keep.death_h;
+        old_77->walk_single_cell = keep.walk_single_cell;
+        // loc_50EB3/loc_50EDD decrement and re-increment [0Eh] on both records, so the stash
+        // stays in army list 1 (raw 0 / effective 1 in the port's raw convention).
+        old_77->army = 0;
+        old_77->memory_army = 1;
         // sub_50105 copies the roster-derived record into [77h], so [[77h]+11h] is that record's
         // class before sub_17E6D rewrites the spawn's own class.
         spawn.linked_class = (int)spawn.combat_class;
+        spawn.stored_77 = old_77;                            // 86642: [ebx+77h] = edx
         battle_form_17e6d(spawn, old_form);                  // sub_17E6D(unit, [5Ch])
-        spawn.stored_77 = old_77;
     }
+    spawn.hp = spawn.max_hp;                                 // 86648: [48h] = [4Ch], after the form change
+    spawn.hp_deficit = spawn.max_hp_deficit;
+    spawn.combat_mp_50 = spawn.combat_mp_max_52;             // 86650: [50h] = [52h]
 }
 
 // sub_112FD (allocate 0x88) + sub_1134F (append to the end of the list: the tail link is

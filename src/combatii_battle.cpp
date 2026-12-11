@@ -8663,8 +8663,12 @@ int CombatII::battle_item_3c548(int unit_index, int form) {
     battle_image_slot_release(u.slot_hint);
     auto stored = std::make_shared<CombatUnitPlacement>(u);                 // sub_112FD + copy 0x88
     stored->list_seq = 0;                                                   // [edx+7Bh]=0
-    // The copy holds the image slot released just above, not a new sub_11B77 allocation, so
-    // sub_1808A must not hand it back a second time (review 3.2).
+    // The copy holds the image slot released just above, not a new sub_11B77 allocation.
+    // sub_1808A would decrement that same slot again when the saved [5Ch] <= 6
+    // (sub_119B6([[77h]+60h]) before the memcpy); every 3C548 form is 0Fh..33h and the script
+    // passes ev.army+0Fh, so the `cmp [5Ch],6; ja` gate always skips it. The flag also stops the
+    // port from handing back a slot it never took if a <= 6 form ever reached this path
+    // (intentional difference from the original double decrement, review 5 (가)).
     stored->slot_owned = false;
     // The copy keeps u's [77h] (ASM repne movsd), so its [[77h]+11h] projection is u.linked_class.
     u.stored_77 = stored;                                                   // [ebp+77h]=node
@@ -8742,7 +8746,9 @@ void CombatII::battle_restore_stored_1808a(int unit_index, bool preserve_facing,
     // sub_1808A: `cmp byte ptr [ecx+5Ch],6; ja loc_180A9`, then sub_119B6([[77h]+60h])
     // before the memcpy. The stash slot is a real sub_11B77 (sub_1198D) allocation for the
     // loader/deploy/mount/spawn stashes; the recall stash copies the slot 3C548 already
-    // released and its forms are > 6, so the gate skips it exactly like the original.
+    // released and its forms are > 6, so the gate skips it exactly like the original. A <= 6
+    // form on that recall stash would make the original decrement the released slot twice;
+    // slot_owned keeps the port from replaying that (review 5 (가)).
     if ((uint8_t)cur.code_b <= 6 && cur.stored_77->slot_owned) {
         battle_image_slot_release(cur.stored_77->slot_hint);
         cur.stored_77->slot_owned = false;
