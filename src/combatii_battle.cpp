@@ -599,7 +599,24 @@ void CombatII::play_weapon_class5_projectile_at(CombatUnitPlacement& attacker,
         if (draw_x <= 0 || draw_x >= SCREEN_W || draw_y <= 0 || draw_y >= SCREEN_H ||
             should_exit_ || skip_cutscene_) break;
     }
-    weather_tick_enabled_ = old_weather_tick;
+    // loc_472AC..loc_47350: only var_8 == 9 runs the impact block (0x90 directly, and
+    // 0x91/0x94..0x98 when the inherited slot test gives 9). Every other group jumps straight
+    // to loc_47350 (sub_103A0).
+    if (frame_group == 9) {
+        game_timer_set(0x10);                                  // mov eax,10h; sub_1033B
+        for (int di = 0; di < 6 && !should_exit_; ++di) {      // loc_472C7: cmp di,6
+            // Odd passes rest at 0, even passes sit at -((6-di)/2): -3, 0, -2, 0, -1, 0.
+            // This is the low word of dword_BA838 (the port's cam_fine_y_).
+            cam_fine_y_ = (int16_t)((di & 1) ? 0 : -((6 - di) / 2));
+            battle_fx_454b3();                                 // sub_454B3 at the shaken camera
+            fx_blit_battle_spr(1, di + 6, target_x, target_y); // unk_FA400 + (di+6)*12 (+4/+6/+8)
+            battle_fx_commit();                                // sub_5E9E8
+            wait_game_tick();                                  // sub_499E4
+        }
+        // The last pass (di=5, odd) already leaves 0; this also covers a quit in mid-loop.
+        cam_fine_y_ = CAM_FINE_Y_REST;
+    }
+    weather_tick_enabled_ = old_weather_tick;                  // loc_47350: sub_103A0
     // sub_1E61D loc_1E989 immediately resets the outer attack timer to 0x10 ticks.
 }
 
@@ -10841,17 +10858,17 @@ bool CombatII::battle_fx_projectile_2016a(int unit_index, int tx, int ty, int su
 }
 
 // sub_203CC: f_blast.nsp screen-shake effect (Fire Blast, q1 0 d0 k2).
-//   Centres the camera on the caster (1124A), picks the target centre, then runs 50
-//   frames at timer 5: the low word of [BA838] (camera fine y) alternates odd = 0 /
-//   even = -2 to shake the screen, the sound is cut with 4F4CD(0x32) every 10 frames,
-//   and the frame index (i%10)/2 cycles 0,0,1,1,2,2,3,3,4,4 (F_BLAST.NSP is 5 frames
-//   per 10-frame cycle). The final frame (49, odd) restores fine y to 0, so the camera
-//   returns to its original spot.
+//   eax/edx are the target tile: the original centres the camera on it (1124A), looks the unit
+//   up there (11DB2) and takes its centre (135EB). It then runs 50 frames at timer 5: the low
+//   word of [BA838] (camera fine y) alternates odd = 0 / even = -2 to shake the screen, 4F4CD(32h)
+//   replays the f-blast sample every 10th frame, and the frame index (i%10)/2 cycles
+//   0,0,1,1,2,2,3,3,4,4 (F_BLAST.NSP is 5 frames per 10-frame cycle). sub edx,10h moves the
+//   target centre 0x10 to the left (var_8 is the x output of 135EB, var_4 the y output);
+//   y only adds the frame's [+6]. The final frame (49, odd) leaves fine y at 0.
 bool CombatII::battle_fx_blast_203cc(int unit_index, int tx, int ty) {
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return false;
     if (!battle_nsp_load("f_blast.nsp") || magic_frames_.empty()) return false;
-    camera_center_on((int)(int8_t)units_[(size_t)unit_index].x,
-                     (int)(int8_t)units_[(size_t)unit_index].y);     // sub_1124A
+    camera_center_on(tx, ty);                                       // sub_1124A(target tile)
     int ex = 0, ey = 0;
     const bool tile_ok = (tx >= 0 && ty >= 0 && tx < (int)map_w_ && ty < (int)map_h_);
     const int ti = tile_ok ? battle_unit_index_at(tx, ty) : -1;
@@ -10863,11 +10880,12 @@ bool CombatII::battle_fx_blast_203cc(int unit_index, int tx, int ty) {
     } else {
         unit_screen_center(units_[(size_t)unit_index], ex, ey);
     }
-    ey -= 0x10;                                                     // sub edx, 10h
+    ex -= 0x10;                                                     // sub edx,10h on var_8 (x)
     game_timer_set(5);                                              // sub_1033B(5)
     const int nframes = (int)magic_frames_.size();
     for (int i = 0; i < 0x32 && !should_exit_; ++i) {
         cam_fine_y_ = (int16_t)((i & 1) ? 0 : -2);                  // low word of dword_BA838
+        if (i % 10 == 0) sfx(0x32);                                 // loc_2045A: sub_4F4CD(32h)
         int f = (i % 10) / 2;                                       // `idiv 10; sar edx,1` -> 5 frames per 10
         if (f >= nframes) f = nframes - 1;
         // 203CC builds dword_12764C with 611AA(dword_1FA02, 5, 0x40) and draws with 5F305:
