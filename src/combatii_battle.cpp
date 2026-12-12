@@ -197,14 +197,18 @@ void CombatII::battle_fx_47372(int unit_index) {
         wait_game_tick();                                          // sub_499E4
     }
     battle_fx_present_454b3();                                     // call sub_45559 after the loop
+    // The ASM flight loop (loc_47562) has no wait: it only blits and calls sub_5E9E8. Leaving the
+    // pose loop's 0x1E period would stretch each flight frame to ~171ms, so drop to one tick.
+    game_timer_set(1);
     for (int f = 0; f < count && !should_exit_; ++f) {              // loc_47562: flight, 8px steps
         x += step_x;
         y += step_y;
         // ASM 74566/74572: frames 0..2 use unk_FA160, from frame 3 on unk_FA190 (permanent swap).
         const int base = (f <= 2) ? 20 : 24;
         battle_fx_world();
-        fx_blit_battle_spr(0, base + facing,
-                           x + combat_rand(3) - 1, y + combat_rand(3) - 1); // +-1px jitter
+        const int jx = combat_rand(3) - 1;                         // ASM order: x first (sub_499BD)
+        const int jy = combat_rand(3) - 1;                         // then y
+        fx_blit_battle_spr(0, base + facing, x + jx, y + jy);      // +-1px jitter
         battle_fx_overlay();
         battle_fx_commit();
         wait_game_tick();                                          // port pacing (the ASM only presents)
@@ -251,13 +255,29 @@ void CombatII::battle_fx_47712(int unit_index) {
         wait_game_tick();                                          // sub_499E4
     }
     battle_fx_present_454b3();                                     // call sub_45559 after the loop
+    // ASM 74777: the x/y offsets ([+4]/[+6]) come from the facing record, but the sprite pointer
+    // is read from entry 0 of the bank (`mov ebx,[esp+34h+var_30]; mov ebx,[ebx+8]`). Every
+    // facing therefore draws the entry-0 sprite with the facing record's offsets.
+    auto blit_facing_offsets_entry0_sprite = [&](int base_i, int px, int py) {
+        const int off_i = base_i + facing;
+        if (off_i < 0 || (size_t)off_i >= battle_effects_.size()) return;
+        if (base_i < 0 || (size_t)base_i >= battle_effects_.size()) return;
+        const TerrainOverlayFrame& off = battle_effects_[(size_t)off_i];
+        const TerrainOverlayFrame& spr = battle_effects_[(size_t)base_i];
+        if (spr.rle.empty()) return;
+        blit_sprite_480(px + off.x, py + off.y, spr.rle.data());
+    };
+    // The ASM flight loop (loc_477E7) has no wait: it only blits and calls sub_5E9E8. Drop the
+    // pose loop's 0x1E period to one tick so the fall keeps the original speed.
+    game_timer_set(1);
     for (int f = 0; f < count && !should_exit_; ++f) {              // loc_477E7
         y += 8;
         // ASM 74745/74751: frames 0..2 use unk_FA160, from frame 3 on unk_FA190.
         const int base = (f <= 2) ? 20 : 24;
         battle_fx_world();
-        fx_blit_battle_spr(0, base + facing,
-                           x + combat_rand(3) - 1, y + combat_rand(3) - 1); // +-1px jitter
+        const int jx = combat_rand(3) - 1;                         // ASM order: x first (sub_499BD)
+        const int jy = combat_rand(3) - 1;                         // then y
+        blit_facing_offsets_entry0_sprite(base, x + jx, y + jy);   // +-1px jitter
         battle_fx_overlay();
         battle_fx_commit();
         wait_game_tick();                                          // port pacing (the ASM only presents)
@@ -368,9 +388,10 @@ void CombatII::battle_fx_47a96(int unit_index) {
         for (int s = first; s < active; ++s) {                     // loc_47D38
             slot_x[s] += step_x;
             slot_y[s] += step_y;
+            const int jx = combat_rand(3) - 1;                     // ASM order: x first (sub_499BD)
+            const int jy = combat_rand(3) - 1;                     // then y
             fx_blit_battle_spr(0, 28 + facing,                     // unk_FA1C0 + facing
-                               slot_x[s] + combat_rand(3) - 1,
-                               slot_y[s] + combat_rand(3) - 1);    // +-1px jitter
+                               slot_x[s] + jx, slot_y[s] + jy);    // +-1px jitter
         }
         battle_fx_overlay();
         battle_fx_commit();
@@ -1519,7 +1540,8 @@ bool CombatII::apply_knockback_hit(CombatUnitPlacement& t, int tidx, int frame) 
         // loc_45F65: the branches read [ecx+11h] (combat class), not the sprite type.
         const int ty = t.combat_class;
         if ((ty >= 0x3F && ty <= 0x44) || ty == 0x52) sfx(0x21);
-        else if (ty < 0x3F) sfx(0x16);   // 0x17 when [unit+0Dh]==1 (record byte not kept)
+        // loc_45F81: below class 3F the hit sample is 0x17 for [0Dh]==1, else 0x16.
+        else if (ty < 0x3F) sfx(t.unit_kind_0d == 1 ? 0x17 : 0x16);
     }
     if (frame & 1) {
         t.walk_off_x -= t.knock_dx; t.walk_off_y -= t.knock_dy;
@@ -1644,7 +1666,7 @@ void CombatII::play_attack_sequence(const VmEvent& ev, std::vector<VmAttackTarge
         // loc_1E816: `cmp al,5Bh; jnz loc_1E825` rejects everything except 5Bh (the following
         // `cmp al,5Dh` can never be taken), so 5Ch/5Dh fall through to the default.
         else if (ty == 0x5B) sfx(0x22);
-        else sfx(0x14);                      // 0x15 when [0Dh] == 1
+        else sfx(A.unit_kind_0d == 1 ? 0x15 : 0x14); // loc_1E825: 0x15 for [0Dh]==1
     }
 
     // Present a frame with the trail/impact sprite layered over the unit.
