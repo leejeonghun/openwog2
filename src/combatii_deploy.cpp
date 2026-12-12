@@ -32,6 +32,12 @@
 //       cursor returns -1 (cancel), then sub_44D67(0). A copy that placed nothing is discarded.
 //     After the loop: clear [5Ch] on every roster record and count [56h]==80h; if that count
 //       is 0 after sub_103A0, run sub_54A82 (auto placement).
+//     Weather tick (byte_70006): sub_55518 turns it off once, but every army-list operation
+//       turns it back on. sub_1134F (list append) calls sub_103A8 then sub_103A0, and sub_1137A
+//       (list unlink) does the same when the list head is not null. sub_551E5 reaches them on
+//       the unplace branch, the cancel-previous branch and the placement success branch, and
+//       sub_54A82 on every auto placement. The tile animation, idle poses and the weather ISR
+//       therefore resume after the first list operation and stay on for the rest of the phase.
 //   sub_54A82: scan cells from index 0 for E8F46==1 (raw 2) with no occupant (CC998) and place
 //     the pending units ([56h]>80h, [5Ch]==0) in order. Facing = header byte
 //     (dword_11209E+2). No zone or sub_165C2 check.
@@ -175,19 +181,25 @@ int CombatII::battle_deploy_zone_at(int x, int y) const {
 //   Draws a 24x16 cell marker (sub_49E4E dl=5 / sub_49EEE) over the battle screen
 //   (sub_454B3). The marker is redrawn only on events (cycling the border colour
 //   9->10->11 on each draw); it is on only while the hovered cell (clamped to
-//   2..W-3 / 2..H-3) is inside the zone (sub_13CBD >= 0) and free or self
+//   2..W-3 / 2..H-3) is inside the zone (sub_13CBD >= 0) and free
 //   (sub_4A321 turns it off, sub_49E4E turns it on). Edge scrolling (sub_4A32C) and the
 //   arrow keys (sub_4A3FF) go through handle_scroll_input. Left press returns the raw
 //   (unsnapped) cell under the click and true; Esc or right press returns false (original -1).
 bool CombatII::battle_deploy_pick_tile(int unit_index, int& rx, int& ry) {
+    // sub_4A483 takes the unit in ebx; the port's occupancy scan already covers the "self"
+    // case through the unit's own inactive copy, so the index is not read here.
+    (void)unit_index;
     const int w = (int)map_w_, h = (int)map_h_;
     // sub_109A3 divides with `idiv` (truncate toward zero); sub_109CE shifts with `sar 4` (floor).
     auto tile_x = [&](int mx) { return cam_tile_x_ + (mx - cam_fine_x_ - TILE_ANCHOR_X) / TOWN_TILE_W; };            // sub_109A3
     auto tile_y = [&](int my) { return cam_tile_y_ + floor_div_(my - cam_fine_y_ - TILE_ANCHOR_Y, TOWN_TILE_H); };   // sub_109CE
     auto valid = [&](int x, int y) {
         if (battle_deploy_zone_at(x, y) < 0) return false;                  // sub_13CBD ; test ax,ax ; jl
-        const int o = battle_unit_index_at_footprint(x, y);                 // sub_11DB2
-        return o < 0 || o == unit_index;                                    // free or self
+        // loc_4A6A7: sub_11DB2 returns the CC998 occupant, i.e. the placed *copy* record, and
+        // sub_4A483 compares it with ebp. sub_551E5 passes ebp = the CC990 roster record
+        // (dword_111F04[scroll+sel]), which is never written into CC998, so that compare can
+        // not match and only a free cell (eax == 0) turns the marker on.
+        return battle_unit_index_at_footprint(x, y) < 0;
     };
     int last_mx = input_.get_mouse_x(), last_my = input_.get_mouse_y();
     int cx = tile_x(last_mx), cy = tile_y(last_my);                         // start cell = under the mouse (not clamped)
@@ -251,8 +263,8 @@ int CombatII::battle_deploy_pick_facing(int unit_index, int tx, int ty) {
     const g2move::Box box = g2move::confine_box(X, Y);
     video_.cursor_show(false);                                              // the facing arrow (sub_5D3C5) replaces the cursor
 
-    int blink = 0, facing = 0;
-    bool recompute = true;                                                  // var_28 = 1
+    int blink = 0, facing = 0;                                              // var_8 = blink, var_4 = facing
+    bool recompute = true;                                                  // var_28 = 1: compute before the first poll
     int last_cx = -100000, last_cy = -100000;
     int result = -1;
     game_timer_set(0x1E);                                                   // sub_1033B(1Eh)
@@ -294,8 +306,11 @@ int CombatII::battle_deploy_pick_facing(int unit_index, int tx, int ty) {
         const int cmy = std::min(std::max(m.y, box.y0), box.y1);
         const bool moved = (cmx != last_cx || cmy != last_cy);
         if (m.right_clicked || (m.right_button && moved && last_cx != -100000)) { result = -1; break; }   // event 3 / 7
-        if (m.left_clicked) {                                               // event 2: facing as of the last move event
-            facing = face_of(cmx, cmy);
+        if (m.left_clicked) {                                               // event 2: loc_16586 -> `mov eax,[var_4]`
+            // The original returns var_4 without recomputing it (loc_165AF); var_4 was set by
+            // the last event 1/6 pass. A move in the same frame arrives as event 1 before the
+            // click in the original, so apply that position once here.
+            if (moved || recompute) facing = face_of(cmx, cmy);
             result = facing;
             break;
         }
@@ -328,6 +343,7 @@ bool CombatII::battle_deploy_551e5(size_t ri, std::vector<int>& slot) {
     battle_deploy_active_ = true;                                // sub_44D67(1): zone shading (word_FA8BC)
     if (edi.battle_gauge == 0x80) {                              // already placed -> drop from the army list
         if (cur >= 0 && (size_t)cur < units_.size()) units_[(size_t)cur].active = false;   // 11EE4 + 1137A
+        weather_tick_enabled_ = true;                            // sub_1137A tail: sub_103A0
         edi.battle_gauge = 0xFF;                                 // mov byte [edi+56h],0FFh
         if (battle_trace_) fprintf(stderr, "COMBAT: deploy unplace id=%d\n", edi.id);
     } else {
@@ -349,6 +365,7 @@ bool CombatII::battle_deploy_551e5(size_t ri, std::vector<int>& slot) {
 
         if (placed) {                                            // cancel the previous placement
             units_[(size_t)cur].active = false;                  // 11EE4 + 1137A
+            weather_tick_enabled_ = true;                        // sub_1137A tail: sub_103A0
             edi.battle_gauge = 0xFF;
             placed = false;
         }
@@ -372,6 +389,7 @@ bool CombatII::battle_deploy_551e5(size_t ri, std::vector<int>& slot) {
         }
 
         deploy_finish_unit(u, tx, ty, facing, battle_next_list_seq());
+        weather_tick_enabled_ = true;                            // sub_1134F tail: sub_103A0
         edi.battle_gauge = 0x80;                                 // mov byte [edi+56h],80h
         placed = true;
         if (battle_trace_)
@@ -414,6 +432,7 @@ void CombatII::battle_deploy_54a82(const std::vector<size_t>& party, std::vector
         nu.linked_class = -1;                                            // [77h]=0 -> no [[77h]+11h]
         edi.battle_gauge = 0x80;
         deploy_finish_unit(nu, x, y, (int)sce_deploy_facing_, battle_next_list_seq());
+        weather_tick_enabled_ = true;                                    // sub_1134F tail: sub_103A0
         nu.slot_hint = battle_image_slot((int16_t)(uint16_t)nu.sprite_type);   // loc_54B04
         int ci = slot[ri];
         if (ci >= 0 && (size_t)ci < units_.size()) units_[(size_t)ci] = nu;
