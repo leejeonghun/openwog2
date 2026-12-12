@@ -131,8 +131,8 @@ void CombatII::load_effect_sprites() {
 // sub_5F3FD. unk_FA070 holds the first 0x4C frames and unk_FA400 the last 0x39, so the port
 // keeps that second bank at battle_effects_[0x4C+i]. Frame index = (VA - 0xFA070)/12, e.g.
 // unk_FA160 = 20, unk_FA190 = 24, unk_FA1C0 = 28, unk_FA070+2Ch = 0x2C, unk_FA400 = bank 0x4C.
-// Deviation: the original's multi-stage trail coordinates are approximated with frame counts
-// and anchors only.
+// 47372/47712/47A96 read the target tile from dword_FA8B0+2 / word_FA8B4
+// (battle_atk_tx_/battle_atk_ty_) and use the per-frame anchors of the ASM, not the caster.
 // sub_5F3FD: draw frame (bank, idx) at (x, y), adding the record's [+4]/[+6] offsets.
 void CombatII::fx_blit_battle_spr(int bank, int idx, int x, int y) {
     const int fi = (bank == 0) ? idx : 0x4C + idx;
@@ -142,98 +142,139 @@ void CombatII::fx_blit_battle_spr(int bank, int idx, int x, int y) {
     blit_sprite_480(x + fr.x, y + fr.y, fr.rle.data());
 }
 
-// sub_47372 (wc 0Bh: i-piece/i-shoot/shoot family): stamps unk_FA160[dir] and unk_FA190[dir]
-//   along the caster's facing at distance/3 steps, then draws the last 6 frames in place.
+// sub_47372 (wc 0Bh: i-piece/i-shoot/shoot family): flies unk_FA160[facing] towards the
+//   selected tile in 8px steps, swaps to unk_FA190[facing] after the third frame, then draws
+//   the six unk_FA400 impact frames at (sub_10971(tx+1), sub_10988(ty)).
+//   Target tile = dword_FA8B0+2 (x) / word_FA8B4 (y) -> battle_atk_tx_/battle_atk_ty_.
+//   A facing above 3 skips the direction table: the step stays 0, the start coordinates are
+//   uninitialized in the original (the port uses 0) and the frame count is the unit's y byte.
 void CombatII::battle_fx_47372(int unit_index) {
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return;
     auto& A = units_[(size_t)unit_index];
-    const int dir = (int)A.facing & 3;
-    static constexpr int kDx[4] = { 0, -1, 0, 1 };
-    static constexpr int kDy[4] = { 1, 0, -1, 0 };
-    const int ax = (A.x - cam_tile_x_) * TOWN_TILE_W + cam_fine_x_ + TILE_ANCHOR_X + 12;
-    const int ay = (A.y - cam_tile_y_) * TOWN_TILE_H + cam_fine_y_ + TILE_ANCHOR_Y;
-    int steps = 6;
-    if (!battle_target_list_.empty()) {                            // distance/3 approximation
-        const auto& T = units_[(size_t)battle_target_list_[0]];
-        steps = std::max(2, std::min(0x14, (std::abs((int)T.x - (int)A.x) +
-                                            std::abs((int)T.y - (int)A.y)) ));
+    auto tile_x = [&](int t) { return (t - cam_tile_x_) * TOWN_TILE_W + cam_fine_x_ + TILE_ANCHOR_X; }; // sub_10971
+    auto tile_y = [&](int t) { return (t - cam_tile_y_) * TOWN_TILE_H + cam_fine_y_ + TILE_ANCHOR_Y; }; // sub_10988
+    weather_tick_enabled_ = false;                                 // sub_103A8 (byte_70006 = 0)
+    const int tx = battle_atk_tx_;                                 // dword_FA8B0+2
+    const int ty = battle_atk_ty_;                                 // word_FA8B4
+    const int ux = (int)(int8_t)A.x;                               // movsx dx, byte [esi]
+    const int uy = (int)(int8_t)A.y;                               // movsx ax, byte [esi+1]
+    const int facing = (int)(uint8_t)A.facing;                     // [63h], and eax,0FFh
+    int x = 0, y = 0, step_x = 0, step_y = 0;
+    int count = uy;                                                // var_1C = unit.y before the jump table
+    if (facing <= 3) {                                             // cmp al,3 / ja loc_47521
+        switch (facing) {
+            case 0:                                                // loc_473DA
+                x = tile_x(ux) + 0x18;
+                y = tile_y(uy) + 0x10;
+                step_y = 8;
+                count = (tile_y(ty) - y) >> 3;
+                break;
+            case 1:                                                // loc_47433
+                y = tile_y(uy) + 4;
+                x = tile_x(ux) - 0x0C;
+                step_x = -8;
+                count = (x - tile_x(tx + 1)) >> 3;
+                break;
+            case 2:                                                // loc_4747E
+                x = tile_x(ux) + 0x18;
+                y = tile_y(uy - 1) - 0x0C;
+                step_y = -8;
+                count = (y - tile_y(ty)) >> 3;
+                break;
+            default:                                               // loc_474D1
+                y = tile_y(uy) + 4;
+                x = tile_x(ux + 1) + 0x24;
+                step_x = 8;
+                count = (tile_x(tx + 1) - x) >> 3;
+                break;
+        }
     }
     A.anim_frame = 5;                                              // loc_47521: [64h]=5
     game_timer_set(0x1E);                                          // sub_1033B(1Eh)
-    for (int i = 0; i < 2 && !should_exit_; ++i) {                  // 2 frames (5 -> 6)
-        battle_fx_world();
-        battle_fx_overlay();
-        battle_fx_commit();
-        wait_game_tick();
+    for (int i = 0; i < 2 && !should_exit_; ++i) {                  // loc_47531: 2 frames (5 -> 7)
+        battle_fx_present_454b3();                                 // sub_45559 = 454B3 + 5E9E8
         A.anim_frame = (uint8_t)(A.anim_frame + 1);
+        wait_game_tick();                                          // sub_499E4
     }
-    for (int i = 0; i < steps && !should_exit_; ++i) {               // body (16px steps)
+    battle_fx_present_454b3();                                     // call sub_45559 after the loop
+    for (int f = 0; f < count && !should_exit_; ++f) {              // loc_47562: flight, 8px steps
+        x += step_x;
+        y += step_y;
+        // ASM 74566/74572: frames 0..2 use unk_FA160, from frame 3 on unk_FA190 (permanent swap).
+        const int base = (f <= 2) ? 20 : 24;
         battle_fx_world();
-        const int px = ax + kDx[dir] * 16 * i;
-        const int py = ay + kDy[dir] * 16 * i;
-        fx_blit_battle_spr(0, 20 + dir, px, py);                    // unk_FA160 + dir
-        if ((i % 3) == 2) fx_blit_battle_spr(0, 24 + dir, px, py);  // unk_FA190 + dir
+        fx_blit_battle_spr(0, base + facing,
+                           x + combat_rand(3) - 1, y + combat_rand(3) - 1); // +-1px jitter
         battle_fx_overlay();
         battle_fx_commit();
-        wait_game_tick();
+        wait_game_tick();                                          // port pacing (the ASM only presents)
     }
-    for (int i = 0; i < 6 && !should_exit_; ++i) {                   // final 6 frames
+    const int ix = (int)(int16_t)tile_x(tx + 1);                    // var_8: sub_10971(tx+1)
+    const int iy = (int)(int16_t)tile_y(ty);                        // var_4: sub_10988(ty)
+    game_timer_set(0x0C);                                          // mov eax,0Ch / sub_1033B
+    for (int i = 0; i < 6 && !should_exit_; ++i) {                  // loc_47665: unk_FA400 entry i
         battle_fx_world();
-        const int px = ax + kDx[dir] * 16 * steps;
-        const int py = ay + kDy[dir] * 16 * steps;
-        fx_blit_battle_spr(1, 0x0C + i, px, py);                    // unk_FA400+0Ch+i
+        fx_blit_battle_spr(1, i, ix, iy);
         battle_fx_overlay();
         battle_fx_commit();
         wait_game_tick();
     }
     A.anim_frame = 0;                                              // mov byte [esi+64h],0
-    present_cutscene_frame();
+    battle_fx_present_454b3();                                     // sub_45559 = 454B3 + 5E9E8
+    weather_tick_enabled_ = true;                                  // sub_103A0 (byte_70006 = 1)
 }
 
-// sub_47712 (class 0A1): uses the same two tables as 47372, but the anchors are 10971(x)+0Ch
-//   and 10988(y)+8, stamps at distance/8 steps and finishes with 6 frames.
+// sub_47712 (class 0A1): the fall is always straight down, independent of the facing. It
+//   starts at (sub_10971(ax)+0Ch, sub_10988(ay)+8) with a fixed x, moves 8px per frame to
+//   sub_10988(ty)+8, swaps unk_FA160 to unk_FA190 after the third frame, then draws the six
+//   unk_FA400 impact frames at (sub_10971(tx)+0Ch, sub_10988(ty)+8).
+//   Target tile = dword_FA8B0+2 / word_FA8B4 -> battle_atk_tx_/battle_atk_ty_.
 void CombatII::battle_fx_47712(int unit_index) {
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return;
     auto& A = units_[(size_t)unit_index];
-    const int dir = (int)A.facing & 3;
-    static constexpr int kDx[4] = { 0, -1, 0, 1 };
-    static constexpr int kDy[4] = { 1, 0, -1, 0 };
-    const int ax = (A.x - cam_tile_x_) * TOWN_TILE_W + cam_fine_x_ + TILE_ANCHOR_X + 12;
-    const int ay = (A.y - cam_tile_y_) * TOWN_TILE_H + cam_fine_y_ + TILE_ANCHOR_Y + 8;
-    int steps = 6;
-    if (!battle_target_list_.empty()) {
-        const auto& T = units_[(size_t)battle_target_list_[0]];
-        steps = std::max(2, std::min(0x14, (std::abs((int)T.x - (int)A.x) +
-                                            std::abs((int)T.y - (int)A.y)) ));
-    }
-    A.anim_frame = 5;
-    game_timer_set(0x1E);
-    for (int i = 0; i < 2 && !should_exit_; ++i) {
-        battle_fx_world();
-        battle_fx_overlay();
-        battle_fx_commit();
-        wait_game_tick();
+    auto tile_x = [&](int t) { return (t - cam_tile_x_) * TOWN_TILE_W + cam_fine_x_ + TILE_ANCHOR_X; }; // sub_10971
+    auto tile_y = [&](int t) { return (t - cam_tile_y_) * TOWN_TILE_H + cam_fine_y_ + TILE_ANCHOR_Y; }; // sub_10988
+    weather_tick_enabled_ = false;                                 // sub_103A8
+    const int tx = battle_atk_tx_;                                 // dword_FA8B0+2
+    const int ty = battle_atk_ty_;                                 // word_FA8B4
+    const int ux = (int)(int8_t)A.x;
+    const int uy = (int)(int8_t)A.y;
+    const int facing = (int)(uint8_t)A.facing;
+    const int x = tile_x(ux) + 0x0C;                                // var_20: fixed for the whole fall
+    int y = tile_y(uy) + 8;                                        // var_C
+    const int count = (tile_y(ty) + 8 - y) >> 3;                    // var_4
+    A.anim_frame = 5;                                              // mov byte [edi+64h],5
+    game_timer_set(0x1E);                                          // sub_1033B(1Eh)
+    for (int i = 0; i < 2 && !should_exit_; ++i) {                  // loc_477B5
+        battle_fx_present_454b3();                                 // sub_45559 = 454B3 + 5E9E8
         A.anim_frame = (uint8_t)(A.anim_frame + 1);
+        wait_game_tick();                                          // sub_499E4
     }
-    for (int i = 0; i < steps && !should_exit_; ++i) {               // 8px steps
+    battle_fx_present_454b3();                                     // call sub_45559 after the loop
+    for (int f = 0; f < count && !should_exit_; ++f) {              // loc_477E7
+        y += 8;
+        // ASM 74745/74751: frames 0..2 use unk_FA160, from frame 3 on unk_FA190.
+        const int base = (f <= 2) ? 20 : 24;
         battle_fx_world();
-        const int px = ax + kDx[dir] * 8 * i;
-        const int py = ay + kDy[dir] * 8 * i;
-        fx_blit_battle_spr(0, 20 + dir, px, py);
-        if ((i % 3) == 2) fx_blit_battle_spr(0, 24 + dir, px, py);
+        fx_blit_battle_spr(0, base + facing,
+                           x + combat_rand(3) - 1, y + combat_rand(3) - 1); // +-1px jitter
+        battle_fx_overlay();
+        battle_fx_commit();
+        wait_game_tick();                                          // port pacing (the ASM only presents)
+    }
+    const int ix = tile_x(tx) + 0x0C;                               // var_24: 10971(tx)+0Ch
+    const int iy = tile_y(ty) + 8;                                  // var_10: 10988(ty)+8
+    game_timer_set(0x0C);
+    for (int i = 0; i < 6 && !should_exit_; ++i) {                  // loc_478DE: unk_FA400 entry i
+        battle_fx_world();
+        fx_blit_battle_spr(1, i, ix, iy);
         battle_fx_overlay();
         battle_fx_commit();
         wait_game_tick();
     }
-    for (int i = 0; i < 6 && !should_exit_; ++i) {
-        battle_fx_world();
-        fx_blit_battle_spr(1, 0x0C + i, ax, ay);
-        battle_fx_overlay();
-        battle_fx_commit();
-        wait_game_tick();
-    }
-    A.anim_frame = 0;
-    present_cutscene_frame();
+    A.anim_frame = 0;                                              // mov byte [edi+64h],0
+    battle_fx_present_454b3();                                     // sub_45559 = 454B3 + 5E9E8
+    weather_tick_enabled_ = true;                                  // sub_103A0
 }
 
 // sub_4798A(eax=unit, edx=mode): 0 = unk_FA070 + 0x2C+facing*8 (8 frames),
@@ -256,31 +297,87 @@ void CombatII::battle_fx_4798a(int unit_index, int mode) {
     }
 }
 
-// sub_47A96 (wc 0Ch): stamps the unk_FA1C0 + facing frame twice into each of the 4 directions.
-//   The original loops var_C (frame count) + 0Ch times and accumulates a coordinate per slot;
-//   the port keeps 0x0C iterations with the per-facing frame (28+facing) only.
+// sub_47A96 (wc 0Ch): a trail of up to three projectiles (1000-byte slots) that fly to the
+//   selected tile in 4px steps. total = N + 0Ch frames. Slot 2 joins at frame 6 and slot 3 at
+//   frame 0Ch; the leading slot drops out at total-0Bh and the next at total-5. Every drawn
+//   slot uses the same unk_FA1C0 + facing*12 record, jittered by +-1px.
+//   Target tile = dword_FA8B0+2 / word_FA8B4 -> battle_atk_tx_/battle_atk_ty_.
+//   A facing above 3 zeroes the step; the original's start coordinates are uninitialized (the
+//   port uses 0) and total = unit.y + 0Ch (ASM 74936-74947).
 void CombatII::battle_fx_47a96(int unit_index) {
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return;
     auto& A = units_[(size_t)unit_index];
-    const int dir = (int)A.facing & 3;
-    const int ax = (A.x - cam_tile_x_) * TOWN_TILE_W + cam_fine_x_ + TILE_ANCHOR_X + 12;
-    const int ay = (A.y - cam_tile_y_) * TOWN_TILE_H + cam_fine_y_ + TILE_ANCHOR_Y;
+    auto tile_x = [&](int t) { return (t - cam_tile_x_) * TOWN_TILE_W + cam_fine_x_ + TILE_ANCHOR_X; }; // sub_10971
+    auto tile_y = [&](int t) { return (t - cam_tile_y_) * TOWN_TILE_H + cam_fine_y_ + TILE_ANCHOR_Y; }; // sub_10988
+    weather_tick_enabled_ = false;                                 // sub_103A8
+    const int tx = battle_atk_tx_;                                 // dword_FA8B0+2
+    const int ty = battle_atk_ty_;                                 // word_FA8B4
+    const int ux = (int)(int8_t)A.x;
+    const int uy = (int)(int8_t)A.y;
+    const int facing = (int)(uint8_t)A.facing;
+    int base_x = 0, base_y = 0, step_x = 0, step_y = 0;
+    int count = uy;                                                // var_1C = unit.y before the jump table
+    if (facing <= 3) {                                             // cmp al,3 / ja loc_47C5C
+        switch (facing) {
+            case 0:                                                // loc_47B02
+                base_x = tile_x(ux) + 0x18;
+                base_y = tile_y(uy) + 0x0C;
+                step_y = 4;
+                count = (tile_y(ty) - base_y) >> 2;
+                break;
+            case 1:                                                // loc_47B60
+                base_y = tile_y(uy) + 4;
+                base_x = tile_x(ux) - 8;
+                step_x = -4;
+                count = (base_x - tile_x(tx + 1)) >> 2;
+                break;
+            case 2:                                                // loc_47BB2
+                base_x = tile_x(ux) + 0x18;
+                base_y = tile_y(uy - 1) - 8;
+                step_y = -4;
+                count = (base_y - tile_y(ty)) >> 2;
+                break;
+            default:                                               // loc_47C06
+                base_y = tile_y(uy) + 4;
+                base_x = tile_x(ux + 1) + 0x20;
+                step_x = 4;
+                count = (tile_x(tx + 1) - base_x) >> 2;
+                break;
+        }
+    }
+    int slot_x[3] = { base_x, base_x, base_x };                     // loc_47C5E copies the base into all 3 slots
+    int slot_y[3] = { base_y, base_y, base_y };
     A.anim_frame = 5;                                              // mov byte [edi+64h],5
-    game_timer_set(0x1E);
-    for (int i = 0; i < 2 && !should_exit_; ++i) {
-        battle_fx_world();
-        battle_fx_overlay();
-        battle_fx_commit();
-        wait_game_tick();
+    game_timer_set(0x1E);                                          // sub_1033B(1Eh)
+    for (int i = 0; i < 2 && !should_exit_; ++i) {                  // loc_47C8C
+        battle_fx_present_454b3();                                 // sub_45559 = 454B3 + 5E9E8
         A.anim_frame = (uint8_t)(A.anim_frame + 1);
+        wait_game_tick();                                          // sub_499E4
     }
-    for (int i = 0; i < 0x0C && !should_exit_; ++i) {
+    battle_fx_present_454b3();                                     // call sub_45559 after the loop
+    const int total = count + 0x0C;                                // add ecx,0Ch
+    int active = 1;                                                // var_8: 1 -> 2 at frame 6, 3 at frame 0Ch
+    int first = 0;                                                 // var_18: leading slot still drawn
+    game_timer_set(1);                                             // mov eax,1 / sub_1033B
+    for (int f = 0; f < total && !should_exit_; ++f) {              // loc_47CDE
+        if (f == 6) active = 2;                                    // cmp ax,6
+        else if (f == 0x0C) active = 3;                            // cmp ax,0Ch
+        if (f == total - 0x0B) first = 1;                          // lea ebx,[edx-0Bh]
+        else if (f == total - 5) first = 2;                        // sub edx,5
         battle_fx_world();
-        fx_blit_battle_spr(0, 28 + dir, ax, ay);                    // unk_FA1C0 + facing
+        for (int s = first; s < active; ++s) {                     // loc_47D38
+            slot_x[s] += step_x;
+            slot_y[s] += step_y;
+            fx_blit_battle_spr(0, 28 + facing,                     // unk_FA1C0 + facing
+                               slot_x[s] + combat_rand(3) - 1,
+                               slot_y[s] + combat_rand(3) - 1);    // +-1px jitter
+        }
         battle_fx_overlay();
         battle_fx_commit();
-        wait_game_tick();
+        wait_game_tick();                                          // sub_499E4 (one tick; timer = 1)
     }
+    battle_fx_present_454b3();                                     // sub_45559 = 454B3 + 5E9E8
+    weather_tick_enabled_ = true;                                  // sub_103A0
 }
 
 // sub_47E79 (wc 10h): stamps the five unk_FA400 frames 0Ch..10h over every target, holds the
