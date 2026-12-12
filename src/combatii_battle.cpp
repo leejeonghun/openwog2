@@ -283,11 +283,14 @@ void CombatII::battle_fx_47a96(int unit_index) {
     }
 }
 
-// sub_47E79 (wc 10h): stamps the six unk_FA400 frames 0Ch..11h over every target.
+// sub_47E79 (wc 10h): stamps the five unk_FA400 frames 0Ch..10h over every target, holds the
+// last frame for one extra tick, and freezes the weather phase for the duration
+// (sub_103A8 at the start, sub_103A0 at the end; ASM 75232/75286).
 void CombatII::battle_fx_47e79(int unit_index) {
     (void)unit_index;
+    weather_tick_enabled_ = false;                                 // sub_103A8 (byte_70006 = 0)
     game_timer_set(0x10);                                          // sub_1033B(10h)
-    for (int i = 0; i < 6 && !should_exit_; ++i) {
+    for (int i = 0; i < 5 && !should_exit_; ++i) {                  // cmp bx,5; jl
         battle_fx_world();
         for (int ti : battle_target_list_) {
             if (ti < 0 || (size_t)ti >= units_.size()) continue;
@@ -300,6 +303,8 @@ void CombatII::battle_fx_47e79(int unit_index) {
         battle_fx_commit();
         wait_game_tick();
     }
+    wait_game_tick();                                              // sub_499E4: frame 10h held
+    weather_tick_enabled_ = true;                                  // sub_103A0 (byte_70006 = 1)
 }
 
 // sub_47F3C (wc 13h): alternates frames 0x28 (facing < 2) / 0x2A at the sub_135EB centre, 9 times.
@@ -321,16 +326,25 @@ void CombatII::battle_fx_47f3c(int unit_index) {
     }
 }
 
-// sub_47FDC (class 5Ch): after 200DE(4), stamps the 32 unk_FA400 frames 15h..34h at a fixed anchor.
+// sub_47FDC (class 5Ch): sub_200DE(unit, 4) centres 4 tiles towards the facing first, then 32
+// passes stamp unk_FA400 frame 15h + (cx & 7) at a fixed anchor: the loop counter `and cl,7`
+// wraps, so 15h..1Ch repeats four times (ASM 75368/75390).
 void CombatII::battle_fx_47fdc(int unit_index) {
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return;
     auto& A = units_[(size_t)unit_index];
+    {   // sub_200DE(unit, 4): direction 0..3 -> (x,y+4)/(x-4,y)/(x,y-4)/(x+4,y); > 3 does nothing
+        static const int kDx[4] = { 0, -1, 0, 1 };
+        static const int kDy[4] = { 1, 0, -1, 0 };
+        const int f = (int)A.facing;                                 // [63h], not masked
+        if (f >= 0 && f <= 3)
+            camera_center_on((int)(int8_t)A.x + kDx[f] * 4, (int)(int8_t)A.y + kDy[f] * 4);
+    }
     const int ax = (A.x - cam_tile_x_) * TOWN_TILE_W + cam_fine_x_ + TILE_ANCHOR_X + 12;
     const int ay = (A.y - cam_tile_y_) * TOWN_TILE_H + cam_fine_y_ + TILE_ANCHOR_Y + 8;
     game_timer_set(0x0C);
     for (int i = 0; i < 0x20 && !should_exit_; ++i) {
         battle_fx_world();
-        fx_blit_battle_spr(1, 0x15 + i, ax, ay);                     // unk_FA400+15h+i
+        fx_blit_battle_spr(1, 0x15 + (i & 7), ax, ay);               // unk_FA400+15h+(cx&7)
         battle_fx_overlay();
         battle_fx_commit();
         wait_game_tick();
@@ -1388,9 +1402,10 @@ bool CombatII::apply_knockback_hit(CombatUnitPlacement& t, int tidx, int frame) 
     if (frame == combat_rand(2 * tidx)) {
         const int cb = t.code_b;
         if ((cb >= 7 && cb <= 0x1F) || (cb >= 0x33 && cb <= 0x41)) sfx(0x18);
-        const int ty = t.sprite_type;
+        // loc_45F65: the branches read [ecx+11h] (combat class), not the sprite type.
+        const int ty = t.combat_class;
         if ((ty >= 0x3F && ty <= 0x44) || ty == 0x52) sfx(0x21);
-        else if (ty < 0x3F) sfx(0x16);   // 0x17 when [unit+0Dh]==1 (faction byte not kept)
+        else if (ty < 0x3F) sfx(0x16);   // 0x17 when [unit+0Dh]==1 (record byte not kept)
     }
     if (frame & 1) {
         t.walk_off_x -= t.knock_dx; t.walk_off_y -= t.knock_dy;
@@ -1492,10 +1507,11 @@ void CombatII::play_attack_sequence(const VmEvent& ev, std::vector<VmAttackTarge
     }
     game_timer_set(0x10);                   // loc_1E6C6
 
-    // Sound effect selection (var_14 / dx).
+    // Sound effect selection (var_14 / dx). Every [11h] test below is the combat class
+    // (loc_1E6E8/1E748/1E816), not the sprite type.
     int snd = 0, dx_flag = 0;
     {
-        const int ty = A.sprite_type;
+        const int ty = A.combat_class;
         if (wclass == 0x0E || ty == 0x7F || ty == 0x80) snd = 0x22;
         else if (wclass == 1 || wclass == 3 || wclass == 4) { if (sce_map_kind_ == 4) snd = 9; else { snd = 1; dx_flag = 1; } }
         else if (wclass == 5) { if (sce_map_kind_ == 4) snd = 9; else { snd = 3; dx_flag = 1; } }
@@ -1508,10 +1524,12 @@ void CombatII::play_attack_sequence(const VmEvent& ev, std::vector<VmAttackTarge
         else snd = 0;
     }
     if (dx_flag == 1 && has_crit_anim) {             // loc_1E7BD: critical shout (+2 != 0, 21154: jz skips)
-        const int ty = A.sprite_type;
+        const int ty = A.combat_class;           // [esi+11h]
         if ((ty >= 0x3F && ty <= 0x44) || ty == 0x52) sfx(0x21);
         else if ((ty >= 0x45 && ty <= 0x47) || (ty >= 0x53 && ty <= 0x57) || ty == 0x5F) sfx(0x20);
-        else if (ty >= 0x5B && ty <= 0x5D) sfx(0x22);
+        // loc_1E816: `cmp al,5Bh; jnz loc_1E825` rejects everything except 5Bh (the following
+        // `cmp al,5Dh` can never be taken), so 5Ch/5Dh fall through to the default.
+        else if (ty == 0x5B) sfx(0x22);
         else sfx(0x14);                      // 0x15 when [0Dh] == 1
     }
 
@@ -1524,6 +1542,7 @@ void CombatII::play_attack_sequence(const VmEvent& ev, std::vector<VmAttackTarge
     };
 
     // ---- Four-phase loop (loc_1E856, var_10 = p, var_8 = p-1) ----
+    int flash = 0;                          // var_1C: sub_1E565 argument, reset at loc_1E83C
     for (int p = 0; p < 4; p++) {
         const int f8 = p - 1;               // var_8 (ecx starts at -1)
         if (p == 1) {                       // guard/dodge reaction
@@ -1582,8 +1601,13 @@ void CombatII::play_attack_sequence(const VmEvent& ev, std::vector<VmAttackTarge
             game_timer_set(0x10);
             for (size_t i = 0; i < T.size(); i++) {
                 auto& tu = units_[(size_t)T[i].idx];
-                if (T[i].result == 1) apply_knockback_step(tu);              // sub_46108
-                else if (T[i].result == -1) apply_knockback_hit(tu, (int)i, 0); // sub_45F29(bx=0)
+                if (T[i].result == 1) {
+                    apply_knockback_step(tu);                                // sub_46108
+                    if (f0b8a2 != 0) flash = 1;                              // loc_1E9A8: var_1C = 1
+                } else if (T[i].result == -1) {
+                    apply_knockback_hit(tu, (int)i, 0);                      // sub_45F29(bx=0)
+                    flash = f0b8a2;                                          // var_1C = F0B8A+2
+                }
             }
         }
         // loc_1EA0C: redraw, advance the attacker pose and run the target effects.
@@ -1633,7 +1657,10 @@ void CombatII::play_attack_sequence(const VmEvent& ev, std::vector<VmAttackTarge
         if (p == 1 && (A.code_b >= 1 && A.code_b <= 6)) { wait_game_tick(); wait_game_tick(); wait_game_tick(); }
         if (should_exit_ || skip_cutscene_) break;
     }
-    // sub_1E565(0): the high word of var_20 is always 0, so there is no palette flash.
+    // loc_1EAED tail: `mov eax,[esp+20h+var_20+2]; sar eax,10h` takes the high word of the
+    // dword at esp+2, i.e. the var_1C word, so the red flash does run when a non-dodged target
+    // was hit by a critical (sub_1E565 returns at once for 0).
+    battle_fx_1e565(flash);                                        // sub_1E565
     if (A.code_b >= 0x0F && A.code_b <= 0x16) A.anim_frame = 5;
 
     // ---- Closing 25 frames (loc_1EB3B, period 3): target shake + 45CCB damage numbers ----
@@ -3696,7 +3723,21 @@ void CombatII::battle_fx_46710(int unit_index) {
             const int idx = si + k;
             if (idx >= 0 && (size_t)idx < U.death_mask.size()) U.death_mask[idx] = 1;
         }
-        battle_fx_world();                               // sub_454B3 + sub_5EE51
+        // loc_46876: only sub_5EE51 (the strip with the blanked 0xFF band, drawn over the
+        // current backbuffer), sub_5E9E8 and sub_499E4. sub_454B3 is *not* called here, so the
+        // band stays on screen until the next world pass of the inner loop (about 5 ticks).
+        if (const NC2Frame* df = nc2_frame_for_slot(U.sprite_type, U.facing & 3, 0, U.slot_hint)) {
+            if (df->w == w && df->h == h && U.death_mask.size() == (size_t)total) {
+                NC2Frame copy = *df;
+                for (size_t k = 0; k < copy.pixels.size(); ++k)
+                    if (U.death_mask[k]) copy.pixels[k] = 0xFF;
+                // Same anchor as the render pass's dissolve entry (de.x/de.y): UNIT_ANCHOR
+                // without the walk offsets, plus the NC2 x_off/y_off.
+                const int bx = (U.x - cam_tile_x_) * TOWN_TILE_W + cam_fine_x_ + UNIT_ANCHOR_X;
+                const int by = (U.y - cam_tile_y_) * TOWN_TILE_H + cam_fine_y_ + UNIT_ANCHOR_Y;
+                blit_nc2_frame(bx + copy.x_off, by + copy.y_off, copy);
+            }
+        }
         video_.present();
         wait_game_tick();
         si += band;

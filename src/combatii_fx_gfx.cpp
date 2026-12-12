@@ -369,7 +369,8 @@ void CombatII::pal_crossfade(int start, int end, const uint8_t* from, const uint
 //     every mode: master -> red (step 14h), red -> master (step 0Ah)
 //   so mode 1 shows 17 steps (6 rising + 11 falling) and mode 2 adds 8 more.
 //   Call sites: sub_2EF4A after the damage roll when type > 1 (attack level 2/3), and sub_1E61D
-//   with the high word of its var_20 (always 0, so that one never flashes).
+//   (loc_1EAED) with the high word of the dword at esp+2, i.e. its var_1C word: 1 when a guarded
+//   target was hit and F0B8A+2 != 0, otherwise the hit kind (2 adds the extra 32h/19h flash).
 void CombatII::battle_fx_1e565(int mode) {
     if ((int16_t)mode == 0) return;
     // sub_1E565 crossfades against unk_12824C itself: the live master palette (weather and
