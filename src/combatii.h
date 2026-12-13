@@ -3125,11 +3125,19 @@ private:
     int  battle_deploy_zone_at(int x, int y) const;                    // sub_13CBD
     void battle_deploy_prepare(CombatUnitPlacement& nu, const CombatUnitPlacement& edi);  // sub_551E5 copy/mounted form
     // loc_5D615 (INT 33h callback): press event type from the shared last-press stamp
-    // (dword_123863). A press within 7 BIOS ticks of the previous one becomes 4 (left) / 5
-    // (right) and every battle loop ignores those; otherwise it is 2 / 3 and the stamp is set.
+    // (dword_123863). The callback runs on *every* press, so the stamp moves even when the screen
+    // that is up never reads the event. latch_mouse_press_types() does that at the input pump and
+    // keeps the type this press was pushed with: mask+1 (left 2 / right 3), or mask+3 within 7
+    // BIOS ticks of the previous press (left 4 / right 5), with the stamp cleared.
+    void latch_mouse_press_types();
     int  mouse_press_type(bool right);
+    // loc_5D633 move event type: 1 (no button), 6 (left), 7 (right), 8 (both) = mask + 5.
+    int  mouse_move_type() const;
     uint32_t bios_tick_46c();                 // dword_755BD -> 0040:006C, 18.2065 Hz
     uint32_t last_press_tick_ = 0;            // dword_123863
+    int left_press_type_ = 0;                 // this frame's left press type (0 = no press)
+    int right_press_type_ = 0;                // this frame's right press type (0 = no press)
+    bool press_latched_ = false;              // the pending press already consumed a stamp
     bool battle_deploy_enabled_ = false;      // word dword_11209E
     uint8_t sce_deploy_facing_ = 0;           // dword_11209E+2 (SCE header +7): auto-placement facing; EDD76 for map kind 5
     std::vector<int16_t> sce_zone_grid_;      // E8F46+2 (raw SCE word - 1), stride = map_w_

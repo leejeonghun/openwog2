@@ -49,6 +49,8 @@ void Input::update() {
                     mouse_.right_button = true;
                     mouse_.right_clicked = true;
                 }
+                // BX of the INT 33h handler at the moment of the press.
+                mouse_.press_mask = (mouse_.left_button ? 1 : 0) | (mouse_.right_button ? 2 : 0);
                 break;
 
             case SDL_MOUSEBUTTONUP:

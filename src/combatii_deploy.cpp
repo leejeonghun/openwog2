@@ -98,16 +98,53 @@ uint32_t CombatII::bios_tick_46c() {
 //   (left 2, right 3). Left and right share one stamp, so a right press within 7 ticks of a left
 //   press is type 5 and is ignored. Every deploy loop tests only types 1/2/3/6/7, so 4 and 5 do
 //   nothing (sub_54C2C `cmp bx,2`, sub_4A483 `cmp cx,2`, sub_16357 `cmp dx,2 / 3 / 7`).
+//   The callback runs inside the INT 33h handler, so the stamp moves for every click, not only for
+//   the screens that later pop the event; latch_mouse_press_types() does that at the input pump.
+//   bx is the INT 33h button mask (bit0 left, bit1 right): loc_5D68A `add ebx,3` (both 6), loc_5D6C4
+//   `cmp bx,2 ; jle ; mov ebx,0Ah ; inc ebx` (both 0Bh). Every battle loop ignores those too.
+void CombatII::latch_mouse_press_types() {
+    const MouseState& m = input_.get_mouse();
+    if (!m.left_clicked && !m.right_clicked) {
+        left_press_type_ = right_press_type_ = 0;
+        press_latched_ = false;
+        return;
+    }
+    // The edge flags stay set until the next update(), and poll_quit()/wait loops call this hook
+    // again with the same press. Decide each press once, as the ISR does.
+    if (press_latched_) return;
+    press_latched_ = true;
+    // Test injection (G2_INPUT_SCRIPT): the script clicks several times inside the 7-tick window
+    // on purpose, so it bypasses the stamp exactly like mouse_press_type does.
+    if (m.left_clicked && input_.click_injected()) { left_press_type_ = 2; return; }
+    // BX from the press event, not from the state after the pump: a press+release inside one
+    // pump would report a mask of 0 and turn a click into a move event.
+    const int bx = m.press_mask & 3;
+    int type;
+    const uint32_t now = bios_tick_46c();
+    if (last_press_tick_ != 0 && (uint32_t)(now - last_press_tick_) < 7) {
+        type = bx + 3;                             // loc_5D68A `add ebx,3`, stamp cleared
+        last_press_tick_ = 0;
+    } else {
+        last_press_tick_ = now;                    // loc_5D6C4, stamp set
+        type = (bx > 2) ? 0x0B : bx + 1;
+    }
+    if (m.left_clicked) left_press_type_ = type;
+    if (m.right_clicked) right_press_type_ = type;
+}
+
 int CombatII::mouse_press_type(bool right) {
     // test-only: the script injects left presses on purpose (several inside 7 ticks)
     if (!right && input_.click_injected()) return 2;
-    const uint32_t now = bios_tick_46c();
-    if (last_press_tick_ != 0 && (uint32_t)(now - last_press_tick_) < 7) {
-        last_press_tick_ = 0;
-        return right ? 5 : 4;
-    }
-    last_press_tick_ = now;
-    return right ? 3 : 2;
+    const int t = right ? right_press_type_ : left_press_type_;
+    // A press the latch did not see (no fresh pump) keeps the old 2/3 result.
+    return t != 0 ? t : (right ? 3 : 2);
+}
+
+// loc_5D633: the move event carries the button mask, `mov eax, ebx ; add eax, 5`, and 1 when no
+// button is down. Both buttons give 8, which the loops test as neither 1 nor 6 nor 7.
+int CombatII::mouse_move_type() const {
+    const int bx = (input_.is_left_button() ? 1 : 0) | (input_.is_right_button() ? 2 : 0);
+    return bx == 0 ? 1 : bx + 5;
 }
 
 // ---- sub_4ED18: SCE zone grid ----
@@ -227,8 +264,10 @@ int CombatII::battle_deploy_zone_at(int x, int y) const {
 //   arrow keys (sub_4A3FF) go through handle_scroll_input. Left press returns the raw
 //   (unsnapped) cell under the click and true; Esc or right press returns false (original -1).
 bool CombatII::battle_deploy_pick_tile(int unit_index, int& rx, int& ry) {
-    // sub_4A483 takes the unit in ebx; the port's occupancy scan already covers the "self"
-    // case through the unit's own inactive copy, so the index is not read here.
+    // sub_4A483 takes the unit in ebx (ebp) and compares the sub_11DB2 occupant against it, but
+    // sub_551E5 passes the CC990 roster record (dword_111F04[scroll+sel]), and the CC998 cell
+    // holds the placed copy node, never that record. So the compare can never match and only a
+    // free cell (eax == 0) turns the marker on; the index is not read here.
     (void)unit_index;
     const int w = (int)map_w_, h = (int)map_h_;
     // sub_109A3 divides with `idiv` (truncate toward zero); sub_109CE shifts with `sar 4` (floor).
@@ -359,10 +398,11 @@ int CombatII::battle_deploy_pick_facing(int unit_index, int tx, int ty) {
         // loc_16567 dispatch: type 3 (right press) and type 7 (right drag) jump to loc_16586
         // and return -1; only type 2 (left press) returns var_4 there. Types 1/6 go to
         // loc_1642C, where 1 and 6 recompute var_4 and 4/5 only loop, so a left drag (6) never
-        // confirms the facing.
+        // confirms the facing. Both buttons held gives move type 8 (loc_5D633 `add eax,5`), not
+        // 7, so that drag is ignored here as well.
         if (m.right_clicked) {
             if (mouse_press_type(true) == 3) { result = -1; break; }
-        } else if (m.right_button && moved && last_cx != -100000) {          // event 7
+        } else if (mouse_move_type() == 7 && moved && last_cx != -100000) {   // event 7
             result = -1; break;
         } else if (m.left_clicked) {                                        // event 2: loc_16586
             if (mouse_press_type(false) == 2) {
@@ -423,7 +463,9 @@ bool CombatII::battle_deploy_551e5(size_t ri, std::vector<int>& slot) {
         int tx = 0, ty = 0;
         if (!battle_deploy_pick_tile(cur, tx, ty)) break;        // cmp eax,-1 ; jz loc_554CE
 
-        // sub_11DB2: the tile must be free (the self copy is inactive, so it does not count)
+        // loc_55387: sub_11DB2 then `cmp eax,edi` against the CC990 roster record. The CC998
+        // occupant is the placed copy node, so the compare never matches and any occupant (the
+        // unit's own copy included) re-picks the cell.
         if (battle_unit_index_at_footprint(tx, ty) >= 0) continue;
         if (battle_deploy_zone_at(tx, ty) <= -1) continue;       // sub_13CBD ; cmp -1 ; jle
 
@@ -731,7 +773,7 @@ int CombatII::battle_deploy_list(const std::vector<size_t>& party, std::vector<i
         else if (m.left_clicked) type = mouse_press_type(false);
         // Move events carry the button state: 1 none, 6 left held, 7 right held (loc_5D633).
         else if (m.x != last_mx || m.y != last_my)
-            type = m.right_button ? 7 : (m.left_button ? 6 : 1);
+            type = mouse_move_type();                                 // loc_5D633: 1/6/7/8
         last_mx = m.x; last_my = m.y;
         return type != 0;
     };

@@ -28,6 +28,11 @@ static constexpr int kMainCurHotY[4] = {0, 0, 14, 14};
 
 bool CombatII::init_mouse() {
     if (mouse_initialized_) return true;
+    // loc_5D615 runs inside the INT 33h handler, so the press stamp moves for every click, not
+    // only for the loops that read the type. Latch it together with the cursor quadrant, which
+    // sub_49C05 also refreshes from the same pump. Installed before the MAIN.CUR check so a
+    // missing cursor file does not disable the latch.
+    input_.set_poll_hook([this] { latch_mouse_press_types(); cursor_apply(true); });
     if (main_cursor_frames_.size() < 4) load_main_cur();   // sub_49B16
     if (main_cursor_frames_.size() < 4) {
         fprintf(stderr, "COMBAT: no MAIN.CUR cursor frames, using the system cursor\n");
@@ -43,16 +48,16 @@ bool CombatII::init_mouse() {
     }
     mouse_initialized_ = true;
     cursor_apply(false);                              // sub_49C05(0): initialise to frame 0
-    // Reflect pressed/scale/palette changes and quadrant switches from any wait loop.
-    input_.set_poll_hook([this] { cursor_apply(true); });
     video_.cursor_show(true);
     fprintf(stderr, "COMBAT: MAIN.CUR mouse cursor loaded (4 frames, hotspots 0/14)\n");
     return true;
 }
 
 void CombatII::shutdown_mouse() {
-    if (!mouse_initialized_) return;
+    // Clear the hook first: init_mouse installs the press latch before it can fail on MAIN.CUR,
+    // so the hook must not outlive this object even when mouse_initialized_ is false.
     input_.set_poll_hook({});
+    if (!mouse_initialized_) return;
     video_.cursor_reset();
     for (int& id : cursor_ids_) id = -1;
     mouse_initialized_ = false;
@@ -1497,7 +1502,13 @@ int CombatII::run(const std::string& scenario_param){
                         ft_n++, (now - ft_t0) / 1000.0, battle_time_,
                         cam_tile_x_, cam_fine_x_, cam_tile_y_, cam_fine_y_);
             }
-            bool manual_scroll = handle_scroll_input(timer_now_us());
+            // sub_4A483 (move destination) tests y<0x18 / y>0xB8 and accepts a left-drag move
+            // event (6); sub_5580F, sub_1F19C, sub_1F466 and sub_4CE1F use 0x14/0xB4 and type 1
+            // only (loc_559BE / loc_1F2B1 / loc_1F572 / loc_4CF07).
+            const bool pick_dest = (battle_move_phase_ == 1);   // inside sub_4A483
+            bool manual_scroll = handle_scroll_input(timer_now_us(), {},
+                                                     pick_dest ? 0x18 : 0x14,
+                                                     pick_dest ? 0xB8 : 0xB4, pick_dest);
             // loc_5589F draws through sub_454B3, which has no sub_5046B call (71729-71737); the
             // step here is the port's stand-in for scrolls the original consumes in its blocking
             // loops. sub_51211's zero-activation frame (loc_51437) also runs sub_4559F, so one
@@ -1518,7 +1529,10 @@ int CombatII::run(const std::string& scenario_param){
             // and presented as one sub_45577 frame inside handle_scroll_input. Nothing is drawn
             // when
             // no step happened (waiting for the period or a refused boundary).
-            const bool scrolled = handle_scroll_input(timer_now_us());
+            const bool pick_dest = (battle_move_phase_ == 1);   // inside sub_4A483
+            const bool scrolled = handle_scroll_input(timer_now_us(), {},
+                                                      pick_dest ? 0x18 : 0x14,
+                                                      pick_dest ? 0xB8 : 0xB4, pick_dest);
             if (frame_trace_ && scrolled) {
                 static double st_t0 = 0.0;
                 double now = timer_now_us();

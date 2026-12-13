@@ -243,8 +243,9 @@ bool CombatII::battle_move_input(int unit_index) {
     // Right press (3) or right-drag (7) -> -1, so sub_16834 runs sub_13B45 and returns to
     // destination select. The sub_16357 loop reads only sub_5D22E (mouse event ring) and never
     // calls getch_, so Esc does nothing in this phase (it is not a cancel); it is consumed only
-    // so it cannot leak into the port's quit handling.
-    if (right || (m.right_button && moved && battle_face_init_)) {
+    // so it cannot leak into the port's quit handling. A drag with both buttons held is move
+    // type 8 (loc_5D633 `add eax,5`), which loc_16567 does not treat as 7, so it does not cancel.
+    if (right || (mouse_move_type() == 7 && moved && battle_face_init_)) {
         if (battle_trace_) fprintf(stderr, "COMBAT: facing cancelled unit=%d\n", u.id);
         battle_move_cancel();
         battle_move_phase_ = 1;
