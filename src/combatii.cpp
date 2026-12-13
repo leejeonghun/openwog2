@@ -1324,7 +1324,10 @@ int CombatII::run(const std::string& scenario_param){
     std::string asc = game_path("NEWASCII.FNT"); if(!file_exists(asc.c_str())) asc=game_path("newascii.fnt");
     font_.load_hangul(han.c_str());
     font_.load_ascii(asc.c_str());
-    font_.set_text_mode(4, 0x1000, 0xFF);
+    // sub_55B59 (dasm 94585..94587): `mov edx,1100h; mov eax,4; call sub_5DB66`. Mode 4 splits
+    // the parameter into outline = low byte (0x00) and foreground = high byte (0x11), so every
+    // default string (sub_5E048 -> sub_5DD5B) draws with colour index 0x11.
+    font_.set_text_mode(4, 0x1100, 0xFF);
 
     // ---- Game timer init (sub_102B5 hook in sub_55B59 + PIT 0x6A4 / 4 in sound driver sub_5C665)
     // ----

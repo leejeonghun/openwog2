@@ -3610,7 +3610,9 @@ void CombatII::draw_text_wrapped(int x, int y, const std::string& text) {
     // Text length ends at NUL as in the original (`repne scasb` measures it, then loops that far).
     uint8_t* dest = video_.get_backbuffer();
     if (!dest) return;
-    font_.set_text_mode(4, 0x1000, 0xFF);
+    // sub_5DD5B (and its glyph renderer sub_5DBC6) never writes the text mode globals
+    // (dword_1275F8/1275FC/127604); only sub_5DB66 does. The caller keeps the mode set there, whose
+    // default from sub_55B59 is mode 4 with 0x1100 (foreground 0x11, outline 0x00).
     const int margin = x;
     int cx = x, cy = y;
     int line_x = x;   // x at which the current line started
@@ -3918,7 +3920,7 @@ void CombatII::draw_speaker_frame(int unit_index) {
     };
     put_digits(hx + 1, hy, 0x0000);
     put_digits(hx, hy, (uint16_t)(fcol << 8));
-    font_.set_text_mode(4, 0x1000, 0xFF);                 // restore the default mode for later text
+    font_.set_text_mode(4, 0x1100, 0xFF);                 // restore the sub_55B59 default for later text
 }
 
 // sub_13498 HP number only (no box), extracted from the tail of draw_speaker_frame.
@@ -3953,7 +3955,7 @@ void CombatII::draw_unit_hp_number(const CombatUnitPlacement& u) {
     };
     put_digits(hx + 1, hy, 0x0000);
     put_digits(hx, hy, (uint16_t)(fcol << 8));
-    font_.set_text_mode(4, 0x1000, 0xFF);
+    font_.set_text_mode(4, 0x1100, 0xFF);                 // sub_55B59 default
 }
 
 // sub_13546 (dasm 4957..5022): scan the visible window over CC998, re-check coordinates, then

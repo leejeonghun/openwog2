@@ -2195,6 +2195,9 @@ void CombatII::battle_dmg_45ccb_draw(int ti, int slot, bool small_font) {
             font_.draw_string(bb, SCREEN_W, SCREEN_H, sx0 + 1, y0, "miss");
             font_.set_text_mode(4, (uint16_t)(color << 8), 0xFF);
             font_.draw_string(bb, SCREEN_W, SCREEN_H, sx0, y0, "miss");
+            // Port-only fallback (the original always uses TEXT.CHR here): put the global text
+            // mode back to the sub_55B59 default so later strings keep their original colour.
+            font_.set_text_mode(4, 0x1100, 0xFF);
         }
         return;
     }
@@ -2215,6 +2218,8 @@ void CombatII::battle_dmg_45ccb_draw(int ti, int slot, bool small_font) {
             font_.draw_string(bb, SCREEN_W, SCREEN_H, x, y, one);
         }
     }
+    // Port-only fallback: restore the sub_55B59 default after the digits (see the "miss" branch).
+    if (!small_font && bb && font_.is_loaded()) font_.set_text_mode(4, 0x1100, 0xFF);
 }
 
 // 45BFB/45ED2 at the 28728 timing (after the handler's NSP driver): 45BFB writes the shared
@@ -14901,10 +14906,10 @@ void CombatII::render_battle_clock() {
     } else {
         uint8_t* dest = video_.get_backbuffer();
         if (dest && font_.is_loaded()) {
-            font_.set_text_mode(4, 0x1000, 0xFF);
+            font_.set_text_mode(4, 0x1100, 0xFF);   // sub_55B59 default (sub_45844 uses no text mode)
             font_.draw_string(dest, SCREEN_W, SCREEN_H, base_x - 0x15, base_y - 1, date);
             font_.draw_string(dest, SCREEN_W, SCREEN_H, base_x - 0x0F, base_y + 0x0A, hm);
-            font_.set_text_mode(4, 0x1000, 0xFF);
+            font_.set_text_mode(4, 0x1100, 0xFF);
         }
     }
     if (battle_trace_) {
