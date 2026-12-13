@@ -971,7 +971,8 @@ void CombatII::render_battle_viewer() {
     render_sprites();
 }
 
-bool CombatII::handle_scroll_input(double now_us, const std::function<void()>& draw_frame){
+bool CombatII::handle_scroll_input(double now_us, const std::function<void()>& draw_frame,
+                                   int outer_top, int outer_bottom, bool allow_left_drag){
     // Stepping of sub_4A32C (mouse edge) and sub_4A3FF (arrow keys): repeat `sub_1033B(3)`, one
     // direction step (0x10/0x18 into sub_10DA7/10E2F/10ED1/10F5C) and `sub_499E4`. The 10DA7
     // family stops once its accumulator reaches ecx (0x10 = 16px for Y, 0x18 = 24px for X), so one
@@ -1003,25 +1004,41 @@ bool CombatII::handle_scroll_input(double now_us, const std::function<void()>& d
         scroll_hold_x_ = 0; scroll_hold_y_ = 0;
         scroll_next_x_us_ = 0.0; scroll_next_y_us_ = 0.0;
         scroll_resid_x_ = 0.0; scroll_resid_y_ = 0.0; scroll_last_us_ = now_us;
+        scroll_mouse_x_ = input_.get_mouse_x();   // keep the move-event baseline current
+        scroll_mouse_y_ = input_.get_mouse_y();
         return false;
     }
+    // sub_4A3FF reads the extended scan codes 0x48/0x4B/0x4D/0x50 only; every other key is
+    // ignored there (its caller tests 0x76/0x56 separately for the V toggle).
     const uint8_t* keys=SDL_GetKeyboardState(nullptr);
     int key_x = 0, key_y = 0;
-    if(keys[SDL_SCANCODE_LEFT] || keys[SDL_SCANCODE_A]) key_x+=1;
-    if(keys[SDL_SCANCODE_RIGHT]|| keys[SDL_SCANCODE_D]) key_x-=1;
-    if(keys[SDL_SCANCODE_UP]   || keys[SDL_SCANCODE_W]) key_y+=1;
-    if(keys[SDL_SCANCODE_DOWN] || keys[SDL_SCANCODE_S]) key_y-=1;
+    if(keys[SDL_SCANCODE_LEFT]) key_x+=1;
+    if(keys[SDL_SCANCODE_RIGHT]) key_x-=1;
+    if(keys[SDL_SCANCODE_UP]) key_y+=1;
+    if(keys[SDL_SCANCODE_DOWN]) key_y-=1;
     if(key_x > 1) key_x = 1; if(key_x < -1) key_x = -1;
     if(key_y > 1) key_y = 1; if(key_y < -1) key_y = -1;
     int mx=input_.get_mouse_x(), my=input_.get_mouse_y();
+    // The outer band is tested in the mouse-move event branch only (sub_4A483 `cmp cx,1 / 6`,
+    // sub_5580F/sub_1F19C `cmp cx,1`), so a pointer that rests in the band does not start a new
+    // step. One step already moves the camera; the hold (inner band) continues it.
+    const bool m_moved = (scroll_mouse_x_ >= 0 && (mx != scroll_mouse_x_ || my != scroll_mouse_y_));
+    scroll_mouse_x_ = mx; scroll_mouse_y_ = my;
+    // Event type of that move: with no button it is type 1, with the left button held type 6 and
+    // with the right button type 7. sub_5580F (loc_559BE `cmp dx,1`) and sub_1F19C (loc_1F2B1)
+    // test type 1 only; sub_4A483 (loc_4A599) accepts 1 and 6. Type 7 never scrolls.
+    const bool btn_free = !input_.is_left_button() && !input_.is_right_button();
+    const bool drag_ok = allow_left_drag && input_.is_left_button() && !input_.is_right_button();
     int m_outer_x = 0, m_outer_y = 0, m_inner_x = 0, m_inner_y = 0;
-    if(mx>=0){
+    if(mx>=0 && m_moved && (btn_free || drag_ok)){
         // Outer band of the original (1F19C 22188-22210, 5580F 94415-94438):
-        // x<0x28 / x>0x118 / y<0x14 / y>0xB4.
+        // x<0x28 / x>0x118 / y<0x14 / y>0xB4 (sub_4A483: y<0x18 / y>0xB8).
         if(mx < 0x28) m_outer_x+=1;
         if(mx > 0x118) m_outer_x-=1;
-        if(my < 0x14) m_outer_y+=1;
-        if(my > 0xB4) m_outer_y-=1;
+        if(my < outer_top) m_outer_y+=1;
+        if(my > outer_bottom) m_outer_y-=1;
+    }
+    if(mx>=0){
         // Inner band of the original (4A32C: [y],8 / [y],0C0h / [x],16h / [x],12Ah).
         if(mx <= 0x16) m_inner_x+=1;
         if(mx >= 0x12A) m_inner_x-=1;

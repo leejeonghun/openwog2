@@ -1035,7 +1035,14 @@ private:
     // draw_frame: how to draw one sub-step frame (default: the whole battle viewer); callers with
     //   a different composite, such as deployment, pass their own (sub_45577 = sub_454B3 + present).
     // Returns true when the camera actually moved and at least one frame was drawn.
-    bool handle_scroll_input(double now_us, const std::function<void()>& draw_frame = {});
+    // outer_top/outer_bottom: Y bounds of the outer band. sub_5580F (94415-94438) and sub_1F19C
+    //   (22188-22210) test y<0x14 / y>0xB4; the deployment cell cursor sub_4A483 tests y<0x18 /
+    //   y>0xB8. The X bounds (0x28/0x118) and the inner band are the same in both.
+    // allow_left_drag: the two battle-loop callers test event type 1 only (no button down);
+    //   sub_4A483 also accepts type 6 (left button held + move).
+    bool handle_scroll_input(double now_us, const std::function<void()>& draw_frame = {},
+                             int outer_top = 0x14, int outer_bottom = 0xB4,
+                             bool allow_left_drag = false);
 
     // ---- Transition / IPC ----
     void do_transition(const std::string& cmd);
@@ -1087,6 +1094,10 @@ private:
     int scroll_hold_y_ = 0;               // Y hold direction: +1 up (4800h) / -1 down (5000h) / 0 none
     double scroll_next_x_us_ = 0.0;       // earliest time of the next X step
     double scroll_next_y_us_ = 0.0;       // earliest time of the next Y step
+    // Pointer position seen by the previous handle_scroll_input call. The original checks the
+    // outer band only on a mouse-move event (sub_4A483 types 1/6, sub_5580F/sub_1F19C type 1), so a
+    // pointer that rests in the band starts no new step (-1 = no previous sample).
+    int scroll_mouse_x_ = -1, scroll_mouse_y_ = -1;
     // Rest values of the original sub-tile camera offsets. While the battle screen is idle
     // dword_7001C (fineX) = 0Ch and dword_BA838 (fineY) = 0: sub_21BE8/sub_22D18/sub_2799A/
     // sub_35FC2 always restore `mov ecx,0Ch; mov word ptr dword_7001C,cx; mov word ptr
@@ -3113,6 +3124,12 @@ private:
     int  battle_deploy_pick_facing(int unit_index, int tx, int ty);   // sub_16357: facing arrow (-1 = cancel)
     int  battle_deploy_zone_at(int x, int y) const;                    // sub_13CBD
     void battle_deploy_prepare(CombatUnitPlacement& nu, const CombatUnitPlacement& edi);  // sub_551E5 copy/mounted form
+    // loc_5D615 (INT 33h callback): press event type from the shared last-press stamp
+    // (dword_123863). A press within 7 BIOS ticks of the previous one becomes 4 (left) / 5
+    // (right) and every battle loop ignores those; otherwise it is 2 / 3 and the stamp is set.
+    int  mouse_press_type(bool right);
+    uint32_t bios_tick_46c();                 // dword_755BD -> 0040:006C, 18.2065 Hz
+    uint32_t last_press_tick_ = 0;            // dword_123863
     bool battle_deploy_enabled_ = false;      // word dword_11209E
     uint8_t sce_deploy_facing_ = 0;           // dword_11209E+2 (SCE header +7): auto-placement facing; EDD76 for map kind 5
     std::vector<int16_t> sce_zone_grid_;      // E8F46+2 (raw SCE word - 1), stride = map_w_

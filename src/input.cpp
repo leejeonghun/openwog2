@@ -17,6 +17,7 @@ bool Input::init() {
 void Input::update() {
     mouse_.left_clicked = false;
     mouse_.right_clicked = false;
+    click_injected_ = false;
     last_key_pressed_ = SDLK_UNKNOWN;
     injected_key_ = SDLK_UNKNOWN;
     // G2_MOUSE_TRACE=1: trace mouse coordinates (motion is logged once per 60 events).

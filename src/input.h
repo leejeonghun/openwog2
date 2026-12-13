@@ -61,7 +61,12 @@ public:
     void test_inject_click(int x, int y) {
         mouse_.x = x; mouse_.y = y;
         mouse_.left_button = true; mouse_.left_clicked = true;
+        click_injected_ = true;
     }
+    // True when this frame's press came from test_inject_click. The original's press events all
+    // pass the loc_5D615 double-click filter; the script harness clicks several times inside the
+    // 7-tick window on purpose, so CombatII::mouse_press_type keeps type 2/3 for injected presses.
+    bool click_injected() const { return click_injected_; }
 
     // A blocking screen consumed one event. The original pops events through sub_5D22E
     // (mouse queue) and sub_61E7E + getch_ (BIOS key buffer), so the click or key that closed
@@ -89,6 +94,7 @@ private:
     MouseState mouse_ = {};
     bool initialized_ = false;
     bool quit_ = false;
+    bool click_injected_ = false;             // this frame's left press came from test_inject_click
     SDL_Keycode last_key_pressed_ = SDLK_UNKNOWN;
     SDL_Keycode injected_key_ = SDLK_UNKNOWN; // set by test_inject_key only; real keys never touch it
     // Level state for DOS-ISR style reads (dword_1A00F4). Keyed by SDL scancode,

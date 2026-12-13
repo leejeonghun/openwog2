@@ -83,6 +83,32 @@ constexpr uint8_t k754AE[0x70] = {
 inline int t754ae(int idx) { return (idx >= 0 && idx < (int)sizeof(k754AE)) ? (int)k754AE[idx] : 0; }
 }  // namespace
 
+// dword_755BD -> 0040:006C, the BIOS tick counter (18.2065 Hz). The original reads it when the
+// INT 33h callback builds a press event; the port derives the same 18.2065 Hz counter from its
+// monotonic clock so the 7-tick (0.384 s) window is unchanged.
+uint32_t CombatII::bios_tick_46c() {
+    return (uint32_t)(timer_now_us() * 18.2065 / 1e6);
+}
+
+// ---- loc_5D615: button press -> event type ----
+//   `mov eax,dword_755BD; mov eax,[eax]; sub eax,dword_123863; cmp eax,7; jnb` -> if the stamp is
+//   non-zero and the press is less than 7 ticks after it, the type becomes buttons+3 (left 4,
+//   right 5) and the stamp is cleared; otherwise the stamp is set and the type stays buttons+1
+//   (left 2, right 3). Left and right share one stamp, so a right press within 7 ticks of a left
+//   press is type 5 and is ignored. Every deploy loop tests only types 1/2/3/6/7, so 4 and 5 do
+//   nothing (sub_54C2C `cmp bx,2`, sub_4A483 `cmp cx,2`, sub_16357 `cmp dx,2 / 3 / 7`).
+int CombatII::mouse_press_type(bool right) {
+    // test-only: the script injects left presses on purpose (several inside 7 ticks)
+    if (!right && input_.click_injected()) return 2;
+    const uint32_t now = bios_tick_46c();
+    if (last_press_tick_ != 0 && (uint32_t)(now - last_press_tick_) < 7) {
+        last_press_tick_ = 0;
+        return right ? 5 : 4;
+    }
+    last_press_tick_ = now;
+    return right ? 3 : 2;
+}
+
 // ---- sub_4ED18: SCE zone grid ----
 // File offsets 0x196/0x198 = W/H, then W*H words from 0x19A. Each word is decremented into
 // E8F46+2; any result of 0 or 1 sets dword_11209E = 1.
@@ -134,9 +160,18 @@ void CombatII::battle_deploy_prepare(CombatUnitPlacement& nu, const CombatUnitPl
     nu.linked_class = -1;                                        // [77h] cleared -> no [[77h]+11h]
     nu.deploy_roster = true;
     nu.active = false;
+    // loc_5536B: `mov eax,[esi+5Fh]; sar eax,10h; call sub_1198D` -> [60h], then [56h]=0 and
+    // [64h]=0. Both the unformed jump and the formed fall-through reach this point, i.e. after
+    // the stored copy below, so that copy keeps the roster record's [56h]/[64h] (the original's
+    // second memcpy at loc_55265 runs first).
+    auto loc_5536b = [&]() {
+        nu.battle_gauge = 0;
+        nu.anim_frame = 0;
+        nu.slot_hint = battle_image_slot((int16_t)(uint16_t)nu.sprite_type);
+    };
     const bool formed = (edi.code_b != 0) || map_kind == 4;
     if (!formed) {                                               // jumps to loc_5536B
-        nu.slot_hint = battle_image_slot((int16_t)(uint16_t)nu.sprite_type);
+        loc_5536b();
         return;
     }
     auto stored = std::make_shared<CombatUnitPlacement>(nu);     // ecx = copy of esi
@@ -165,7 +200,7 @@ void CombatII::battle_deploy_prepare(CombatUnitPlacement& nu, const CombatUnitPl
         nu.stored_77->slot_hint = (mapped >= 0) ? battle_image_slot(mapped) : 0;
         nu.stored_77->slot_owned = mapped >= 0;
     }
-    nu.slot_hint = battle_image_slot((int16_t)(uint16_t)nu.sprite_type);   // loc_5536B
+    loc_5536b();                                                 // loc_5536B
     nu.hp = nu.max_hp; nu.hp_deficit = nu.max_hp_deficit;        // [48h]=[4Ch]
 }
 
@@ -216,25 +251,30 @@ bool CombatII::battle_deploy_pick_tile(int unit_index, int& rx, int& ry) {
         input_.update();
         if (input_.quit_requested()) { should_exit_ = true; return false; }
         const MouseState& m = input_.get_mouse();
-        if (input_.is_key_pressed(SDLK_ESCAPE) || m.right_clicked) return false;   // loc_4A7FF -> -1
-        if (m.left_clicked) {                                               // event 2: loc_4A702
+        // loc_4A7FF: 1Bh or type 3 -> -1. A right press the callback turned into a double click
+        // (type 5) falls through to the loop instead.
+        if (input_.is_key_pressed(SDLK_ESCAPE)) return false;
+        if (m.right_clicked && mouse_press_type(true) == 3) return false;
+        if (m.left_clicked && mouse_press_type(false) == 2) {               // event 2: loc_4A702
             rx = tile_x(m.x);
             ry = tile_y(m.y);
             return true;
         }
-        const bool moved = (m.x != last_mx || m.y != last_my);
+        // Move event (type 1) or left drag (type 6) recompute the cell; a right drag is type 7 and
+        // sub_4A483 leaves the cursor alone for it.
+        const bool moved = (m.x != last_mx || m.y != last_my) && !m.right_button;
         last_mx = m.x; last_my = m.y;
         // sub_45577: compose (sub_454B3) + cursor + present; the deploy screen adds the cell
-        // marker.
+        // marker. sub_4A483 tests the outer band with y<0x18 / y>0xB8 (not 0x14/0xB4).
         const bool scrolled = handle_scroll_input(timer_now_us(), [&] {   // sub_4A32C / sub_4A3FF
             render_battle_frame();
             if (marker_on) battle_draw_tile_marker(cx, cy);
             video_.present();
-        });
+        }, 0x18, 0xB8, true);   // sub_4A483 also scrolls on type 6 (left button held + move)
         if (moved || scrolled) {
             const uint8_t* ks = SDL_GetKeyboardState(nullptr);
-            const bool key_dir = ks[SDL_SCANCODE_LEFT] || ks[SDL_SCANCODE_RIGHT] || ks[SDL_SCANCODE_UP] || ks[SDL_SCANCODE_DOWN] ||
-                                 ks[SDL_SCANCODE_A] || ks[SDL_SCANCODE_D] || ks[SDL_SCANCODE_W] || ks[SDL_SCANCODE_S];
+            const bool key_dir = ks[SDL_SCANCODE_LEFT] || ks[SDL_SCANCODE_RIGHT] ||
+                                 ks[SDL_SCANCODE_UP] || ks[SDL_SCANCODE_DOWN];   // 4A3FF: arrows only
             int nx = tile_x(m.x), ny = tile_y(m.y);
             if (nx < 2) nx = 2; else if (nx > w - 3) nx = w - 3;            // cmp si,2 / cmp ax,[BA844]-3
             if (ny < 2) ny = 2; else if (ny > h - 3) ny = h - 3;
@@ -305,12 +345,24 @@ int CombatII::battle_deploy_pick_facing(int unit_index, int tx, int ty) {
         const int cmx = std::min(std::max(m.x, box.x0), box.x1);
         const int cmy = std::min(std::max(m.y, box.y0), box.y1);
         const bool moved = (cmx != last_cx || cmy != last_cy);
-        if (m.right_clicked || (m.right_button && moved && last_cx != -100000)) { result = -1; break; }   // event 3 / 7
-        if (m.left_clicked) {                                               // event 2: loc_16586 -> `mov eax,[var_4]`
-            // The original returns var_4 without recomputing it (loc_165AF); var_4 was set by
-            // the last event 1/6 pass. A move in the same frame arrives as event 1 before the
-            // click in the original, so apply that position once here.
-            if (moved || recompute) facing = face_of(cmx, cmy);
+        // loc_16567 tests the popped event: type 3 (right press) and type 7 (right drag) return
+        // -1, type 2 (left press) and type 6 (left drag) return var_4 (the facing of the last
+        // type 1/6 pass), and types 4/5 (double click) loop again.
+        if (m.right_clicked) {
+            if (mouse_press_type(true) == 3) { result = -1; break; }
+        } else if (m.right_button && moved && last_cx != -100000) {          // event 7
+            result = -1; break;
+        } else if (m.left_clicked) {                                        // event 2: loc_16586
+            if (mouse_press_type(false) == 2) {
+                // The original returns var_4 without recomputing it (loc_165AF); var_4 was set by
+                // the last event 1/6 pass. A move in the same frame arrives as event 1 before the
+                // click in the original, so apply that position once here.
+                if (moved || recompute) facing = face_of(cmx, cmy);
+                result = facing;
+                break;
+            }
+        } else if (m.left_button && moved && last_cx != -100000) {           // event 6
+            facing = face_of(cmx, cmy);
             result = facing;
             break;
         }
@@ -397,8 +449,19 @@ bool CombatII::battle_deploy_551e5(size_t ri, std::vector<int>& slot) {
     }
     battle_deploy_active_ = false;                               // loc_554CE: sub_44D67(0)
     if (!placed && edi.battle_gauge != 0x80) {
-        // Nothing placed -> discard the copy (sub_119B6 / sub_1134A)
-        units_[(size_t)cur].active = false;
+        // Nothing placed -> discard the copy (loc_554CE): when [77h] exists and [5Ch] <= 6,
+        // sub_119B6([77h]+60h) releases the stored slot, then sub_1134A([77h]) frees the record;
+        // after that sub_119B6([esi+60h]) releases the copy's slot and sub_1134A(esi) frees it.
+        auto& cu = units_[(size_t)cur];
+        if (cu.stored_77) {
+            if (cu.code_b <= 6 && cu.stored_77->slot_owned) {   // `cmp byte [esi+5Ch],6 ; ja`
+                battle_image_slot_release(cu.stored_77->slot_hint);
+                cu.stored_77->slot_owned = false;
+            }
+            cu.stored_77.reset();                                // sub_1134A([77h])
+        }
+        battle_image_slot_release(cu.slot_hint);                 // sub_119B6([esi+60h])
+        cu.active = false;                                       // sub_1134A(esi)
     }
     return placed;
 }
@@ -652,9 +715,11 @@ int CombatII::battle_deploy_list(const std::vector<size_t>& party, std::vector<i
             else if (input_.is_key_pressed(SDLK_DOWN)) type = 0x5000;
             else if (input_.is_key_pressed(SDLK_ESCAPE)) type = 0x1B;
             else type = 0x7FFF;                                       // any other key: si=0, ignored
-        } else if (m.right_clicked) type = 3;
-        else if (m.left_clicked) type = 2;
-        else if (m.x != last_mx || m.y != last_my) type = 1;
+        } else if (m.right_clicked) type = mouse_press_type(true);
+        else if (m.left_clicked) type = mouse_press_type(false);
+        // Move events carry the button state: 1 none, 6 left held, 7 right held (loc_5D633).
+        else if (m.x != last_mx || m.y != last_my)
+            type = m.right_button ? 7 : (m.left_button ? 6 : 1);
         last_mx = m.x; last_my = m.y;
         return type != 0;
     };
