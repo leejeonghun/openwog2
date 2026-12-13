@@ -4186,15 +4186,16 @@ void CombatII::show_dialogue_line(const std::string& text, int portrait_id,
 }
 
 void CombatII::show_portrait(int portrait_id, int x, int y){
-    // Exact port of the coordinate math in sub_48132 (dasm 75455). The dialogue path (sub_482A5)
-    // passes ecx (camera word pair) = 0, bypassing the sub_10031 scroll correction, and calls with
-    // bx=0, so it goes loc_4824E -> loc_48277:
-    //   loc_4824E: X = anchor_x - width/2
-    //     `mov eax,[esp+0Ah]` reads the low dword (= h<<16 | w) of the adjacent var_14(h)/var_10(w)
-    //     stack slots and `sar 11h` gives width/2 (this path when ebx=0).
-    //   loc_48277: Y = anchor_y - height
-    //     `mov eax,[esp+1Ch+var_18+2]` reads the high word of var_18(h); `sar 11h` gives height.
-    // So x is the horizontal centre and y is the bottom anchor (verified at dasm 87167..87197).
+    // Port of sub_48132 (dasm 75455): eax = x, edx = y, bx = portrait id, ecx = camera word pair.
+    // All four callers (12718, 75722, 75986, 92908) put the portrait id in bx and set ecx=0 with
+    // `xor ecx,ecx` right before the call.
+    // The `mov ebx,[var_C]; call sub_10031; test bx,bx` test reads the ecx argument (camera pair),
+    // not bx (the id). With ecx == 0 the `jnz loc_4824E` is not taken and the fall-through block
+    // runs:
+    //   X = anchor_x - width/2  (`mov eax,[esp+0Ah]; sar 11h`)
+    //   Y = anchor_y - height   (`mov edx,[var_14]; sub esi,edx`)
+    // loc_4824E/loc_48277 are the ecx != 0 camera-correction paths (add 3Ch / subtract, clamp), so
+    // these callers never take them. x is the horizontal centre and y the bottom anchor.
     uint16_t w=0,h=0;
     std::vector<uint8_t> rle;
     std::string path = game_path("PORTRAIT.SYF");

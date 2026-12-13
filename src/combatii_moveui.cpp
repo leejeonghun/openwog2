@@ -136,7 +136,13 @@ bool CombatII::battle_move_input(int unit_index) {
     CombatUnitPlacement& u = units_[(size_t)unit_index];
     const MouseState& m = input_.get_mouse();
     const bool esc = input_.is_key_pressed(SDLK_ESCAPE);
-    const bool left = input_.was_left_clicked();
+    // loc_5D615: a press less than 7 BIOS ticks after the previous press becomes type 4 (left)
+    // or 5 (right). sub_4A483 (destination) confirms only on type 2 (`loc_4A599 cmp cx,2`) and
+    // cancels only on Esc or type 3 (`loc_4A7EB cmp dx,3`). sub_16357 (facing) handles type
+    // 2/3/7 at loc_16567 and recomputes on drag type 6. Types 4/5 fall through both loops, so a
+    // double click is ignored.
+    const bool left = m.left_clicked && mouse_press_type(false) == 2;
+    const bool right = m.right_clicked && mouse_press_type(true) == 3;
     const int w = (int)map_w_, h = (int)map_h_;
 
     // Screen -> tile (sub_109A3 / sub_109CE): X uses `idiv` (truncate toward zero), Y uses
@@ -159,7 +165,7 @@ bool CombatII::battle_move_input(int unit_index) {
         battle_hud_panel_relocate(mx, my);
         // sub_4A483: Esc or right click -> -1, so sub_16834 returns -1 and control goes back
         // to the ring.
-        if (esc || m.right_clicked) {
+        if (esc || right) {
             if (battle_trace_) fprintf(stderr, "COMBAT: move cancelled unit=%d\n", u.id);
             battle_move_cancel();
             battle_ring_return(unit_index);
@@ -238,7 +244,7 @@ bool CombatII::battle_move_input(int unit_index) {
     // destination select. The sub_16357 loop reads only sub_5D22E (mouse event ring) and never
     // calls getch_, so Esc does nothing in this phase (it is not a cancel); it is consumed only
     // so it cannot leak into the port's quit handling.
-    if (m.right_clicked || (m.right_button && moved && battle_face_init_)) {
+    if (right || (m.right_button && moved && battle_face_init_)) {
         if (battle_trace_) fprintf(stderr, "COMBAT: facing cancelled unit=%d\n", u.id);
         battle_move_cancel();
         battle_move_phase_ = 1;

@@ -196,7 +196,12 @@ void CombatII::battle_deploy_prepare(CombatUnitPlacement& nu, const CombatUnitPl
         form = t754ae((int)edi.code_b * 2 + (map_kind - 3) * 6);
     }
     battle_form_17e6d(nu, form);                               // sub_17E6D
-    if (nu.stored_77) {                                        // loc_55351: [77h][60h] = sub_1198D(sub_11B77)
+    // loc_55351: [77h][60h] = sub_11B77(copy). sub_11B77 reads the copy's own [5Ch] form
+    // (0..4 -> word_706D4, 5/6 -> word_70896, >6 -> returns 0 without loading a slot) and the
+    // stored record's [61h] sprite type, adds 0x1F4 and calls sub_1198D on that mapped type. The
+    // stored slot is therefore the sub_1198D result for the mapped type, not sub_1198D of the
+    // sub_11B77 return value.
+    if (nu.stored_77) {
         const int mapped = battle_rider_image_type(nu);
         nu.stored_77->slot_hint = (mapped >= 0) ? battle_image_slot(mapped) : 0;
         nu.stored_77->slot_owned = mapped >= 0;
@@ -298,8 +303,9 @@ bool CombatII::battle_deploy_pick_tile(int unit_index, int& rx, int& ry) {
 // ---- sub_16357: facing select ----
 //   Keeps the cell marker (sized by the facing-specific D66A8 footprint) and draws the
 //   MOVE.CUR arrow (facing*2 + blink) at the mouse, confined to the (X-10..X+34, Y-10..Y+26)
-//   box. sub_1033B(1Eh) toggles the blink. Left press = facing (0 south, 1 west, 2 north,
-//   3 east); right press or right-drag = -1. The keyboard is not read.
+//   box. sub_1033B(1Eh) toggles the blink. A left press confirms the facing (0 south,
+//   1 west, 2 north, 3 east); a left drag only recomputes the arrow. A right press or
+//   right-drag returns -1. The keyboard is not read.
 int CombatII::battle_deploy_pick_facing(int unit_index, int tx, int ty) {
     CombatUnitPlacement& u = units_[(size_t)unit_index];
     load_move_cursor();
@@ -350,9 +356,10 @@ int CombatII::battle_deploy_pick_facing(int unit_index, int tx, int ty) {
         const int cmx = std::min(std::max(m.x, box.x0), box.x1);
         const int cmy = std::min(std::max(m.y, box.y0), box.y1);
         const bool moved = (cmx != last_cx || cmy != last_cy);
-        // loc_16567 tests the popped event: type 3 (right press) and type 7 (right drag) return
-        // -1, type 2 (left press) and type 6 (left drag) return var_4 (the facing of the last
-        // type 1/6 pass), and types 4/5 (double click) loop again.
+        // loc_16567 dispatch: type 3 (right press) and type 7 (right drag) jump to loc_16586
+        // and return -1; only type 2 (left press) returns var_4 there. Types 1/6 go to
+        // loc_1642C, where 1 and 6 recompute var_4 and 4/5 only loop, so a left drag (6) never
+        // confirms the facing.
         if (m.right_clicked) {
             if (mouse_press_type(true) == 3) { result = -1; break; }
         } else if (m.right_button && moved && last_cx != -100000) {          // event 7
@@ -366,10 +373,10 @@ int CombatII::battle_deploy_pick_facing(int unit_index, int tx, int ty) {
                 result = facing;
                 break;
             }
-        } else if (m.left_button && moved && last_cx != -100000) {           // event 6
+        } else if (m.left_button && moved) {                                 // event 6: recompute, keep looping
+            // loc_1642C/loc_16440: a left drag enters the same recompute block as event 1 and
+            // only updates var_4. It does not confirm; only event 2 returns var_4 (loc_165AF).
             facing = face_of(cmx, cmy);
-            result = facing;
-            break;
         }
         if (game_timer_poll()) { blink ^= 1; recompute = true; }            // sub_10364: toggle blink and inject a fake event 1
         if (moved) recompute = true;                                        // event 1/6
