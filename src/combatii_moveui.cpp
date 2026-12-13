@@ -485,10 +485,12 @@ void CombatII::battle_draw_tile_marker(int tx, int ty, int tw, int th) {
     if (!sel_corner_tried_) load_main_cur();
     const int sx = (tx - cam_tile_x_) * TOWN_TILE_W + cam_fine_x_ + TILE_ANCHOR_X; // sub_10971
     const int sy = (ty - cam_tile_y_) * TOWN_TILE_H + cam_fine_y_ + TILE_ANCHOR_Y; // sub_10988
-    int x2 = sx + tw, y2 = sy + th;
+    // sub_49EEE: x1 = X-1, x2 = X+width, y2 = Y+0x10 (fixed), y1 = Y+0xF-height. The footprint
+    // rows stack upward (sub_165C2/sub_11E04), so a taller marker grows up from the fixed bottom.
+    int x2 = sx + tw, y2 = sy + 0x10;
     if (x2 > 0x130) x2 = 0x130;   // sub_49EEE: cmp FB1CE+2,130h
     if (y2 > 0xC3) y2 = 0xC3;     // cmp FB1C4,0C3h
-    int x1 = sx - 1, y1 = sy - 1; // dec edx/dec eax
+    int x1 = sx - 1, y1 = sy + 0xF - th; // dec ebx / sub edx,ebx ; add edx,0Fh
     if (x1 < 0x10) x1 = 0x10;     // cmp dx,10h
     if (y1 < 4) y1 = 4;           // cmp FB1C8+2,4
     // sub_49CB1: the colour is the top byte of dword_75021 and cycles ((colour-8)%3)+9 after each

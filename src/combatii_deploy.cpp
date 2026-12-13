@@ -43,11 +43,12 @@
 //     (dword_11209E+2). No zone or sub_165C2 check.
 //
 // Deviations:
-//   - sub_455BD (HUD panel relocate) and sub_49C05 (cursor shape) are skipped: the port uses the
-//     SDL hardware cursor, so the software cursor (sub_5D41E/5D570) and the INT 33h AX=7/8 mouse
-//     trap are replaced by g2move::confine_box. The two sub_44C75 load-bar ticks of sub_55518 are
-//     drawn with battle_g2msg_progress_tick(); the two calls inside sub_55B59's VSP loading are
-//     drawn at the VSP stage of load_scenario().
+//   - sub_49C05 (cursor shape) is skipped: the port uses the SDL hardware cursor, so the software
+//     cursor (sub_5D41E/5D570) and the INT 33h AX=7/8 mouse trap are replaced by
+//     g2move::confine_box. sub_455BD (HUD panel relocate) is called on every move event of
+//     battle_deploy_pick_tile, as in the sub_4A483 loop (loc_4A6E7). The two sub_44C75 load-bar
+//     ticks of sub_55518 are drawn with battle_g2msg_progress_tick(); the two calls inside
+//     sub_55B59's VSP loading are drawn at the VSP stage of load_scenario().
 //   - Cell background save/restore (sub_545AA/54603) snapshots the 27x27 backbuffer right
 //     after the battle screen is drawn and restores it.
 //   - sub_48083's internal wait (sub_499EF(5Ah)) is performed by the caller through
@@ -283,6 +284,10 @@ bool CombatII::battle_deploy_pick_tile(int unit_index, int& rx, int& ry) {
             // valid cell. Arrow-key scrolling (sub_4A3FF) only recomputes the cell and keeps the
             // marker state.
             if (moved || !key_dir) marker_on = valid(cx, cy);
+            // loc_4A6E7: sub_455BD runs only on a move event (type 1/6); a hit moves the HUD panel
+            // to another slot and loc_4A760 redraws through sub_45559. The port redraws the whole
+            // frame at the top of the loop, so the new slot is picked up there.
+            if (moved) battle_hud_panel_relocate(m.x, m.y);
             dirty = true;
         } else {
             SDL_Delay(1);
