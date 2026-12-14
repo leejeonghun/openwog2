@@ -6205,7 +6205,7 @@ void CombatII::render_player_move_overlay() {
     // 24x16 tile marker (sub_49E4E dl=5 -> sub_49EEE) on the clamped mouse tile (loc_4A765:
     // 2..W-3 / 2..H-3) on every iteration, with no validity test. Only the ecx = 1 branch
     // (deploy / move destination, loc_4A620..loc_4A6D7) checks sub_13CBD and the occupant.
-    // sub_4A815 draws its own 1x1 confirm frame below.
+    // sub_4A815 below draws the same 24x16 marker, fixed at its stored tile.
     if (battle_target_cursor_4a483()) {
         const int mmx = input_.get_mouse_x(), mmy = input_.get_mouse_y();
         if (mmx >= 0 && mmy >= 0) {
@@ -6220,16 +6220,14 @@ void CombatII::render_player_move_overlay() {
     }
     if (battle_magic_confirm_) {
         // sub_4A815 cursor: the selected area centre, or the caster for a
-        // confirmation-only handler. The confirm loop draws a 1x1 frame.
+        // confirmation-only handler. The routine draws one frame with 44D67(1) + 45559,
+        // clears the shading with 44D67(0), runs 4A321 (marker off) and 49E4E, then each
+        // loop iteration draws that marker with 49EEE at the stored tile. edx survives
+        // 44D67, 45559 and 4A321, so 49E4E still sees dl = 5 and the size is the fixed
+        // 24x16 tile, not the unit footprint.
         const int tx = battle_magic_confirm_tx_ >= 0 ? battle_magic_confirm_tx_ : (int)(int8_t)u.x;
         const int ty = battle_magic_confirm_ty_ >= 0 ? battle_magic_confirm_ty_ : (int)(int8_t)u.y;
-        const int x0 = (tx - cam_tile_x_) * TOWN_TILE_W + cam_fine_x_ + TILE_ANCHOR_X;
-        const int y0 = (ty - cam_tile_y_) * TOWN_TILE_H + cam_fine_y_ + TILE_ANCHOR_Y;
-        auto put = [&](int x, int y) {
-            if (x >= 0 && x < SCREEN_W && y >= 0 && y < SCREEN_H) bb[y * SCREEN_W + x] = 0x0F;
-        };
-        for (int x = x0; x < x0 + TOWN_TILE_W; ++x) { put(x, y0); put(x, y0 + TOWN_TILE_H - 1); }
-        for (int y = y0; y < y0 + TOWN_TILE_H; ++y) { put(x0, y); put(x0 + TOWN_TILE_W - 1, y); }
+        battle_draw_tile_marker(tx, ty);
     }
     // render_player_move_range() draws the move range behind the base tiles and in front
     // of the units (sub_454B3 order). The original has no radius-3 dot fallback: the ring
