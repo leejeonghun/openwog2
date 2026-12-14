@@ -2082,6 +2082,15 @@ private:
     //   loop); the three 4D674 sites pass the unit's sprite centre instead (4D582's
     //   pixel offsets on the plain unit tile): 83210 entry, 83284 loc_4D7EA, 83407 loc_4D98E.
     bool battle_hud_panel_relocate(int x, int y);
+    // sub_4A483 loop tail (loc_4A6E7): sub_455BD runs on every event except confirm (2) and
+    // cancel (3/1Bh). The port has no event queue there, so the target cursors call it when
+    // the pointer moved since the last call.
+    int battle_cursor_mouse_x_ = -1;
+    int battle_cursor_mouse_y_ = -1;
+    // True while sub_4A483 (ecx = 0) waits for a target tile of a magic, weapon-special or
+    // item handler. The ring menus that run before the handler fixed R/si/dx are excluded,
+    // as is the sub_4A815 confirm loop.
+    bool battle_target_cursor_4a483() const;
     bool battle_gauge_visible_ = true;   // word_7500E equivalent (0 only during the sub_45A41/45ACF animations, 1 afterwards)
     void ellipse_solid_span(int x, int y, int w, uint8_t color); // sub_5EC44 equivalent
     void render_tp_gauge();              // sub_45686: TP gauge disc (F042F != 1)

@@ -5038,6 +5038,18 @@ int CombatII::battle_turn_scheduler() {
 // click = move (13/4D98E), A = attack (0), M = magic (6), I = item (7), W = wait (8),
 // G = guard (10), D = defend 40 (9), F = defend 60 (12), N = info (11), V = weapon
 // (1..5), Esc = cancel. Returning true means Esc was consumed, so the module does not exit.
+// sub_4A483 with ecx = 0 is the target cursor of the magic (28982/28B24/28C8A/2B031),
+// weapon-special (2E25B/2EB61/308EE/356DB/39A49) and item (3B614/3B7CE/3BFAC/3C7D1)
+// handlers. Arm it only after the handler fixed its R / si / dx: the ring menus that run
+// before that (4C72A, 4CAA3, 4CDBD) keep the same select flags with pending values of -1.
+bool CombatII::battle_target_cursor_4a483() const {
+    if (battle_magic_confirm_) return false;   // sub_4A815: no scroll, marker or 455BD
+    if (battle_weapon_pending_si_ >= 0) return true;
+    if (battle_magic_select_ && battle_magic_pending_r_ >= 0) return true;
+    if (battle_item_select_ && battle_item_pending_dx_ >= 0) return true;
+    return false;
+}
+
 bool CombatII::battle_player_input() {
     // sub_5580F runs every battle-viewer iteration and calls 19D53 itself; its left-click
     // branch checks no state (only the right-click cycle tests 19FA3()==1). A ring opened
@@ -5605,8 +5617,11 @@ bool CombatII::battle_player_input() {
     // Right click is also a ring cancel (-1) (sub_4BA7F: 3/0x1B -> 0xFFFFFFFF) -> free wait,
     // with time still stopped. The 4A483 target cursor is cancelled the same way
     // (right click/Esc); the original also closes the cursor and returns to the ring.
+    // sub_4A483 cancels only on Esc (1Bh) or event type 3 (`loc_4A7EB cmp dx,3`); a right
+    // press inside the 7-tick window is type 5 and keeps the cursor running.
     if (battle_weapon_pending_si_ >= 0 &&
-        (input_.get_mouse().right_clicked || input_.is_key_pressed(SDLK_ESCAPE))) {
+        ((input_.get_mouse().right_clicked && mouse_press_type(true) == 3) ||
+         input_.is_key_pressed(SDLK_ESCAPE))) {
         if (battle_trace_) fprintf(stderr, "COMBAT: weapon cursor cancelled unit=%d\n", u.id);
         battle_weapon_pending_si_ = -1;
         battle_weapon_pending_kind_ = 0;
@@ -5619,7 +5634,8 @@ bool CombatII::battle_player_input() {
     // centre selection returns to the ring without spending MP/TP. The 4A815 confirm
     // state above handles its own cancel path.
     if (battle_magic_select_ && !battle_magic_confirm_ &&
-        battle_magic_pending_r_ >= 0 && input_.get_mouse().right_clicked) {
+        battle_magic_pending_r_ >= 0 && input_.get_mouse().right_clicked &&
+        mouse_press_type(true) == 3) {
         if (battle_trace_) fprintf(stderr, "COMBAT: 4A483 right-cancel unit=%d R=%d\n",
                                     u.id, battle_magic_pending_r_);
         battle_magic_select_ = false;
@@ -5627,6 +5643,20 @@ bool CombatII::battle_player_input() {
         battle_magic_aim_ = MagicAimMode::None;
         back_to_ring();
         return true;
+    }
+    // sub_4A483 loop tail (loc_4A6E7): sub_455BD runs only in the move-event branch
+    // (loc_4A5CA, event type 1 or 6) with the live mouse position, so the HUD panel hops away
+    // from the target cursor. Arrow keys (loc_4A73B -> loc_4A765), the v/V display and a right
+    // drag (type 7 -> loc_4A765) skip it. No event queue exists here, so a pointer move is the
+    // trigger and mouse_move_type() gives the type.
+    if (battle_target_cursor_4a483()) {
+        const int mt = mouse_move_type();
+        const int hmx = input_.get_mouse_x(), hmy = input_.get_mouse_y();
+        if ((mt == 1 || mt == 6) &&
+            (hmx != battle_cursor_mouse_x_ || hmy != battle_cursor_mouse_y_)) {
+            battle_cursor_mouse_x_ = hmx; battle_cursor_mouse_y_ = hmy;
+            battle_hud_panel_relocate(hmx, hmy);
+        }
     }
     {
         const MouseState& mst = input_.get_mouse();
@@ -5642,9 +5672,12 @@ bool CombatII::battle_player_input() {
     // while a caster-only confirm returns to the ring.
     if (battle_magic_confirm_) {
         const MouseState& cm = input_.get_mouse();
-        const bool ok = input_.was_left_clicked() || input_.is_key_pressed(SDLK_RETURN) ||
-                        input_.is_key_pressed(SDLK_KP_ENTER);
-        const bool cancel = input_.is_key_pressed(SDLK_ESCAPE) || cm.right_clicked;
+        // sub_4A815 (loc_4A890): confirm on 0Dh (Enter) or event type 2, cancel on 1Bh or
+        // type 3. A double click (type 4/5) is neither and keeps the confirm loop.
+        const bool ok = (input_.was_left_clicked() && mouse_press_type(false) == 2) ||
+                        input_.is_key_pressed(SDLK_RETURN) || input_.is_key_pressed(SDLK_KP_ENTER);
+        const bool cancel = input_.is_key_pressed(SDLK_ESCAPE) ||
+                            (cm.right_clicked && mouse_press_type(true) == 3);
         if (!ok && !cancel) return true;
         const int r = battle_magic_pending_r_;
         const MagicAimMode aim = battle_magic_aim_;
@@ -5761,8 +5794,9 @@ bool CombatII::battle_player_input() {
         const int ty = cam_tile_y_ + (my - cam_fine_y_ - TILE_ANCHOR_Y) / TOWN_TILE_H;
         if (tx < 0 || ty < 0 || tx >= (int)map_w_ || ty >= (int)map_h_) return false;
         // 4A483 target cursor of a weapon special: when the picked tile is valid, that unit
-        // becomes the target and the attack runs.
+        // becomes the target and the attack runs. loc_4A599 confirms only on event type 2.
         if (battle_weapon_pending_si_ >= 0) {
+            if (mouse_press_type(false) != 2) return false;   // double click (4/5): keep cursor
             const int si = battle_weapon_pending_si_;
             const int kind = battle_weapon_pending_kind_;
             battle_pick_tx_ = tx;
@@ -5787,6 +5821,7 @@ bool CombatII::battle_player_input() {
         // that opens 4A815 for 28B24/28C8A/2B031.
         if (battle_magic_select_) {
             if (battle_magic_pending_r_ < 0) return false; // ignore a click before R is fixed
+            if (mouse_press_type(false) != 2) return false;   // loc_4A599: type 2 only
             const int rc = battle_magic_pending_r_;
             const MagicAimMode aim = battle_magic_aim_mode(rc);
             if (aim == MagicAimMode::AreaCenter) {
@@ -5838,6 +5873,7 @@ bool CombatII::battle_player_input() {
         // Item target selection (only warp dx=0 uses a target).
         if (battle_item_select_) {
             if (battle_item_pending_dx_ < 0) return false; // waiting for an item number
+            if (mouse_press_type(false) != 2) return false;   // loc_4A599: type 2 only
             const int dx = battle_item_pending_dx_;
             battle_item_select_ = false;
             battle_item_pending_dx_ = -1;
@@ -6164,6 +6200,23 @@ void CombatII::render_player_move_overlay() {
                 box(hx, hy, 1, 1, 0x0F);
         }
         return;
+    }
+    // sub_4A483 with ecx = 0 (magic / weapon special / item target cursor): the loop paints the
+    // 24x16 tile marker (sub_49E4E dl=5 -> sub_49EEE) on the clamped mouse tile (loc_4A765:
+    // 2..W-3 / 2..H-3) on every iteration, with no validity test. Only the ecx = 1 branch
+    // (deploy / move destination, loc_4A620..loc_4A6D7) checks sub_13CBD and the occupant.
+    // sub_4A815 draws its own 1x1 confirm frame below.
+    if (battle_target_cursor_4a483()) {
+        const int mmx = input_.get_mouse_x(), mmy = input_.get_mouse_y();
+        if (mmx >= 0 && mmy >= 0) {
+            int tx = cam_tile_x_ + (mmx - cam_fine_x_ - TILE_ANCHOR_X) / TOWN_TILE_W;              // sub_109A3
+            const int dy = mmy - cam_fine_y_ - TILE_ANCHOR_Y;                                      // sub_109CE: sar 4
+            int ty = cam_tile_y_ + (dy >= 0 ? dy / TOWN_TILE_H : -((-dy + TOWN_TILE_H - 1) / TOWN_TILE_H));
+            if (tx < 2) tx = 2; else if (tx > (int)map_w_ - 3) tx = (int)map_w_ - 3;
+            if (ty < 2) ty = 2; else if (ty > (int)map_h_ - 3) ty = (int)map_h_ - 3;
+            if (tx >= 0 && ty >= 0 && tx < (int)map_w_ && ty < (int)map_h_)
+                battle_draw_tile_marker(tx, ty);
+        }
     }
     if (battle_magic_confirm_) {
         // sub_4A815 cursor: the selected area centre, or the caster for a

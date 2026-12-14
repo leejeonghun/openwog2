@@ -989,6 +989,12 @@ bool CombatII::handle_scroll_input(double now_us, const std::function<void()>& d
     // no inner band. The port takes discrete per-axis tile steps at the same 3/kTimerHz period.
     // Manual scroll exists only in free wait (5580F), move target (4A483), attack target
     // (1F19C/1F466) and AI target (4CE1F); ring input (4BA7F) and facing (16357) never call it.
+    // sub_4A483 is also the target cursor of the magic (28982/28B24/28C8A/2B031), weapon
+    // special (2E25B/2EB61/308EE/356DB/39A49) and item (3B614/3B7CE/3BFAC/3C7D1) handlers:
+    // its move-event branch (loc_4A5CA) scrolls through sub_4A32C with the outer band
+    // y<0x18 / y>0xB8, and the arrow keys go through sub_4A3FF (loc_4A73B). sub_4A815 has no
+    // scroll in the original, so the confirm cursor stays excluded.
+    const bool target_4a483 = battle_target_cursor_4a483();
     bool scroll_allowed = false;
     if (battle_state_ != 1) {
         scroll_allowed = true; // outside the player's turn (pre-battle, cutscene, AI turn)
@@ -998,6 +1004,8 @@ bool CombatII::handle_scroll_input(double now_us, const std::function<void()>& d
         scroll_allowed = true; // choosing a destination
     } else if (battle_atk_phase_ != 0) {
         scroll_allowed = true; // choosing an attack target
+    } else if (target_4a483) {
+        scroll_allowed = true; // 4A483 target cursor (magic / weapon special / item)
     } else if (ring_subkind_ == SubRingKind::AITarget && ring_sub_open_) {
         scroll_allowed = true; // choosing an AI target
     } else {
@@ -1505,7 +1513,10 @@ int CombatII::run(const std::string& scenario_param){
             // sub_4A483 (move destination) tests y<0x18 / y>0xB8 and accepts a left-drag move
             // event (6); sub_5580F, sub_1F19C, sub_1F466 and sub_4CE1F use 0x14/0xB4 and type 1
             // only (loc_559BE / loc_1F2B1 / loc_1F572 / loc_4CF07).
-            const bool pick_dest = (battle_move_phase_ == 1);   // inside sub_4A483
+            // sub_4A483 covers the move destination and the magic/weapon/item target
+            // cursors, so all of them use the 0x18/0xB8 band and accept a left-drag move
+            // event (6). The sub_4A815 confirm loop has no scroll.
+            const bool pick_dest = (battle_move_phase_ == 1) || battle_target_cursor_4a483();
             bool manual_scroll = handle_scroll_input(timer_now_us(), {},
                                                      pick_dest ? 0x18 : 0x14,
                                                      pick_dest ? 0xB8 : 0xB4, pick_dest);
@@ -1529,7 +1540,7 @@ int CombatII::run(const std::string& scenario_param){
             // and presented as one sub_45577 frame inside handle_scroll_input. Nothing is drawn
             // when
             // no step happened (waiting for the period or a refused boundary).
-            const bool pick_dest = (battle_move_phase_ == 1);   // inside sub_4A483
+            const bool pick_dest = (battle_move_phase_ == 1) || battle_target_cursor_4a483();
             const bool scrolled = handle_scroll_input(timer_now_us(), {},
                                                       pick_dest ? 0x18 : 0x14,
                                                       pick_dest ? 0xB8 : 0xB4, pick_dest);
