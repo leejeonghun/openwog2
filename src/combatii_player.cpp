@@ -698,6 +698,7 @@ void CombatII::render_attack_range() {
     // front 7-tile ray). The pick clears the pending state before resolution, so only the
     // cursor frame shades that grid (the original clears 44D67(0) after the cursor returns).
     const bool landing_cursor =
+        battle_e8_shade_force_ ||
         (battle_weapon_pending_si_ >= 0 &&
          (battle_weapon_pending_kind_ == 2 || battle_weapon_pending_kind_ == 5)) ||
         (battle_item_select_ && battle_item_pending_dx_ >= 0 &&

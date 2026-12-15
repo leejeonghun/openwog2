@@ -14344,21 +14344,31 @@ int CombatII::battle_use_item(int unit_index, int dx, int tx, int ty) {
                 battle_warp_prepare(unit_index);
             if (battle_e8_grid_.size() != (size_t)map_w_ * (size_t)map_h_) return 3;
             if (battle_ai_wc5_diff_read(battle_e8_grid_, tx, ty) < 0) return 3; // sub_13CBD
+            // 44D67(1) stays on from the accepted click until after 46359: sub_3C769's
+            // camera frames (sub_46DF1 -> sub_1124A) and sub_46359 both redraw with the
+            // candidate grid shaded. 44D67(0) is called after 46359.
+            battle_e8_shade_force_ = true;
             const int ux = (int)(int8_t)u.x, uy = (int)(int8_t)u.y;
             // sub_3C769: sub_46DF1 (camera on the midpoint; sar 1) -> sub_11EE4 (release the old
             // tile) -> swap coordinates -> sub_11E04. No label and no rotation.
             camera_center_on(ux + ((tx - ux) >> 1), uy + ((ty - uy) >> 1));
             u.x = tx; u.y = ty;
             battle_wc1_occupancy_preserve_or_close("warp item (3C769)");
+            int cost = 0;
             {
                 const int max_raw = battle_max_hp_raw(u);
-                const int cost = max_raw / 20; // idiv 14h (5%)
+                // idiv 14h (5%), then movsx edx, ax: the quotient is truncated to a signed
+                // 16-bit value before it is subtracted from [48h].
+                cost = (int)(int16_t)(max_raw / 20);
                 const int new_raw = battle_hp_raw(u) - cost;
                 const int new_hp = new_raw <= 0 ? 0 : (new_raw + 99) / 100;
                 u.hp_deficit = new_hp > 0 ? new_hp * 100 - new_raw : -new_raw;
-                u.hp = new_hp;                                   // [48h] -= max/20 (the 25-frame 46359 digit effect is skipped)
+                u.hp = new_hp;                                   // [48h] -= cost
             }
-            present_cutscene_frame();
+            battle_terrain_damage_46359(unit_index, cost);
+            battle_e8_shade_force_ = false;                      // 44D67(0), after 46359
+            if (should_exit_) return 0;
+            if ((size_t)unit_index >= units_.size() || !units_[(size_t)unit_index].active) return 0;
             battle_after_move(unit_index); // sub_5401B
             if (should_exit_) return 0;
             battle_consume_tp(unit_index, 0x28); // loc_4CB8B: edx=28h

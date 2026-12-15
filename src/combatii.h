@@ -1975,6 +1975,9 @@ private:
     // E8F46 (13CBD/13D02) rebuilt by 169D7 and painted with the first 2E25B ray when the
     // landing cursor opens; the pick loop reads it back through 13CBD.
     std::vector<int> battle_e8_grid_;
+    // sub_3C7D1: 44D67(1) stays on while 46359 plays after a dx 0 pick (44D67(0) is
+    // called after 46359), so the candidate grid stays shaded during the effect.
+    bool battle_e8_shade_force_ = false;
     bool battle_weapon_needs_cursor(int idx) const;              // F1474 handler that opens the 4A483 cursor
     // Cursor kind for the si==0 (302E6 body) path and for the F1474 slots.
     //   0 = no cursor (automatic), 1 = F1474 target unit, 2 = 308EE landing cell (empty, distance >= 2),
