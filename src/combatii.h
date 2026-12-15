@@ -1982,7 +1982,7 @@ private:
     //   5 = 2E25B landing cell (empty, distance >= 2, E8F46-marked first base+5/6 ray).
     int  battle_weapon_cursor_kind(int unit_index, int si) const;
     bool battle_weapon_pick_valid(int unit_index, int kind, int si);   // validates battle_pick_tx_/ty_
-    void battle_weapon_cursor_grid_init(int unit_index, int si); // 169D7 + first 1A452 ray -> E8F46
+    void battle_weapon_cursor_grid_init(int unit_index, int si); // 169D7 + 1A452 ray (si<=0: 308EE range 7) -> E8F46
     int  battle_weapon_pick_target(int unit_index, bool hostile_only) const;
     bool battle_weapon_apply_pick(int unit_index);               // moves the picked unit to the head of F0648
     // ---- CC990 roster list (sub_500ED/sub_50105/sub_50D9F loc_50EFF) ----
@@ -2082,14 +2082,16 @@ private:
     //   loop); the three 4D674 sites pass the unit's sprite centre instead (4D582's
     //   pixel offsets on the plain unit tile): 83210 entry, 83284 loc_4D7EA, 83407 loc_4D98E.
     bool battle_hud_panel_relocate(int x, int y);
-    // sub_4A483 loop tail (loc_4A6E7): sub_455BD runs on every event except confirm (2) and
-    // cancel (3/1Bh). The port has no event queue there, so the target cursors call it when
-    // the pointer moved since the last call.
+    // sub_4A483 loop tail (loc_4A6E7): sub_455BD runs only on move events (type 1, 6); the
+    // arrow keys, v/V and drag types 7, 8 skip it. The port has no event queue there, so the
+    // target cursors call it when the pointer moved since the last call. The baseline is set
+    // to the current pointer whenever a target cursor opens.
     int battle_cursor_mouse_x_ = -1;
     int battle_cursor_mouse_y_ = -1;
-    // True while sub_4A483 (ecx = 0) waits for a target tile of a magic, weapon-special or
-    // item handler. The ring menus that run before the handler fixed R/si/dx are excluded,
-    // as is the sub_4A815 confirm loop.
+    // True while sub_4A483 waits for a target tile of a magic, weapon-special or item handler.
+    // ecx = 0 covers the unit/centre targets; ecx = 1 covers the landing cursors of 2E25B,
+    // 308EE, 3BFAC and 3C7D1 (marker only on a valid free cell). The ring menus that run before
+    // the handler fixed R/si/dx are excluded, as is the sub_4A815 confirm loop.
     bool battle_target_cursor_4a483() const;
     bool battle_gauge_visible_ = true;   // word_7500E equivalent (0 only during the sub_45A41/45ACF animations, 1 afterwards)
     void ellipse_solid_span(int x, int y, int w, uint8_t color); // sub_5EC44 equivalent
@@ -2771,6 +2773,7 @@ private:
     int battle_weapon_collect_dia_at(int unit_index, int x, int y, int r,
                                      bool actor_rule = false); // 1AC08/1AC59 + 1A1F8/1A25F
     void battle_teleport_prepare(int unit_index);                     // sub_3BFAC prologue (169D7 + 13D02)
+    void battle_warp_prepare(int unit_index);                         // sub_3C7D1 prologue (169D7 + front ray 13D02)
     void battle_weapon_front_tile(int unit_index, int& fx, int& fy); // 1A1DE + 1A146
     void battle_knockback_2e896(int target_index, int dir);          // sub_2E896
     bool battle_weapon_2ed9a_pick(int unit_index, int radius, int& out_x, int& out_y); // sub_2ED9A
@@ -3143,10 +3146,11 @@ private:
     // loc_5D633 move event type: 1 (no button), 6 (left), 7 (right), 8 (both) = mask + 5.
     int  mouse_move_type() const;
     uint32_t bios_tick_46c();                 // dword_755BD -> 0040:006C, 18.2065 Hz
-    uint32_t last_press_tick_ = 0;            // dword_123863
+    uint32_t last_press_tick_ = 0;            // dword_123863 (0 = no stamp)
     int left_press_type_ = 0;                 // this frame's left press type (0 = no press)
     int right_press_type_ = 0;                // this frame's right press type (0 = no press)
-    bool press_latched_ = false;              // the pending press already consumed a stamp
+    uint32_t latched_left_press_seq_ = 0;     // last Input left press sequence processed
+    uint32_t latched_right_press_seq_ = 0;    // last Input right press sequence processed
     bool battle_deploy_enabled_ = false;      // word dword_11209E
     uint8_t sce_deploy_facing_ = 0;           // dword_11209E+2 (SCE header +7): auto-placement facing; EDD76 for map kind 5
     std::vector<int16_t> sce_zone_grid_;      // E8F46+2 (raw SCE word - 1), stride = map_w_

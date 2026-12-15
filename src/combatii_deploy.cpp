@@ -85,8 +85,8 @@ inline int t754ae(int idx) { return (idx >= 0 && idx < (int)sizeof(k754AE)) ? (i
 }  // namespace
 
 // dword_755BD -> 0040:006C, the BIOS tick counter (18.2065 Hz). The original reads it when the
-// INT 33h callback builds a press event; the port derives the same 18.2065 Hz counter from its
-// monotonic clock so the 7-tick (0.384 s) window is unchanged.
+// INT 33h callback builds a press event; latch_mouse_press_types now converts each press's SDL
+// event timestamp to the same 18.2065 Hz ticks, so the 7-tick (0.384 s) window is unchanged.
 uint32_t CombatII::bios_tick_46c() {
     return (uint32_t)(timer_now_us() * 18.2065 / 1e6);
 }
@@ -106,30 +106,46 @@ void CombatII::latch_mouse_press_types() {
     const MouseState& m = input_.get_mouse();
     if (!m.left_clicked && !m.right_clicked) {
         left_press_type_ = right_press_type_ = 0;
-        press_latched_ = false;
         return;
     }
+    if (!m.left_clicked) left_press_type_ = 0;
+    if (!m.right_clicked) right_press_type_ = 0;
     // The edge flags stay set until the next update(), and poll_quit()/wait loops call this hook
-    // again with the same press. Decide each press once, as the ISR does.
-    if (press_latched_) return;
-    press_latched_ = true;
-    // Test injection (G2_INPUT_SCRIPT): the script clicks several times inside the 7-tick window
-    // on purpose, so it bypasses the stamp exactly like mouse_press_type does.
-    if (m.left_clicked && input_.click_injected()) { left_press_type_ = 2; return; }
-    // BX from the press event, not from the state after the pump: a press+release inside one
-    // pump would report a mask of 0 and turn a click into a move event.
-    const int bx = m.press_mask & 3;
-    int type;
-    const uint32_t now = bios_tick_46c();
-    if (last_press_tick_ != 0 && (uint32_t)(now - last_press_tick_) < 7) {
-        type = bx + 3;                             // loc_5D68A `add ebx,3`, stamp cleared
-        last_press_tick_ = 0;
-    } else {
-        last_press_tick_ = now;                    // loc_5D6C4, stamp set
-        type = (bx > 2) ? 0x0B : bx + 1;
+    // again with the same press. Process each press sequence once, as the ISR does.
+    struct PendingPress { bool left; uint32_t seq; uint32_t ms; int mask; };
+    PendingPress pending[2];
+    int np = 0;
+    if (m.left_clicked && m.left_press_seq != latched_left_press_seq_)
+        pending[np++] = {true, m.left_press_seq, m.left_press_ms, m.left_press_mask};
+    if (m.right_clicked && m.right_press_seq != latched_right_press_seq_)
+        pending[np++] = {false, m.right_press_seq, m.right_press_ms, m.right_press_mask};
+    if (np == 0) return;
+    // Two presses in one pump: process them in the order their button-down events arrived.
+    if (np == 2 && pending[1].seq < pending[0].seq) {
+        const PendingPress t = pending[0]; pending[0] = pending[1]; pending[1] = t;
     }
-    if (m.left_clicked) left_press_type_ = type;
-    if (m.right_clicked) right_press_type_ = type;
+    for (int i = 0; i < np; ++i) {
+        if (pending[i].left) latched_left_press_seq_ = pending[i].seq;
+        else                 latched_right_press_seq_ = pending[i].seq;
+        // Test injection (G2_INPUT_SCRIPT): the script clicks several times inside the 7-tick
+        // window on purpose, so it bypasses the stamp exactly like mouse_press_type does.
+        if (pending[i].left && input_.click_injected()) { left_press_type_ = 2; continue; }
+        // loc_5D615: stamp from the button-down event time (BIOS 18.2065 Hz ticks derived from the
+        // SDL event timestamp), not from the pump time. +1 keeps a fresh press distinct from the
+        // 0 = "no stamp" sentinel.
+        const uint32_t tick =
+            (uint32_t)((double)pending[i].ms * 18.2065 / 1000.0) + 1;
+        int type;
+        if (last_press_tick_ != 0 && (uint32_t)(tick - last_press_tick_) < 7) {
+            type = pending[i].mask + 3;            // loc_5D68A `add ebx,3`, stamp cleared
+            last_press_tick_ = 0;
+        } else {
+            last_press_tick_ = tick;               // loc_5D6C4, stamp set
+            type = (pending[i].mask > 2) ? 0x0B : pending[i].mask + 1;
+        }
+        if (pending[i].left) left_press_type_ = type;
+        else                 right_press_type_ = type;
+    }
 }
 
 int CombatII::mouse_press_type(bool right) {
@@ -394,15 +410,16 @@ int CombatII::battle_deploy_pick_facing(int unit_index, int tx, int ty) {
         const MouseState& m = input_.get_mouse();
         const int cmx = std::min(std::max(m.x, box.x0), box.x1);
         const int cmy = std::min(std::max(m.y, box.y0), box.y1);
+        const int mt = mouse_move_type();
         const bool moved = (cmx != last_cx || cmy != last_cy);
         // loc_16567 dispatch: type 3 (right press) and type 7 (right drag) jump to loc_16586
         // and return -1; only type 2 (left press) returns var_4 there. Types 1/6 go to
-        // loc_1642C, where 1 and 6 recompute var_4 and 4/5 only loop, so a left drag (6) never
+        // loc_1642C, where 1 and 6 recompute var_4 and 4/5/8 only loop, so a left drag (6) never
         // confirms the facing. Both buttons held gives move type 8 (loc_5D633 `add eax,5`), not
-        // 7, so that drag is ignored here as well.
+        // 7, so that drag is ignored by loc_1642C as well.
         if (m.right_clicked) {
             if (mouse_press_type(true) == 3) { result = -1; break; }
-        } else if (mouse_move_type() == 7 && moved && last_cx != -100000) {   // event 7
+        } else if (mt == 7 && moved && last_cx != -100000) {                  // event 7
             result = -1; break;
         } else if (m.left_clicked) {                                        // event 2: loc_16586
             if (mouse_press_type(false) == 2) {
@@ -413,13 +430,13 @@ int CombatII::battle_deploy_pick_facing(int unit_index, int tx, int ty) {
                 result = facing;
                 break;
             }
-        } else if (m.left_button && moved) {                                 // event 6: recompute, keep looping
+        } else if (mt == 6 && moved) {                                       // event 6: recompute, keep looping
             // loc_1642C/loc_16440: a left drag enters the same recompute block as event 1 and
             // only updates var_4. It does not confirm; only event 2 returns var_4 (loc_165AF).
             facing = face_of(cmx, cmy);
         }
         if (game_timer_poll()) { blink ^= 1; recompute = true; }            // sub_10364: toggle blink and inject a fake event 1
-        if (moved) recompute = true;                                        // event 1/6
+        if (moved && (mt == 1 || mt == 6)) recompute = true;                // loc_1642C accepts 1/6 only
         last_cx = cmx; last_cy = cmy;
         if (recompute) {
             facing = face_of(cmx, cmy);

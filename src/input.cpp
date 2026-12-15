@@ -51,6 +51,19 @@ void Input::update() {
                 }
                 // BX of the INT 33h handler at the moment of the press.
                 mouse_.press_mask = (mouse_.left_button ? 1 : 0) | (mouse_.right_button ? 2 : 0);
+                if (event.button.button == SDL_BUTTON_LEFT ||
+                    event.button.button == SDL_BUTTON_RIGHT) {
+                    const uint32_t seq = ++mouse_.press_event_seq;
+                    if (event.button.button == SDL_BUTTON_LEFT) {
+                        mouse_.left_press_seq = seq;
+                        mouse_.left_press_ms = (uint32_t)event.button.timestamp;
+                        mouse_.left_press_mask = mouse_.press_mask;
+                    } else {
+                        mouse_.right_press_seq = seq;
+                        mouse_.right_press_ms = (uint32_t)event.button.timestamp;
+                        mouse_.right_press_mask = mouse_.press_mask;
+                    }
+                }
                 break;
 
             case SDL_MOUSEBUTTONUP:
