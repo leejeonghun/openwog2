@@ -89,14 +89,23 @@ int CombatII::battle_fx_356db_anim(int unit_index) {
 
     // ---- 1. target selection (battle_weapon_356db gameplay kept as is) ----
     int n = 0;
+    int sel_tx = 0, sel_ty = 0;                                  // cursor/auto selected tile
     if (battle_f14d8_ == 1) {
         n = battle_weapon_collect_2ea0c(unit_index, 7);           // sub_2EA0C(unit, 7)
+        if (n > 0 && !battle_target_list_.empty()) {
+            const int t0 = battle_target_list_[0];                // loc_3573D reads F0648[0] tile
+            sel_tx = (int)(int8_t)units_[(size_t)t0].x;
+            sel_ty = (int)(int8_t)units_[(size_t)t0].y;
+        }
     } else {
-        battle_target_list_.clear();                              // sub_13F8A
-        const int oi = battle_weapon_pick_target(unit_index, true); // 1A452/1A552/4A483
-        if (oi >= 0) {
-            battle_target_list_.push_back(oi);                    // 1A1F8
-            n = 1;
+        // Manual 4A483 path: the cursor loop already filled F0648 through 1A1F8 (a rejected
+        // click leaves its hostile in the list). The clicked tile drives the animation
+        // geometry; F0648[0] is the wobble/damage target.
+        n = (int)battle_target_list_.size();
+        if (n > 0) {
+            const int t0 = battle_target_list_[0];
+            sel_tx = battle_pick_tx_ >= 0 ? battle_pick_tx_ : (int)(int8_t)units_[(size_t)t0].x;
+            sel_ty = battle_pick_ty_ >= 0 ? battle_pick_ty_ : (int)(int8_t)units_[(size_t)t0].y;
         }
     }
     if (n <= 0 || battle_target_list_.empty()) {
@@ -108,8 +117,8 @@ int CombatII::battle_fx_356db_anim(int unit_index) {
         if (battle_trace_) fprintf(stderr, "COMBAT: 356db unit=%d target gone -> -1\n", A.id);
         return -1;
     }
-    const int tx = (int)(int8_t)units_[(size_t)ti].x;
-    const int ty = (int)(int8_t)units_[(size_t)ti].y;
+    const int tx = sel_tx;
+    const int ty = sel_ty;
     const int f = (int)A.facing & 3;
     if (battle_trace_)
         fprintf(stderr, "COMBAT: 356db unit=%d -> target=%d facing=%d\n",

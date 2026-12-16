@@ -692,17 +692,19 @@ void CombatII::render_attack_range() {
     uint8_t* bb = video_.get_backbuffer();
     if (!bb) return;
     const uint8_t* lut = battle_move_shade_lut();         // sub_6104A(1)
-    // The four ecx = 1 landing cursors keep the 44D67(1) gate on while they wait and hold
-    // their candidate grid in battle_e8_grid_: 2E25B (weapon kind 5, first base+5/6 ray),
-    // 308EE (weapon kind 2, front 7-tile ray), 3BFAC (item dx 9, diamond), 3C7D1 (item dx 0,
-    // front 7-tile ray). The pick clears the pending state before resolution, so only the
-    // cursor frame shades that grid (the original clears 44D67(0) after the cursor returns).
+    // Every 4A483 cursor keeps the 44D67(1) gate on while it waits and holds its candidate
+    // grid in battle_e8_grid_: 2EB61 (kind 1, front ray), 308EE (kind 2, front 7-tile ray),
+    // 356DB (kind 3, front ray), 39A49 (kind 4, four front cells), 2E25B (kind 5, first
+    // base+5/6 ray), 3B7CE/3B614 (item dx 5), 3BFAC (item dx 9, diamond) and 3C7D1 (item
+    // dx 0, front 7-tile ray). The pick clears the pending state before resolution, so only
+    // the cursor frame shades that grid (the original clears 44D67(0) after the cursor returns).
     const bool landing_cursor =
         battle_e8_shade_force_ ||
         (battle_weapon_pending_si_ >= 0 &&
-         (battle_weapon_pending_kind_ == 2 || battle_weapon_pending_kind_ == 5)) ||
+         battle_weapon_pending_kind_ >= 1 && battle_weapon_pending_kind_ <= 5) ||
         (battle_item_select_ && battle_item_pending_dx_ >= 0 &&
-         (battle_item_pending_dx_ == 0 || battle_item_pending_dx_ == 9));
+         (battle_item_pending_dx_ == 0 || battle_item_pending_dx_ == 5 ||
+          battle_item_pending_dx_ == 9));
     auto shade_grid = [&](const auto& e8) {
         if (e8.size() != (size_t)map_w_ * (size_t)map_h_) return;
         for (int r = 0; r < 13; ++r) {

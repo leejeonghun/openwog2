@@ -1980,12 +1980,16 @@ private:
     bool battle_e8_shade_force_ = false;
     bool battle_weapon_needs_cursor(int idx) const;              // F1474 handler that opens the 4A483 cursor
     // Cursor kind for the si==0 (302E6 body) path and for the F1474 slots.
-    //   0 = no cursor (automatic), 1 = F1474 target unit, 2 = 308EE landing cell (empty, distance >= 2),
+    //   0 = no cursor (automatic), 1 = 2EB61 front-ray target (idx 3/9/21),
+    //   2 = 308EE landing cell (empty, distance >= 2),
     //   3 = occupied cell within 7 cells in front (356DB), 4 = centre cell of the radius-2 diamond (39A49),
-    //   5 = 2E25B landing cell (empty, distance >= 2, E8F46-marked first base+5/6 ray).
+    //   5 = 2E25B landing cell (empty, distance >= 2, E8F46-marked first base+5/6 ray),
+    //   6 = 2FD03 target unit (idx 18, sub_1F19C).
     int  battle_weapon_cursor_kind(int unit_index, int si) const;
     bool battle_weapon_pick_valid(int unit_index, int kind, int si);   // validates battle_pick_tx_/ty_
-    void battle_weapon_cursor_grid_init(int unit_index, int si); // 169D7 + 1A452 ray (si<=0: 308EE range 7) -> E8F46
+    // Builds the E8F46 candidate grid for the cursor kind (13F8A/169D7 + ray/diamond/rect
+    // marking through 13D02) so the 44D67(1) shading and the 13CBD pick gate see it.
+    void battle_weapon_cursor_grid_init(int unit_index, int si);
     int  battle_weapon_pick_target(int unit_index, bool hostile_only) const;
     bool battle_weapon_apply_pick(int unit_index);               // moves the picked unit to the head of F0648
     // ---- CC990 roster list (sub_500ED/sub_50105/sub_50D9F loc_50EFF) ----
@@ -2417,6 +2421,7 @@ private:
     // sub_1808A (restore the [77h] stored record). preserve_facing=false keeps the facing stored
     // with the record ([63h]) as 3B614 does; present=false skips sub_45559 of 3C70C.
     void battle_restore_stored_1808a(int unit_index, bool preserve_facing, bool present);
+    void battle_item_mount_prepare(int unit_index, bool dismount);                  // 13F8A + 13F08/13D02 grid for 3B7CE/3B614
     int  battle_item_3b7ce(int unit_index, int tx, int ty);                          // sub_3B7CE (mount: 1 = success, 0 = none, 3 = reselect)
     int  battle_item_3b614(int unit_index, int tx, int ty);                          // sub_3B614 (dismount: 1 = success, 0 = none, 3 = reselect)
     uint16_t battle_fd8bc_ = 0, battle_fd8be_ = 0, battle_fd8c0_ = 0;                // word_FD8BC/BE/C0 (one-shot flags for dx 16)
