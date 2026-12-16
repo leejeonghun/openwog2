@@ -6195,83 +6195,48 @@ void CombatII::render_player_move_overlay() {
             font_.set_text_mode(4, 0x1100, 0xFF);
         }
     }
-    auto box = [&](int tx, int ty, int tw, int th, uint8_t color) {
-        const int x0 = (tx - cam_tile_x_) * TOWN_TILE_W + cam_fine_x_ + TILE_ANCHOR_X;
-        const int y0 = (ty - cam_tile_y_) * TOWN_TILE_H + cam_fine_y_ + TILE_ANCHOR_Y;
-        const int x1 = x0 + tw * TOWN_TILE_W - 1, y1 = y0 + th * TOWN_TILE_H - 1;
-        auto put = [&](int x, int y) {
-            if (x >= 0 && x < SCREEN_W && y >= 0 && y < SCREEN_H) bb[y * SCREEN_W + x] = color;
-        };
-        for (int x = x0; x <= x1; ++x) { put(x, y0); put(x, y1); }
-        for (int y = y0; y <= y1; ++y) { put(x0, y); put(x1, y); }
+    // sub_1F19C marker/hover pass (also sub_2FD03 idx 18 via sub_1F19C(edx=1)):
+    //   49E4E(caster, 5) sets the 24x16 tile marker; on a mouse update 4A321 clears the
+    //   owner, 13CBD < 0 leaves it cleared (49EEE draws nothing), a valid tile takes 11DB2
+    //   and 1201D: hostile occupant -> 49FE1 + 4A106 (unit frame + HP), otherwise
+    //   49E4E(caster, 5) -> 49EEE draws the 24x16 marker on the mouse tile.
+    auto draw_1f19c_hover = [&](const auto& e8) {
+        const int mx = input_.get_mouse_x(), my = input_.get_mouse_y();
+        if (mx < 0 || my < 0) return;
+        // sub_109A3: X uses idiv (truncate toward zero); sub_109CE: Y uses sar 4 (floor).
+        const int htx = cam_tile_x_ + (mx - cam_fine_x_ - TILE_ANCHOR_X) / TOWN_TILE_W;
+        const int hty = cam_tile_y_ + (my - cam_fine_y_ - TILE_ANCHOR_Y + 16 * 64) / TOWN_TILE_H - 64;
+        if (htx < 0 || hty < 0 || htx >= (int)map_w_ || hty >= (int)map_h_) return;
+        if (e8.size() != (size_t)map_w_ * (size_t)map_h_) return;
+        if (e8[(size_t)hty * map_w_ + (size_t)htx] < 0) return; // sub_13CBD < 0
+        const int occ = battle_unit_index_at(htx, hty);         // sub_11DB2 (includes its guard)
+        if (occ >= 0 && (size_t)occ < units_.size() &&
+            battle_armies_hostile(battle_effective_army(u),
+                                  battle_effective_army(units_[(size_t)occ]), battle_hostility_inverted_)) {
+            draw_speaker_frame(occ);                            // sub_49FE1 + sub_4A106 + sub_13498
+        } else {
+            battle_draw_tile_marker(htx, hty);                  // sub_49E4E(caster,5) + sub_49EEE 24x16
+        }
     };
     if (battle_atk_phase_ != 0) {
-        // render_attack_range() draws the range shading behind the tiles; only the cursor
-        // and hover marker are added here.
-        // sub_1F19C: box on the attacker first (type 5, 49E4E) - always drawn.
-        box(u.x, u.y, 1, 1, 0x0C);
+        // render_attack_range() draws the range shading behind the tiles; only the pointer
+        // marker is added here.
         if (battle_atk_phase_ == 3) {
-            box(battle_line_cx_, battle_line_cy_, 2, 2, 0x0C);   // sub_49EEE 2x2 cursor
+            // sub_1F466: 49E4E(unit, dl=4, 30h, 20h) -> 48x32 marker at var_10/var_C.
+            if (battle_line_marker_on_)
+                battle_draw_tile_marker(battle_line_cx_, battle_line_cy_, 0x30, 0x20);
         } else if (battle_atk_phase_ == 4) {
-            box(battle_atk_tx_ - 1, battle_atk_ty_ - 1, 3, 3, 0x0C);
-        } else if (battle_atk_phase_ == 1) {
-            // sub_1F19C(edx=1) single-frame hover: when the unit on the hovered tile is
-            // hostile (1201D) only that target gets 49FE1, otherwise it falls back to the
-            // attacker.
-            const int mx = input_.get_mouse_x(), my = input_.get_mouse_y();
-            int htx = -1, hty = -1;
-            if (mx >= 0 && my >= 0) {
-                // sub_1F19C: sub_109A3 uses `idiv` for X (truncate toward zero), sub_109CE
-                // uses `sar 4` for Y (floor). Do not floor X with the +24*64 trick.
-                htx = cam_tile_x_ + (mx - cam_fine_x_ - TILE_ANCHOR_X) / TOWN_TILE_W;
-                hty = cam_tile_y_ + (my - cam_fine_y_ - TILE_ANCHOR_Y + 16 * 64) / TOWN_TILE_H - 64;
-            }
-            bool hover_ok = false;
-            if (htx >= 0 && hty >= 0 && htx < (int)map_w_ && hty < (int)map_h_ &&
-                (size_t)hty * map_w_ + (size_t)htx < battle_range_e8_.size() &&
-                battle_range_e8_[(size_t)hty * map_w_ + (size_t)htx] >= 0) {
-                const int occ = battle_unit_index_at(htx, hty);
-                const bool in_guard = (unsigned)(htx - 2) < (unsigned)((int)map_w_ - 4) &&
-                                      (unsigned)(hty - 4) < (unsigned)((int)map_h_ - 8);
-                if (in_guard && occ >= 0 &&
-                    battle_armies_hostile(battle_effective_army(u),
-                                          battle_effective_army(units_[(size_t)occ]), battle_hostility_inverted_))
-                    hover_ok = true;
-            }
-            if (hover_ok) box(htx, hty, 1, 1, 0x0C); // frame on the target only
-            // Otherwise keep the attacker box drawn above
-        } else if (battle_atk_phase_ == 2) {
-            const int mx = input_.get_mouse_x(), my = input_.get_mouse_y();
-            const int hx = cam_tile_x_ + (mx - cam_fine_x_ - TILE_ANCHOR_X) / TOWN_TILE_W;
-            const int hy = cam_tile_y_ + (my - cam_fine_y_ - TILE_ANCHOR_Y + 16 * 64) / TOWN_TILE_H - 64;
-            if (hx >= 0 && hy >= 0 && hx < (int)map_w_ && hy < (int)map_h_ &&
-                (size_t)hy * map_w_ + (size_t)hx < battle_range_e8_.size() &&
-                battle_range_e8_[(size_t)hy * map_w_ + (size_t)hx] >= 0)
-                box(hx, hy, 1, 1, 0x0F);
+            // sub_4A815: 49E4E(unit, dl=5) -> one 24x16 marker at the selected tile.
+            battle_draw_tile_marker(battle_atk_tx_, battle_atk_ty_);
+        } else if (battle_atk_phase_ == 1 || battle_atk_phase_ == 2) {
+            // sub_1F19C(edx=1) and sub_1F19C(edx=0) share the same marker/hover branch.
+            draw_1f19c_hover(battle_range_e8_);
         }
         return;
     }
-    // sub_2FD03 idx 18 uses sub_1F19C(edx=1), not sub_4A483: attacker box plus the target
-    // frame on a valid hostile hover (same rendering as battle_atk_phase_ == 1).
+    // sub_2FD03 idx 18 uses sub_1F19C(edx=1), not sub_4A483.
     if (battle_weapon_pending_si_ >= 0 && battle_weapon_pending_kind_ == 6) {
-        box(u.x, u.y, 1, 1, 0x0C);
-        const int mx = input_.get_mouse_x(), my = input_.get_mouse_y();
-        int htx = -1, hty = -1;
-        if (mx >= 0 && my >= 0) {
-            htx = cam_tile_x_ + (mx - cam_fine_x_ - TILE_ANCHOR_X) / TOWN_TILE_W;
-            hty = cam_tile_y_ + (my - cam_fine_y_ - TILE_ANCHOR_Y + 16 * 64) / TOWN_TILE_H - 64;
-        }
-        if (htx >= 0 && hty >= 0 && htx < (int)map_w_ && hty < (int)map_h_ &&
-            battle_e8_grid_.size() == (size_t)map_w_ * (size_t)map_h_ &&
-            battle_e8_grid_[(size_t)hty * map_w_ + (size_t)htx] >= 0) {
-            const int occ = battle_unit_index_at(htx, hty);
-            const bool in_guard = (unsigned)(htx - 2) < (unsigned)((int)map_w_ - 4) &&
-                                  (unsigned)(hty - 4) < (unsigned)((int)map_h_ - 8);
-            if (in_guard && occ >= 0 &&
-                battle_armies_hostile(battle_effective_army(u),
-                                      battle_effective_army(units_[(size_t)occ]), battle_hostility_inverted_))
-                box(htx, hty, 1, 1, 0x0C);
-        }
+        draw_1f19c_hover(battle_e8_grid_);
         return;
     }
     // sub_4A483 target cursor: the loop paints the 24x16 tile marker (sub_49E4E dl=5 -> sub_49EEE)

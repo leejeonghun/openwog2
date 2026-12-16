@@ -154,6 +154,7 @@ void CombatII::battle_attack_cancel() {
     battle_attack_select_ = false;
     battle_range_e8_.clear();
     battle_line_valid_ = false;
+    battle_line_marker_on_ = false;
     if (cursor_froze_weather) weather_tick_enabled_ = true; // sub_103A0 (1F19C/1F466 exit)
 }
 
@@ -220,6 +221,7 @@ void CombatII::battle_attack_begin(int unit_index) {
                 default: battle_line_cx_ += 2; break;
             }
             battle_line_valid_ = false;
+            battle_line_marker_on_ = true;          // entry 49E4E(unit, 4, 30h, 20h): marker visible at the initial tile
             battle_target_list_.clear();           // mov word ptr dword_F0B9C+2, 0
             break;
         }
@@ -339,10 +341,12 @@ bool CombatII::battle_attack_input(int unit_index) {
             // where the neighbouring tile's E8 allows it.
             if (e8_at(battle_range_e8_, w, h, tx, ty) >= 0) {
                 battle_line_valid_ = true;
+                battle_line_marker_on_ = true;        // 49E4E(unit, 4, 30h, 20h) re-enables the 48x32 marker
                 if (e8_at(battle_range_e8_, w, h, tx + 1, ty) >= 0) battle_line_cx_ = tx;
                 if (e8_at(battle_range_e8_, w, h, tx, ty - 1) >= 0) battle_line_cy_ = ty;
             } else {
                 battle_line_valid_ = false;           // mov [var_4], ecx(=0)
+                battle_line_marker_on_ = false;       // 4A321 cleared the owner and 49E4E was not called
             }
             if (!left || !battle_line_valid_) return left;
             battle_atk_tx_ = battle_line_cx_;         // sub_46E19(var_10, var_C)
@@ -369,6 +373,7 @@ bool CombatII::battle_attack_input(int unit_index) {
 void CombatII::battle_attack_finish(int unit_index, int ret) {
     battle_range_e8_.clear();
     battle_line_valid_ = false;
+    battle_line_marker_on_ = false;
     if (should_exit_) return;
     if (battle_trace_) fprintf(stderr, "COMBAT: attack unit=%d ret=%d\n",
                                (size_t)unit_index < units_.size() ? units_[(size_t)unit_index].id : -1, ret);

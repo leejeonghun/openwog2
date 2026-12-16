@@ -2172,6 +2172,7 @@ private:
     int battle_atk_tx_ = 0, battle_atk_ty_ = 0;   // dword_FA8B0 / word_FA8B4 (selected tile)
     int battle_line_cx_ = 0, battle_line_cy_ = 0; // sub_1F466 var_10/var_C (2x2 cursor origin)
     bool battle_line_valid_ = false;              // sub_1F466 var_4 (a valid hover has been seen)
+    bool battle_line_marker_on_ = false;          // sub_1F466 marker owner: 49E4E set, 4A321 cleared (hidden when 13CBD < 0)
     // ---- Player turn state (sub_4D674 locals) ----
     //   The var_18 budget is recomputed from TP on every diffusion call, so it is not stored.
     int16_t battle_turn_start_tp_ = 0;       // dword_F042A (snapshot taken by sub_19FAB, compared by sub_1A0AD)
