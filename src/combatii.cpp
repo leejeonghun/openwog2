@@ -1004,6 +1004,8 @@ bool CombatII::handle_scroll_input(double now_us, const std::function<void()>& d
         scroll_allowed = true; // choosing a destination
     } else if (battle_atk_phase_ != 0) {
         scroll_allowed = true; // choosing an attack target
+    } else if (battle_weapon_pending_si_ >= 0 && battle_weapon_pending_kind_ == 6) {
+        scroll_allowed = true; // sub_1F19C target cursor (sub_2FD03)
     } else if (target_4a483) {
         scroll_allowed = true; // 4A483 target cursor (magic / weapon special / item)
     } else if (ring_subkind_ == SubRingKind::AITarget && ring_sub_open_) {

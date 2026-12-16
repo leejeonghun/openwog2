@@ -2334,6 +2334,7 @@ private:
     void battle_range_mark(int unit_index);                  // sub_1CC09 -> battle_range_e8_
     bool battle_player_can_attack(int unit_index);           // sub_1D124 gate (count > 0)
     void battle_attack_begin(int unit_index);                // sub_4D442 id 0 -> start sub_1F738
+    void battle_1f19c_cursor_enter(int unit_index);          // sub_1F19C entry (103A8/44D67(1)/45559/aim pose)
     bool battle_attack_input(int unit_index);                // target-phase input (true = input handled)
     void battle_attack_cancel();                             // 1F738 returned 0 (the caller returns to the ring)
     int  battle_attack_execute(int unit_index);              // late sub_1F738 -> 0/1/2

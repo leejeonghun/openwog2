@@ -149,10 +149,31 @@ static int e8_at(const std::vector<int16_t>& e8, int w, int h, int x, int y) {  
 // ---- start / cancel ----
 
 void CombatII::battle_attack_cancel() {
+    const bool cursor_froze_weather = battle_atk_phase_ >= 1 && battle_atk_phase_ <= 3;
     battle_atk_phase_ = 0;
     battle_attack_select_ = false;
     battle_range_e8_.clear();
     battle_line_valid_ = false;
+    if (cursor_froze_weather) weather_tick_enabled_ = true; // sub_103A0 (1F19C/1F466 exit)
+}
+
+// sub_1F19C entry (edx=1/0): sub_103A8 (weather/tile/idle freeze), sub_49E4E marker init
+// (the port renders the marker from the cursor state), sub_44D67(1) shading (phase render),
+// sub_45559 present, then sub_1F179: for class 15h..18h sub_1033B(20h) -> pose 5 ->
+// sub_45559 -> sub_499E4 -> pose 6 -> sub_45559.
+void CombatII::battle_1f19c_cursor_enter(int unit_index) {
+    if (unit_index < 0 || (size_t)unit_index >= units_.size()) return;
+    auto& u = units_[(size_t)unit_index];
+    weather_tick_enabled_ = false;                       // sub_103A8 (byte_70006 = 0)
+    battle_fx_present_454b3();                           // sub_45559
+    if (u.combat_class >= 0x15 && u.combat_class <= 0x18) { // sub_1F179 == 0
+        game_timer_set(0x20);                            // sub_1033B(20h)
+        u.anim_frame = 5;
+        battle_fx_present_454b3();                       // sub_45559
+        wait_game_tick();                                // sub_499E4
+        u.anim_frame = 6;
+        battle_fx_present_454b3();                       // sub_45559
+    }
 }
 
 // sub_4D442 id 0 -> first half of sub_1F738. Weapons without a prompt are executed immediately.
@@ -207,6 +228,13 @@ void CombatII::battle_attack_begin(int unit_index) {
     }
     if (battle_atk_phase_ != 0) {
         battle_attack_select_ = true;
+        if (battle_atk_phase_ == 1 || battle_atk_phase_ == 2) {
+            battle_1f19c_cursor_enter(unit_index);       // sub_1F19C (sub_103A8/44D67(1)/aim pose)
+        } else if (battle_atk_phase_ == 3) {
+            weather_tick_enabled_ = false;               // sub_103A8 (1F466)
+            battle_fx_present_454b3();                   // sub_45559
+        }
+        if (should_exit_) return;
         if (battle_trace_)
             fprintf(stderr, "COMBAT: attack select unit=%d wc=%d phase=%d\n",
                     units_[(size_t)unit_index].id, wc, battle_atk_phase_);
@@ -242,6 +270,7 @@ bool CombatII::battle_attack_input(int unit_index) {
             if (battle_target_list_.empty()) {      // cmp word ptr dword_F0B9C+2,0 ; jz loc_1F789
                 battle_range_mark(unit_index);
                 battle_atk_phase_ = 2;
+                battle_1f19c_cursor_enter(unit_index); // loc_1F789 -> sub_1CC09 + sub_1F19C
                 return true;
             }
             battle_atk_phase_ = 0;
@@ -253,7 +282,8 @@ bool CombatII::battle_attack_input(int unit_index) {
         case 2: {  // sub_1F19C(edx=0)
             if (cancel) {                            // return 0 -> loc_1F9FA
                 if (battle_trace_) fprintf(stderr, "COMBAT: attack cancelled unit=%d\n", units_[(size_t)unit_index].id);
-                battle_attack_cancel();
+                battle_attack_cancel();              // sub_44D67(0) + sub_103A0
+                reset_unit_pose(units_[(size_t)unit_index]); // sub_12124 (1F19C cancel)
                 battle_attack_finish(unit_index, 0);
                 return true;
             }
@@ -277,6 +307,8 @@ bool CombatII::battle_attack_input(int unit_index) {
                 battle_atk_ty_ = ty;
                 battle_atk_phase_ = 0;
                 battle_attack_select_ = false;
+                battle_range_e8_.clear();              // sub_44D67(0) (1F19C accept)
+                weather_tick_enabled_ = true;          // sub_103A0 (1F19C accept)
                 battle_attack_finish(unit_index, battle_attack_execute(unit_index));
                 return true;
             }
@@ -291,13 +323,15 @@ bool CombatII::battle_attack_input(int unit_index) {
             r.area_diamond(battle_range_unit(unit_index), tx, ty, 1);
             battle_target_list_ = r.list;
             battle_range_e8_ = r.e8;                  // the diamond stays in E8F46 and is visible during sub_4A815
+            weather_tick_enabled_ = true;             // sub_103A0 (1F19C edx=0 accept)
             battle_atk_phase_ = 4;
             return true;
         }
         case 3: {  // sub_1F466
             if (cancel) {
                 if (battle_trace_) fprintf(stderr, "COMBAT: attack cancelled unit=%d\n", units_[(size_t)unit_index].id);
-                battle_attack_cancel();
+                battle_attack_cancel();               // sub_44D67(0) + sub_103A0
+                reset_unit_pose(units_[(size_t)unit_index]); // sub_12124 (1F466 exit)
                 battle_attack_finish(unit_index, 0);
                 return true;
             }
@@ -320,6 +354,9 @@ bool CombatII::battle_attack_input(int unit_index) {
             if (battle_target_list_.empty()) return true;   // empty list keeps the loop going
             battle_atk_phase_ = 0;
             battle_attack_select_ = false;
+            battle_range_e8_.clear();                     // sub_44D67(0) (1F466 exit)
+            weather_tick_enabled_ = true;                 // sub_103A0 (1F466 exit)
+            reset_unit_pose(units_[(size_t)unit_index]);  // sub_12124 (1F466 exit)
             battle_attack_finish(unit_index, battle_attack_execute(unit_index));
             return true;
         }
@@ -701,7 +738,7 @@ void CombatII::render_attack_range() {
     const bool landing_cursor =
         battle_e8_shade_force_ ||
         (battle_weapon_pending_si_ >= 0 &&
-         battle_weapon_pending_kind_ >= 1 && battle_weapon_pending_kind_ <= 5) ||
+         battle_weapon_pending_kind_ >= 1 && battle_weapon_pending_kind_ <= 6) ||
         (battle_item_select_ && battle_item_pending_dx_ >= 0 &&
          (battle_item_pending_dx_ == 0 || battle_item_pending_dx_ == 5 ||
           battle_item_pending_dx_ == 9));

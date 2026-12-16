@@ -5046,7 +5046,8 @@ int CombatII::battle_turn_scheduler() {
 // before that (4C72A, 4CAA3, 4CDBD) keep the same select flags with pending values of -1.
 bool CombatII::battle_target_cursor_4a483() const {
     if (battle_magic_confirm_) return false;   // sub_4A815: no scroll, marker or 455BD
-    if (battle_weapon_pending_si_ >= 0) return true;
+    // 2FD03 (idx 18) uses sub_1F19C(edx=1), not sub_4A483.
+    if (battle_weapon_pending_si_ >= 0) return battle_weapon_pending_kind_ != 6;
     if (battle_magic_select_ && battle_magic_pending_r_ >= 0) return true;
     if (battle_item_select_ && battle_item_pending_dx_ >= 0) return true;
     return false;
@@ -5636,6 +5637,12 @@ bool CombatII::battle_player_input() {
         ((input_.get_mouse().right_clicked && mouse_press_type(true) == 3) ||
          input_.is_key_pressed(SDLK_ESCAPE))) {
         if (battle_trace_) fprintf(stderr, "COMBAT: weapon cursor cancelled unit=%d\n", u.id);
+        const bool was_1f19c = (battle_weapon_pending_kind_ == 6);
+        if (was_1f19c) {
+            battle_range_e8_.clear();                    // sub_44D67(0) (1F19C cancel)
+            weather_tick_enabled_ = true;                // sub_103A0 (1F19C cancel)
+            reset_unit_pose(u);                          // sub_12124 (1F19C cancel)
+        }
         battle_weapon_pending_si_ = -1;
         battle_weapon_pending_kind_ = 0;
         battle_weapon_pending_2ca40_ = -1;
@@ -5839,6 +5846,13 @@ bool CombatII::battle_player_input() {
                     fprintf(stderr, "COMBAT: warning: weapon si=%d kind=%d cursor tile=(%d,%d) invalid, wait\n",
                             si, kind, tx, ty);
                 return false;   // keep the 4A483 cursor
+            }
+            if (kind == 6) {
+                // sub_1F19C accept: sub_46E19(tile) -> sub_44D67(0) -> sub_103A0 -> return 1.
+                battle_atk_tx_ = tx;
+                battle_atk_ty_ = ty;
+                battle_range_e8_.clear();                     // sub_44D67(0)
+                weather_tick_enabled_ = true;                 // sub_103A0
             }
             battle_weapon_pending_si_ = -1;
             battle_weapon_pending_kind_ = 0;
@@ -6181,19 +6195,19 @@ void CombatII::render_player_move_overlay() {
             font_.set_text_mode(4, 0x1100, 0xFF);
         }
     }
+    auto box = [&](int tx, int ty, int tw, int th, uint8_t color) {
+        const int x0 = (tx - cam_tile_x_) * TOWN_TILE_W + cam_fine_x_ + TILE_ANCHOR_X;
+        const int y0 = (ty - cam_tile_y_) * TOWN_TILE_H + cam_fine_y_ + TILE_ANCHOR_Y;
+        const int x1 = x0 + tw * TOWN_TILE_W - 1, y1 = y0 + th * TOWN_TILE_H - 1;
+        auto put = [&](int x, int y) {
+            if (x >= 0 && x < SCREEN_W && y >= 0 && y < SCREEN_H) bb[y * SCREEN_W + x] = color;
+        };
+        for (int x = x0; x <= x1; ++x) { put(x, y0); put(x, y1); }
+        for (int y = y0; y <= y1; ++y) { put(x0, y); put(x1, y); }
+    };
     if (battle_atk_phase_ != 0) {
         // render_attack_range() draws the range shading behind the tiles; only the cursor
         // and hover marker are added here.
-        auto box = [&](int tx, int ty, int tw, int th, uint8_t color) {
-            const int x0 = (tx - cam_tile_x_) * TOWN_TILE_W + cam_fine_x_ + TILE_ANCHOR_X;
-            const int y0 = (ty - cam_tile_y_) * TOWN_TILE_H + cam_fine_y_ + TILE_ANCHOR_Y;
-            const int x1 = x0 + tw * TOWN_TILE_W - 1, y1 = y0 + th * TOWN_TILE_H - 1;
-            auto put = [&](int x, int y) {
-                if (x >= 0 && x < SCREEN_W && y >= 0 && y < SCREEN_H) bb[y * SCREEN_W + x] = color;
-            };
-            for (int x = x0; x <= x1; ++x) { put(x, y0); put(x, y1); }
-            for (int y = y0; y <= y1; ++y) { put(x0, y); put(x1, y); }
-        };
         // sub_1F19C: box on the attacker first (type 5, 49E4E) - always drawn.
         box(u.x, u.y, 1, 1, 0x0C);
         if (battle_atk_phase_ == 3) {
@@ -6234,6 +6248,29 @@ void CombatII::render_player_move_overlay() {
                 (size_t)hy * map_w_ + (size_t)hx < battle_range_e8_.size() &&
                 battle_range_e8_[(size_t)hy * map_w_ + (size_t)hx] >= 0)
                 box(hx, hy, 1, 1, 0x0F);
+        }
+        return;
+    }
+    // sub_2FD03 idx 18 uses sub_1F19C(edx=1), not sub_4A483: attacker box plus the target
+    // frame on a valid hostile hover (same rendering as battle_atk_phase_ == 1).
+    if (battle_weapon_pending_si_ >= 0 && battle_weapon_pending_kind_ == 6) {
+        box(u.x, u.y, 1, 1, 0x0C);
+        const int mx = input_.get_mouse_x(), my = input_.get_mouse_y();
+        int htx = -1, hty = -1;
+        if (mx >= 0 && my >= 0) {
+            htx = cam_tile_x_ + (mx - cam_fine_x_ - TILE_ANCHOR_X) / TOWN_TILE_W;
+            hty = cam_tile_y_ + (my - cam_fine_y_ - TILE_ANCHOR_Y + 16 * 64) / TOWN_TILE_H - 64;
+        }
+        if (htx >= 0 && hty >= 0 && htx < (int)map_w_ && hty < (int)map_h_ &&
+            battle_e8_grid_.size() == (size_t)map_w_ * (size_t)map_h_ &&
+            battle_e8_grid_[(size_t)hty * map_w_ + (size_t)htx] >= 0) {
+            const int occ = battle_unit_index_at(htx, hty);
+            const bool in_guard = (unsigned)(htx - 2) < (unsigned)((int)map_w_ - 4) &&
+                                  (unsigned)(hty - 4) < (unsigned)((int)map_h_ - 8);
+            if (in_guard && occ >= 0 &&
+                battle_armies_hostile(battle_effective_army(u),
+                                      battle_effective_army(units_[(size_t)occ]), battle_hostility_inverted_))
+                box(htx, hty, 1, 1, 0x0C);
         }
         return;
     }
@@ -12267,16 +12304,20 @@ int CombatII::battle_weapon_f1474(int unit_index, int idx, int dx) {
                                         idx, u.id, dx);
             return -1;
         }
-        // sub_200DE(unit, 3): centre the camera three tiles ahead before the sweep.
-        {
-            int ccx = (int)(int8_t)u.x, ccy = (int)(int8_t)u.y;
-            switch (u.facing & 3) {
-                case 0: ccy += 3; break;
-                case 1: ccx -= 3; break;
-                case 2: ccy -= 3; break;
-                default: ccx += 3; break;
+        // sub_200DE(unit, 3): centre the camera three tiles ahead before the cursor/collection.
+        // The player path already did this when the 4A483 cursor opened (battle_use_weapon).
+        if (battle_f14d8_ == 1) {
+            const int facing = (int)(uint8_t)u.facing;
+            if (facing <= 3) {
+                int ccx = (int)(int8_t)u.x, ccy = (int)(int8_t)u.y;
+                switch (facing) {
+                    case 0: ccy += 3; break;
+                    case 1: ccx -= 3; break;
+                    case 2: ccy -= 3; break;
+                    default: ccx += 3; break;
+                }
+                camera_center_on(ccx, ccy);                     // sub_200DE(unit, 3)
             }
-            camera_center_on(ccx, ccy);                         // sub_200DE(unit, 3)
         }
         const int base_r = (int8_t)battle_lookup_184a4(u.combat_type_5b, 0x38); // sub_2CBFB
         int ti = -1;
@@ -12306,48 +12347,43 @@ int CombatII::battle_weapon_f1474(int unit_index, int idx, int dx) {
             anim_ty = battle_pick_ty_ >= 0 ? battle_pick_ty_ : (int)(int8_t)units_[(size_t)ti].y;
         }
         auto& A = units_[(size_t)unit_index];
-        const int16_t orig44 = A.combat_value_44;
-        if (dx > 1) A.combat_value_44 = (int16_t)((int32_t)orig44 * 2); // [44h] *= 2 when dx > 1
-        const int base = battle_damage(unit_index, ti, 0, 0, 0);
-        A.combat_value_44 = orig44;
-        const int add2eb = (idx == 21) ? 0 : 3000; // 2F6FB: ecx = high word of 744A0+2/744BE (idx21 = 744C0 = 0)
-        const int tmp = add2eb + base;
-        const int fin = battle_weapon_2caca(unit_index, tmp);
-        if (battle_trace_) fprintf(stderr, "COMBAT: f1474[%d]=2EB61 unit=%d dx=%d -> target=%d base=%d tmp=%d final=%d (2DA5E)\n",
-                                    idx, u.id, dx, units_[(size_t)ti].id, base, tmp, fin);
+        // 2EB61 loc_2ECB5: 49ADF/2CBA1 -> 44D6E(1) -> sub_2DA5E(slight/spearfly/fistlv3) ->
+        //   44D6E(0) -> 44D75, then [44h] *= 2 when dx > 1 -> 1D770/2CACA -> [48h] -= fin.
         battle_highlight_add_depth(unit_index);                 // sub_2CBA1 (2EB61 loc_2ECB5)
         // 2EB61 writes no pose here; 2DA5E sets [64h]=9 itself after the 7/8 intro.
-        // 2EB61 loc_2ECB5: 49ADF/2CBA1 -> 44D6E(1) -> sub_2DA5E(slight/spearfly/fistlv3) ->
-        //   44D6E(0) -> 44D75 -> 1D770/2CACA damage.
         battle_dim_row0_ = true;                                 // sub_44D6E(1)
         // 2EB61 passes the 4A483 click tile (manual) or F0648[0] tile (auto) to 49ADF/2DA5E.
         battle_fx_2da5e(unit_index, anim_tx, anim_ty, edi2eb);
         battle_dim_row0_ = false;                                // sub_44D6E(0)
         battle_highlight_clear();                                // sub_44D75
         if (should_exit_ || (size_t)unit_index >= units_.size()) return 1;
-        // 2EB61 after loc_2ED0D: right after [48h] -= fin, edx < 2 runs sub_2E896 (target,
-        // attacker facing) knockback before 46359.
-        if (edi2eb < 2) battle_knockback_2e896(ti, A.facing & 3);
+        const int16_t orig44 = A.combat_value_44;
+        if (dx > 1) A.combat_value_44 = (int16_t)((int32_t)orig44 * 2); // [44h] *= 2 when dx > 1
+        const int base = battle_damage(unit_index, ti, 0, 0, 0);
+        const int add2eb = (idx == 21) ? 0 : 3000; // 2F6FB: ecx = high word of 744A0+2/744BE (idx21 = 744C0 = 0)
+        const int tmp = add2eb + base;
+        const int fin = battle_weapon_2caca(unit_index, tmp);
+        // loc_2ED0D: [F0648[0]+48h] -= fin (exact raw HP, including the x100 remainder).
         {
             auto& T = units_[(size_t)ti];
-            const int old_raw = battle_hp_raw(T);
-            int new_raw = old_raw - fin;
-            if (new_raw > battle_max_hp_raw(T)) new_raw = battle_max_hp_raw(T);
+            const int new_raw = battle_hp_raw(T) - fin;
             const int new_hp = new_raw <= 0 ? 0 : (new_raw + 99) / 100;
-            const int delta = new_hp - T.hp;
-            if (delta != 0) {
-                VmEvent hp; hp.type = VmEventType::Hp; hp.hp_unit = ti;
-                hp.hp_delta = delta; hp.hp_dir = A.facing & 3; hp.hp_killer = unit_index;
-                play_hp_change(hp);
-                if (should_exit_) return 1;
-            } else {
-                run_unit_hp_trigger(ti, unit_index, 1);
-            }
+            T.hp = new_hp;
+            T.hp_deficit = new_hp > 0 ? new_hp * 100 - new_raw : -new_raw;
         }
-        run_unit_hp_trigger(unit_index, -1, 1);
-        reset_unit_pose(units_[(size_t)unit_index]);
-        game_timer_set(6);
-        battle_target_list_.clear();
+        A.combat_value_44 = orig44;                              // restore [44h]
+        if (battle_trace_) fprintf(stderr, "COMBAT: f1474[%d]=2EB61 unit=%d dx=%d -> target=%d base=%d tmp=%d final=%d (2DA5E)\n",
+                                    idx, u.id, dx, units_[(size_t)ti].id, base, tmp, fin);
+        // loc_2ED0D: edx < 2 runs sub_2E896(target, caster facing) after the HP subtract.
+        if (edi2eb < 2) battle_knockback_2e896(ti, A.facing & 3);
+        if (should_exit_) return 1;
+        // loc_2ED58: sub_46359(target, fin) -> sub_1ED45(caster) -> sub_12124(caster).
+        battle_terrain_damage_46359(ti, fin);                    // sub_46359
+        if (should_exit_) return 1;
+        battle_damage_fx_triggers(battle_target_list_, unit_index); // sub_1ED45(caster)
+        if (should_exit_) return 1;
+        if ((size_t)unit_index < units_.size())
+            reset_unit_pose(units_[(size_t)unit_index]);         // sub_12124(caster)
         return 1;
     }
     if (idx == 5 || idx == 10) { // sub_2F5D7/2F706 -> sub_2E25B (hon.nsp slash + 2CAF7)
@@ -12766,6 +12802,18 @@ void CombatII::battle_weapon_cursor_grid_init(int unit_index, int si) {
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return;
     if (map_w_ == 0 || map_h_ == 0) return;
     const int kind = battle_weapon_cursor_kind(unit_index, si);
+    if (kind == 6) {
+        // sub_2FD03: sub_13F08(2, 2, W-4, H-4, 1) fills the map interior with 1. The border keeps
+        // the previous E8F46 contents (the ring's 1CC09 range grid).
+        battle_e8_grid_.assign((size_t)map_w_ * (size_t)map_h_, -1);
+        if (battle_range_e8_.size() == battle_e8_grid_.size()) {
+            for (size_t i = 0; i < battle_range_e8_.size(); ++i)
+                battle_e8_grid_[i] = battle_range_e8_[i];
+        }
+        battle_wc5_fill_e8_rect(battle_e8_grid_, (int)map_w_, (int)map_h_,
+                                2, 2, (int)map_w_ - 4, (int)map_h_ - 4, 1);
+        return;
+    }
     if (kind < 1 || kind > 5) return;
 
     if (kind == 2 || kind == 5) {
@@ -12859,7 +12907,12 @@ bool CombatII::battle_weapon_pick_valid(int unit_index, int kind, int si) {
     if (battle_pick_tx_ < 0 || battle_pick_ty_ < 0) return false;
     const int tx = battle_pick_tx_, ty = battle_pick_ty_;
     if (tx >= (int)map_w_ || ty >= (int)map_h_) return false;
-    if (kind == 6) return battle_weapon_pick_target(unit_index, true) >= 0; // 2FD03 (sub_1F19C)
+    if (kind == 6) {
+        // sub_1F19C(edx=1): 13CBD >= 0, 11DB2 (guard + occupant), 1201D hostile.
+        if (battle_e8_grid_.size() != (size_t)map_w_ * (size_t)map_h_) return false;
+        if (battle_ai_wc5_diff_read(battle_e8_grid_, tx, ty) < 0) return false; // sub_13CBD
+        return battle_weapon_pick_target(unit_index, true) >= 0;
+    }
     const auto& A = units_[(size_t)unit_index];
     const int ax = (int)(int8_t)A.x, ay = (int)(int8_t)A.y;
     if (kind == 1 || kind == 3) {
@@ -14387,17 +14440,39 @@ int CombatII::battle_use_weapon(int unit_index, int si) {
     // picked it spends no TP and waits on the cursor (battle_player_input takes the click and
     // calls this function again).
     if (battle_weapon_needs_cursor(i) && battle_pick_tx_ < 0) {
+        const int kind = battle_weapon_cursor_kind(unit_index, si);
+        if (kind == 1) {
+            // sub_2EB61 start: sub_200DE(unit, 3) moves the camera before the 4A483 cursor opens.
+            const int facing = (int)(uint8_t)u.facing;
+            if (facing <= 3) {
+                int ccx = (int)(int8_t)u.x, ccy = (int)(int8_t)u.y;
+                switch (facing) {
+                    case 0: ccy += 3; break;
+                    case 1: ccx -= 3; break;
+                    case 2: ccy -= 3; break;
+                    default: ccx += 3; break;
+                }
+                camera_center_on(ccx, ccy);                  // sub_200DE(unit, 3)
+                if (should_exit_) return 0;
+            }
+        }
         battle_weapon_pending_si_ = si;
-        battle_weapon_pending_kind_ = battle_weapon_cursor_kind(unit_index, si);
+        battle_weapon_pending_kind_ = kind;
         battle_weapon_pending_2ca40_ = w2340;
         battle_cursor_mouse_x_ = input_.get_mouse_x();   // cursor opens
         battle_cursor_mouse_y_ = input_.get_mouse_y();
-        if (battle_weapon_pending_kind_ >= 1 && battle_weapon_pending_kind_ <= 5) {
+        if (kind >= 1 && kind <= 5) {
             battle_target_list_.clear();                 // F0B9C+2 = 0 before the cursor
             battle_weapon_cursor_grid_init(unit_index, si); // 2EB61/2E25B candidate grid
+        } else if (kind == 6) {
+            // sub_2FD03: sub_13F08(2,2,W-4,H-4,1) then sub_1F19C(edx=1).
+            battle_weapon_cursor_grid_init(unit_index, si);
+            battle_1f19c_cursor_enter(unit_index);
+            if (should_exit_) return 0;
         }
         if (battle_trace_)
-            fprintf(stderr, "COMBAT: weapon unit=%d si=%d -> 4A483 target cursor (no consume)\n", u.id, si);
+            fprintf(stderr, "COMBAT: weapon unit=%d si=%d -> %s target cursor (no consume)\n",
+                    u.id, si, kind == 6 ? "1F19C" : "4A483");
         return 0;
     }
     const int w1474 = battle_weapon_f1474(unit_index, i, w2340);
