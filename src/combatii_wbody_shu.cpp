@@ -8,7 +8,7 @@
 //      Facing 1/3 (west/east) offsets the start y, 0/2 (south/north) the start x, by
 //      -1/0/+1, sweeping three rows of a 3-wide by 7-deep corridor. An empty list
 //      returns -1 (loc_378C0).
-//   2. 1FEA4 (shu.nsp) - 103A8 (weather tick off) - 200DE (caster) - 1033B(5) -
+//   2. 1FEA4 (shu.nsp) - 103A8 (weather tick off) - 200DE (caster, 4 ahead) - 1033B(5) -
 //      44D89 (all targets) -> 454B3 -> 44D6E(1) -> 30824(0,28h) -> 5E9E8 -> 499E4.
 //   3. cx = (facing 1|3) ? 0 : 10h - the NSP 16-frame block selector (horizontal /
 //      vertical). Anchor = 10971(x)+0Ch / 10988(y)-2. 11EE4 (caster), 1214F (target
@@ -95,7 +95,12 @@ int CombatII::battle_fx_377a6_anim(int unit_index) {
     }
     const int nframes = (int)magic_frames_.size();
     weather_tick_enabled_ = false;                                       // sub_103A8
-    camera_center_on((int)(int8_t)A.x, (int)(int8_t)A.y);                // sub_200DE (edx=0)
+    {
+        int cam_x = 0, cam_y = 0;
+        if (battle_camera_ahead_200de((int)(uint8_t)A.facing, (int)(int8_t)A.x, (int)(int8_t)A.y,
+                                      4, cam_x, cam_y))
+            camera_center_on(cam_x, cam_y);                              // sub_200DE (edx=4)
+    }
     game_timer_set(5);                                                   // sub_1033B(5)
     for (int ti : targets) battle_highlight_add(ti);                     // sub_44D89 for all
     battle_fx_world();                                                   // sub_454B3

@@ -10995,6 +10995,13 @@ void CombatII::battle_spell_pace_287af() {
 bool CombatII::battle_fx_projectile_2016a(int unit_index, int tx, int ty, int subframe) {
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return false;
     if (!battle_nsp_load("f_arrow.nsp") || magic_frames_.empty()) return false;
+    {
+        auto& C = units_[(size_t)unit_index];
+        int cam_x = 0, cam_y = 0;
+        if (battle_camera_ahead_200de((int)(uint8_t)C.facing, (int)(int8_t)C.x, (int)(int8_t)C.y,
+                                      3, cam_x, cam_y))
+            camera_center_on(cam_x, cam_y);                         // sub_200DE(caster, 3)
+    }
     int sx = 0, sy = 0;
     unit_screen_center(units_[(size_t)unit_index], sx, sy);         // 10971/10988
     sx += 12; sy += 2;                                             // +0Ch / +2
@@ -12432,14 +12439,10 @@ int CombatII::battle_weapon_f1474(int unit_index, int idx, int dx) {
         battle_ssp_play("death.ssp", 0x32);                       // sub_4F460
         battle_ssp_play("bomb.ssp", 0x33);                        // sub_4F460
         {
-            int ccx = (int)(int8_t)u.x, ccy = (int)(int8_t)u.y;
-            switch (u.facing & 3) {
-                case 0: ccy += 3; break;                          // 200DE facing 0: +y
-                case 1: ccx -= 3; break;                          // 200DE facing 1: -x
-                case 2: ccy -= 3; break;                          // 200DE facing 2: -y
-                default: ccx += 3; break;                         // 200DE facing 3: +x
-            }
-            camera_center_on(ccx, ccy);                           // sub_200DE(unit,3)
+            int ccx = 0, ccy = 0;
+            if (battle_camera_ahead_200de((int)(uint8_t)u.facing, (int)(int8_t)u.x, (int)(int8_t)u.y,
+                                          3, ccx, ccy))
+                camera_center_on(ccx, ccy);                       // sub_200DE(unit,3)
         }
 
         // loc_2E49A: pose 6, 1033B(1Eh), then 3 present/wait frames (6 -> 7 -> 8 -> 9).
@@ -12452,6 +12455,7 @@ int CombatII::battle_weapon_f1474(int unit_index, int idx, int dx) {
         }
         battle_highlight_clear();                                 // sub_44D75
         for (int ti : targets) battle_highlight_add(ti);          // sub_44D89 per target
+        u.fx_sprite_hidden = true;                                // sub_11F74(unit.x, unit.y, 0)
 
         // loc_2E54D..loc_2E69D: 12-frame caster NC2 trail (poses 5..9). Each step moves
         // var_20/var_18 (the caster) by (target - caster)/5, so index 11 is the first
@@ -12524,9 +12528,9 @@ int CombatII::battle_weapon_f1474(int unit_index, int idx, int dx) {
 
         // loc_2E6B5: after the last trail frame the caster lands on the var_1C/var_8
         // endpoint tile (the 2E0F0 E8 cell or the 4A483 landing cell): sub_109A3(var_1C),
-        // sub_109CE(var_8+4), then sub_11E04 occupies the new tile (the port's units_
-        // position is the occupancy). The original has no target-count gate here, so an
-        // empty list still lands on the picked cell.
+        // sub_109CE(var_8+4), then sub_11E04 occupies the new tile (clears fx_sprite_hidden,
+        // which modelled sub_11F74 releasing the start tile). The original has no
+        // target-count gate here, so an empty list still lands on the picked cell.
         // var_1C/var_8 are the fixed endpoints ex/ey; var_20/var_18 are only the
         // interpolated trail positions and never reach the endpoint exactly.
         // 109A3 subtracts only the 4px base (the trail's +0C centre offset stays inside
@@ -12538,6 +12542,7 @@ int CombatII::battle_weapon_f1474(int unit_index, int idx, int dx) {
             M.x = nx;
             M.y = ny;
             M.anim_frame = 6;                                     // [ebp+64h] = 6
+            M.fx_sprite_hidden = false;                           // sub_11E04 re-occupies the landing tile
         }
 
         // loc_2E6FD/loc_2E726: 44D75 -> 2CBA1 -> 1214F targets, then 1033B(9), sfx(33)

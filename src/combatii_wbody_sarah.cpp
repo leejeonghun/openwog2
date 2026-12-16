@@ -28,7 +28,7 @@
 //      as `sar 3` does.
 //   3. Setup: zero the 10 particle slots -> 1FEA4 (sarah.nsp) -> 103A8 (weather freeze) ->
 //      save facing (var_18) -> 11EE4 (release the old cell) -> 2CBA1 (register depth) ->
-//      1033B(5) -> 44D6E(1) (map dim) -> 200DE(unit, 0) (camera to the caster tile) ->
+//      1033B(5) -> 44D6E(1) (map dim) -> 200DE(unit, 3) (camera 3 tiles ahead) ->
 //      4x { 30824(0, 0Ah); inc ebx; 499E4 } (mix 0x60..0xFF of the palette 10% toward 0).
 //   4. Nine passes:
 //      - poses 5 and 6 for 3 frames each: 3555A (target wobble) -> 454B3 -> 12F2A (caster) ->
@@ -59,8 +59,8 @@
 //   2CBA1 -> battle_highlight_add_depth, 44D75 -> battle_highlight_clear,
 //   44D6E -> battle_dim_row0_, 30824 -> fx_pal_mix(0x60,0x100,0,..),
 //   1033B -> game_timer_set, 499E4 -> wait_game_tick, 499BD -> combat_rand,
-//   4F4CD -> sfx, 10971/10988 -> TILE_ANCHOR, 200DE(unit,0) -> camera_center_on(caster
-//   tile), 103A8/103A0 -> weather_tick_enabled_, 1D770/2CACA/45BFB/45ED2/1ED45 ->
+//   4F4CD -> sfx, 10971/10988 -> TILE_ANCHOR, 200DE(unit,3) -> camera_center_on(caster
+//   tile + 3 along the facing), 103A8/103A0 -> weather_tick_enabled_, 1D770/2CACA/45BFB/45ED2/1ED45 ->
 //   battle_damage / battle_weapon_2caca / play_hp_change / run_unit_hp_trigger,
 //   287AF -> game_timer_set(6) (same hit-pace approximation as the other weapon bodies).
 //
@@ -176,7 +176,11 @@ int CombatII::battle_fx_356db_anim(int unit_index) {
         battle_highlight_add_depth(unit_index);              // sub_2CBA1
         game_timer_set(5);                                   // sub_1033B(5)
         battle_dim_row0_ = true;                             // sub_44D6E(1)
-        camera_center_on(ux, uy);                            // sub_200DE(unit, 0)
+        {
+            int cam_x = 0, cam_y = 0;
+            if (battle_camera_ahead_200de((int)(uint8_t)A.facing, ux, uy, 3, cam_x, cam_y))
+                camera_center_on(cam_x, cam_y);              // sub_200DE(unit, 3)
+        }
         for (int i = 0; i < 4 && !should_exit_; ++i) {       // `cmp bx,4; jl`
             fx_pal_mix(0x60, 0x100, 0, 0x0A);                // sub_30824(0, 0Ah)
             wait_retrace(2);                                 // 30824 = 5F945 + 5FD1C
