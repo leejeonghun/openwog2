@@ -9896,6 +9896,8 @@ int CombatII::battle_spell_28ed6(int unit_index, int row, int k, int tx, int ty)
 // sub_29273 (rows 0/1/2 d1): Fire/Ice/T.Blade. 28982(push 0 = ally) picks one unit, then
 // ASM 292EA..2942B: 4F460("enchant.ssp",32h) -> 4F4CD(32h) -> element effect
 // (204E8 / 5637D / 2262C / 22767 / 229CC) -> 12124(caster) -> 2914A(target).
+// Manual casters with code_b > 4 loop back to target selection after the announce (29273
+// `cmp byte ptr [esi+5Ch],4; ja loc_292CA`); the AI path skips that loop.
 // 2914A sets [15h] = ([15h]&0xF8) | bit (bit = 1/2/4) with enchant duration
 // [16h] = word_74488[k]. When code_b >= 7 the buff is skipped entirely (2914A
 // `cmp byte ptr [eax+5Ch],7; jnb`).
@@ -9910,6 +9912,13 @@ int CombatII::battle_spell_29273(int unit_index, int bit, int k, int tx, int ty)
     }
     battle_spell_announce(unit_index, battle_spell_name_);       // 29273 -> 28889
     if (should_exit_) return 0;
+    // ASM 29273+74: after the manual 28982 pick/announce, `cmp [esi+5Ch],4; ja loc_292CA`
+    // reopens the 4A483 target cursor for a caster form above 4. Only the AI path (292C1)
+    // skips this check. 28982 clears F0B9C+2 on entry, so clear the target list before 3.
+    if (!battle_spell_auto_ && units_[(size_t)unit_index].code_b > 4) {
+        battle_target_list_.clear();
+        return 3;
+    }
     const int q1 = (bit == 1) ? 1 : (bit == 2) ? 8 : 15;         // fire / ice / thunder
     const int r_code = q1 * 3 + k;
     battle_spell_load_ssps(r_code);                              // 4F460 enchant.ssp 32h
