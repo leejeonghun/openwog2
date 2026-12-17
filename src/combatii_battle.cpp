@@ -9893,8 +9893,10 @@ int CombatII::battle_spell_28ed6(int unit_index, int row, int k, int tx, int ty)
     return 0;
 }
 
-// sub_29273 (rows 0/1/2 d1): Fire/Ice/T.Blade. 28982(push 0 = ally) picks one unit, then the
-// 2914A enchant: [15h] = ([15h]&0xF8) | bit (bit = 1/2/4) with enchant duration
+// sub_29273 (rows 0/1/2 d1): Fire/Ice/T.Blade. 28982(push 0 = ally) picks one unit, then
+// ASM 292EA..2942B: 4F460("enchant.ssp",32h) -> 4F4CD(32h) -> element effect
+// (204E8 / 5637D / 2262C / 22767 / 229CC) -> 12124(caster) -> 2914A(target).
+// 2914A sets [15h] = ([15h]&0xF8) | bit (bit = 1/2/4) with enchant duration
 // [16h] = word_74488[k]. When code_b >= 7 the buff is skipped entirely (2914A
 // `cmp byte ptr [eax+5Ch],7; jnb`).
 int CombatII::battle_spell_29273(int unit_index, int bit, int k, int tx, int ty) {
@@ -9908,6 +9910,19 @@ int CombatII::battle_spell_29273(int unit_index, int bit, int k, int tx, int ty)
     }
     battle_spell_announce(unit_index, battle_spell_name_);       // 29273 -> 28889
     if (should_exit_) return 0;
+    const int q1 = (bit == 1) ? 1 : (bit == 2) ? 8 : 15;         // fire / ice / thunder
+    const int r_code = q1 * 3 + k;
+    battle_spell_load_ssps(r_code);                              // 4F460 enchant.ssp 32h
+    sfx(0x32);                                                   // 4F4CD(32h)
+    // 204E8/2262C/22767/229CC also call 4F4CD(32h) inside (5637D does not), matching the
+    // original second play. On load failure, keep the cleanup battle_magic_fx used to do.
+    if (!battle_fx_driver(r_code, unit_index, tx, ty)) {          // 204E8/5637D/2262C/22767/229CC
+        magic_fx_draws_.clear();
+        battle_nsp_release();
+    }
+    if (should_exit_) return 0;
+    if ((size_t)unit_index < units_.size())
+        reset_unit_pose(units_[(size_t)unit_index]);             // 29411 -> sub_12124(caster)
     auto& tgt = units_[(size_t)target];
     if (tgt.code_b < 7) {                                        // 2914A `cmp [eax+5Ch],7; jnb`
         // ASM 34619..34634: when [15h]&7 is already set, the shipped code still prints the
@@ -11852,9 +11867,11 @@ int CombatII::battle_cast_magic(int unit_index, int r_code, int tx, int ty) {
     // Turn Undead (q1 24) plays its per-target 59675 star in the handler, so it must not also
     // run the 72..74 fx_driver through battle_magic_fx.
     const bool fx_inside_handler =
-        (q1_fx == 3 || q1_fx == 6 || q1_fx == 10 || q1_fx == 13 || q1_fx == 17 ||
-         q1_fx == 20 || q1_fx == 24 || q1_fx == 25 || q1_fx == 27 || q1_fx == 45 ||
-         q1_fx == 47);   // 2C566 loads b-hole/bolt3 and plays 26E1F in the handler
+        (q1_fx == 1 || q1_fx == 3 || q1_fx == 6 || q1_fx == 8 || q1_fx == 10 ||
+         q1_fx == 13 || q1_fx == 15 || q1_fx == 17 || q1_fx == 20 || q1_fx == 24 ||
+         q1_fx == 25 || q1_fx == 27 || q1_fx == 45 || q1_fx == 47);
+    // 29273 (q1 1/8/15) loads/plays enchant.ssp and runs its driver before 2914A;
+    // 2C566 loads b-hole/bolt3 and plays 26E1F in the handler.
     if (!fx_inside_handler) {
         battle_magic_fx(r_code, unit_index, fx_tx, fx_ty);
         if (should_exit_ || (size_t)unit_index >= units_.size()) return 0;
