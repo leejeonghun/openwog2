@@ -9899,7 +9899,7 @@ int CombatII::battle_spell_28ed6(int unit_index, int row, int k, int tx, int ty)
 // Manual casters with code_b > 4 loop back to target selection after the announce (29273
 // `cmp byte ptr [esi+5Ch],4; ja loc_292CA`); the AI path skips that loop.
 // 2914A sets [15h] = ([15h]&0xF8) | bit (bit = 1/2/4) with enchant duration
-// [16h] = word_74488[k]. When code_b >= 7 the buff is skipped entirely (2914A
+// [16h] = word_74488[k+2]. When code_b >= 7 the buff is skipped entirely (2914A
 // `cmp byte ptr [eax+5Ch],7; jnb`).
 int CombatII::battle_spell_29273(int unit_index, int bit, int k, int tx, int ty) {
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return 4;
@@ -10081,8 +10081,10 @@ int CombatII::battle_spell_2b1d0(int unit_index, int kind, int k, int tx, int ty
         auto& t = units_[(size_t)target];
         if (t.sprite_type >= 0x12C) continue;
         // sub_25C88: 50-frame cure.nsp particle. The original calls it before applying the
-        //   status (ecx = target, eax/edx = target type x/y, ebx = caster level).
-        battle_fx_25c88(target, (int)(int8_t)t.x, (int)(int8_t)t.y, k);
+        //   status (ecx = target, eax/edx = target type x/y, ebx = k for Cure, k+3 for
+        //   Confuse; the frame number is ebx*5 + age/2).
+        battle_fx_25c88(target, (int)(int8_t)t.x, (int)(int8_t)t.y,
+                        (kind == 1) ? k + 3 : k);
         if (kind == 0) {
             const bool had_confuse = (t.combat_flags_1e & 0x10) != 0;
             const bool ready_unit = battle_effective_army(t) == 1 && t.battle_gauge == 0xFF &&
@@ -10114,12 +10116,28 @@ int CombatII::battle_spell_2b1d0(int unit_index, int kind, int k, int tx, int ty
 }
 
 // sub_2B391 (row 4 d0..d4,d6): one-shot diamond buff for allies and hostiles.
+//   The wrappers pass the duration slot in cx (sub_2BE3B..2BF2F asm: ecx=1/2/3/1/3):
 //   bit 0x08/0x10/0x20/0x40 = Power UP/Speed UP/Magic Armor/Bless -> [15h] |= bit,
-//   [16h+2*k] = word_7448A[k]. 0x20 is skipped when 0x40 is already set.
-//   bit 0x800 (Silence) / 0x2000 (Curse) = hostile targets -> [1Eh] |= 8 / 0x20,
-//   duration in [1Fh+2*k].
+//   [16h+2*cx] = word_7448A[k] (cx 1 -> +18h, 2 -> +1Ah, 3 -> +1Ch). 0x20 is skipped
+//   when 0x40 is already set.
+//   bit 0x800 (Silence) -> [1Eh] |= 8, [1Fh+2*cx] = [21h] = word_7448A[k].
+//   bit 0x2000 (Curse)  -> [1Eh] |= 0x20, [1Fh+2*cx] = [25h] = word_74488[k].
+//   For each target the original plays the effect at the target tile first
+//   (261FC/26391/26584/26672/26810/26B1F), then applies the status.
 int CombatII::battle_spell_2b391(int unit_index, int bit, int k, int tx, int ty) {
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return 4;
+    // Wrapper 4F460(assist-u/assist-d.ssp, 32h) before sub_2B391.
+    int q1 = 0;
+    switch (bit) {
+        case 0x08: q1 = 28; break;
+        case 0x10: q1 = 29; break;
+        case 0x20: q1 = 30; break;
+        case 0x40: q1 = 31; break;
+        case 0x800: q1 = 32; break;
+        case 0x2000: q1 = 34; break;
+        default: break;
+    }
+    if (q1 != 0) battle_spell_load_ssps(q1 * 3 + k);
     const auto& u = units_[(size_t)unit_index];
     int cx = tx, cy = ty;
     if (cx < 0 || cy < 0 || cx >= (int)map_w_ || cy >= (int)map_h_) {
@@ -10148,28 +10166,48 @@ int CombatII::battle_spell_2b391(int unit_index, int bit, int k, int tx, int ty)
         if (ti < 0 || (size_t)ti >= units_.size()) continue;
         auto& o = units_[(size_t)ti];
         if (!o.active || o.hp <= 0 || o.sprite_type >= 0x12C) continue;
+        const int ux = (int)(int8_t)o.x, uy = (int)(int8_t)o.y;
         switch (bit) {
-            case 0x08: o.combat_flags_15 = (uint8_t)(o.combat_flags_15 | 0x08); o.buff_16 = kAilDuration[di_a]; break;
-            case 0x10: o.combat_flags_15 = (uint8_t)(o.combat_flags_15 | 0x10); o.buff_18 = kAilDuration[di_a]; break;
-            case 0x20:
-                if (o.combat_flags_15 & 0x40) continue;          // `test byte [ecx+15h],40h`
-                o.combat_flags_15 = (uint8_t)(o.combat_flags_15 | 0x20);
-                o.buff_1a = kAilDuration[di_a];
+            case 0x08: {                                           // loc_2B4B2 Power UP
+                battle_fx_261fc(unit_index, ux, uy, k);
+                if (should_exit_) return 0;
+                o.combat_flags_15 = (uint8_t)(o.combat_flags_15 | 0x08);
+                o.buff_18 = kAilDuration[di_a];                    // cx=1 -> [18h] = word_7448A[k]
                 break;
-            case 0x40: o.combat_flags_15 = (uint8_t)(o.combat_flags_15 | 0x40); o.buff_1c = kAilDuration[di_a]; break;
+            }
+            case 0x10: {                                           // loc_2B4CA Speed UP
+                battle_fx_26391(unit_index, ux, uy, k);
+                if (should_exit_) return 0;
+                o.combat_flags_15 = (uint8_t)(o.combat_flags_15 | 0x10);
+                o.buff_1a = kAilDuration[di_a];                    // cx=2 -> [1Ah] = word_7448A[k]
+                break;
+            }
+            case 0x20:                                             // loc_2B4E2 Magic Armor
+                if (o.combat_flags_15 & 0x40) continue;            // `test byte [ecx+15h],40h`
+                battle_fx_26584(unit_index, ux, uy, k);
+                if (should_exit_) return 0;
+                o.combat_flags_15 = (uint8_t)(o.combat_flags_15 | 0x20);
+                o.buff_1c = kAilDuration[di_a];                    // cx=3 -> [1Ch] = word_7448A[k]
+                break;
+            case 0x40: {                                           // loc_2B504 Bless
+                battle_fx_26672(unit_index, ux, uy, k);
+                if (should_exit_) return 0;
+                o.combat_flags_15 = (uint8_t)(o.combat_flags_15 | 0x40);
+                o.buff_1c = kAilDuration[di_a];                    // cx=3 -> [1Ch] = word_7448A[k]
+                break;
+            }
             case 0x800: {                                          // loc_2B558 Silence
+                battle_fx_26810(unit_index, ux, uy, k);
+                if (should_exit_) return 0;
                 o.combat_flags_1e = (uint8_t)(o.combat_flags_1e | 0x08);
-                // `add ecx, 2*k` -> [1Fh+2k] = word_7448A[di]
-                if (k <= 0) o.ail_1f = kAilDuration[di_a];
-                else if (k == 1) o.ail_21 = kAilDuration[di_a];
-                else o.ail_23 = kAilDuration[di_a];
+                o.ail_21 = kAilDuration[di_a];                     // cx=1 -> [1Fh+2] = [21h]
                 break;
             }
             case 0x2000: {                                         // loc_2B58F Curse
+                battle_fx_26b1f(unit_index, ux, uy, k);
+                if (should_exit_) return 0;
                 o.combat_flags_1e = (uint8_t)(o.combat_flags_1e | 0x20);
-                if (k <= 0) o.ail_1f = kAilDuration[di];           // [1Fh+2k] = word_74488[di]
-                else if (k == 1) o.ail_21 = kAilDuration[di];
-                else o.ail_23 = kAilDuration[di];
+                o.ail_25 = kAilDuration[di];                       // cx=3 -> [1Fh+6] = [25h]
                 break;
             }
             default: break;
@@ -10576,7 +10614,7 @@ int CombatII::battle_spell_2c566(int unit_index, int k, int tx, int ty) {
 // sub_29514 (row 0/1/2 d2): Fire Field / Ice Fog / E.Field.
 //   ASM: dx = k (level), bx = row (0/1/2 - sub_2B75A/2B848/2B919 pass 0/1/2).
 //   bx == 1 (Ice Fog) -> 22AF9(icewind/icestor/icetypho) with 1000 damage.
-//   Otherwise -> dx branch k0 = 20620(f_field) / k1 = 28C8A / k2 = 20DDF(energy_f) with
+//   Otherwise -> dx branch k0 = 20620(f_field) / k1 = 2095A / k2 = 20DDF(energy_f) with
 //   2000 damage. Collection: k == 1 uses the 9x3 slab of sub_28C8A (1A452 count=9 rows=3),
 //   otherwise 28B24 -> 28A97 diamond of radius k+3. Range = 184A4 + (k == 1 ? 5 : k+5).
 //   28728(edx=base, ebx=0x1E, ecx=bx) and 29437(edx=bx==2?4:bx+1, ebx=0x32, ecx=k).
@@ -10607,6 +10645,10 @@ int CombatII::battle_spell_field(int unit_index, int g, int k, int tx, int ty) {
         if (vx < 0 || vy < 0 || vx >= (int)map_w_ || vy >= (int)map_h_) return;
         const int oi = battle_unit_index_at(vx, vy);
         if (oi < 0 || (size_t)oi >= units_.size()) return;
+        // 29514 AI k!=1 path: sub_11EE4 clears the caster occupancy before sub_28A97, so
+        // the caster is never a victim even when hostility is inverted. k==1 (28C8A)
+        // does not clear it.
+        if (battle_spell_auto_ && k != 1 && oi == unit_index) return;
         const auto& other = units_[(size_t)oi];
         if (!battle_armies_hostile(battle_effective_army(u), battle_effective_army(other),
                                    battle_hostility_inverted_)) return;
@@ -11878,8 +11920,12 @@ int CombatII::battle_cast_magic(int unit_index, int r_code, int tx, int ty) {
     const bool fx_inside_handler =
         (q1_fx == 1 || q1_fx == 3 || q1_fx == 6 || q1_fx == 8 || q1_fx == 10 ||
          q1_fx == 13 || q1_fx == 15 || q1_fx == 17 || q1_fx == 20 || q1_fx == 24 ||
-         q1_fx == 25 || q1_fx == 27 || q1_fx == 45 || q1_fx == 47);
+         q1_fx == 25 || q1_fx == 27 ||
+         q1_fx == 28 || q1_fx == 29 || q1_fx == 30 || q1_fx == 31 ||
+         q1_fx == 32 || q1_fx == 34 ||
+         q1_fx == 45 || q1_fx == 47);
     // 29273 (q1 1/8/15) loads/plays enchant.ssp and runs its driver before 2914A;
+    // 2B391 (q1 28..32/34) plays its effect per target inside the handler;
     // 2C566 loads b-hole/bolt3 and plays 26E1F in the handler.
     if (!fx_inside_handler) {
         battle_magic_fx(r_code, unit_index, fx_tx, fx_ty);
