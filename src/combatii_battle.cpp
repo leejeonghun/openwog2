@@ -10236,17 +10236,14 @@ int CombatII::battle_spell_2ba8e(int unit_index, int k, int tx, int ty) {
     static constexpr int kWide[3] = {5000, 8000, 12000};   // dword_2840A (only 3 dwords copied)
     const int wk = (k < 0) ? 0 : (k > 2 ? 2 : k);
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return 4;
-    const auto& u = units_[(size_t)unit_index];
     if (tx < 0 || ty < 0 || tx >= (int)map_w_ || ty >= (int)map_h_) return 3;
-    const int base_range = battle_lookup_184a4(u.combat_type_5b, 0x36);
     // 2B031 manual loc_2B0D4: sub_28465(5) after the 28540 grid; 4A483 only returns tiles
     // with 13CBD >= 0. The handler also marks the caster tile (13D02) unconditionally.
+    // The AI branch takes sub_42375's centre as-is (only its 49ADF <= 10h final check).
     if (!battle_spell_auto_) {
         const std::vector<int16_t> reach = battle_spell_range_grid(unit_index, 5, true);
         if (reach.size() != (size_t)map_w_ * (size_t)map_h_ ||
             reach[(size_t)ty * map_w_ + (size_t)tx] < 0) return 3;
-    } else if (std::abs(tx - (int)(int8_t)u.x) + std::abs(ty - (int)(int8_t)u.y) > base_range + 5) {
-        return 3;
     }
     // 2B031 stores sub_28465(5) for the 4A483 reach, but the value it passes to
     // 2AF53/2AFE0 is its pushed arg0 (k+2), not the reach. 2BA8E's later 2AFE0
@@ -10587,17 +10584,13 @@ int CombatII::battle_spell_2c468(int unit_index, int k, int tx, int ty) {
 //   roster. Each unit dies when the 1/(8>>k) roll, sprite < 0x12C and [43h] < 32 pass.
 int CombatII::battle_spell_2c566(int unit_index, int k, int tx, int ty) {
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return 4;
-    const auto& u = units_[(size_t)unit_index];
     if (tx < 0 || ty < 0 || tx >= (int)map_w_ || ty >= (int)map_h_) return 3;
-    const int base_range = battle_lookup_184a4(u.combat_type_5b, 0x36);
-    // 2C566: 28B24(ecx=5, push k+3, push 1). The 4A483 cursor is gated by the 28540 grid;
-    // the AI path keeps the collector's Manhattan check.
+    // 2C566: 28B24(ecx=5, push k+3, push 1). The 4A483 cursor is gated by the 28540 grid.
+    // The AI branch takes sub_419F1's centre as-is (only its 49ADF <= 10h final check).
     if (!battle_spell_auto_) {
         const std::vector<int16_t> reach = battle_spell_range_grid(unit_index, 5, false);
         if (reach.size() != (size_t)map_w_ * (size_t)map_h_ ||
             reach[(size_t)ty * map_w_ + (size_t)tx] < 0) return 3;
-    } else if (std::abs(tx - (int)(int8_t)u.x) + std::abs(ty - (int)(int8_t)u.y) > base_range + 5) {
-        return 3;
     }
     // 2C566: 28B24 push radius = k+3 (unlike 2k+3 in 2A1C6).
     if (battle_spell_diamond(unit_index, tx, ty, k + 3, 1) <= 0) return 3;
@@ -10643,19 +10636,16 @@ int CombatII::battle_spell_field(int unit_index, int g, int k, int tx, int ty) {
     // ASM 29552/295DA: collection radius = k+3, reach = sub_28465(=184A4[5Bh][36]) + (k+5).
     // ASM 2952C: k == 1 goes through sub_28C8A(ecx=5), so only +5 is added
     //   (28C8A var_10 = 5 -> 28465).
-    const int range = battle_lookup_184a4(u.combat_type_5b, 0x36) + (k == 1 ? 5 : k + 5);
+    // The AI branch takes sub_419F1/sub_41BF5's centre as-is (only their 49ADF <= 10h check).
+    if (tx < 0 || ty < 0 || tx >= (int)map_w_ || ty >= (int)map_h_) return 3;
     if (!battle_spell_auto_) {
         // 29514 -> 28C8A(ecx=5) / 28B24(ecx=k+5): 4A483 accepts only tiles of the 28540 grid.
         const std::vector<int16_t> reach = battle_spell_range_grid(unit_index, k == 1 ? 5 : k + 5, false);
-        if (tx < 0 || ty < 0 || tx >= (int)map_w_ || ty >= (int)map_h_ ||
-            reach.size() != (size_t)map_w_ * (size_t)map_h_ ||
+        if (reach.size() != (size_t)map_w_ * (size_t)map_h_ ||
             reach[(size_t)ty * map_w_ + (size_t)tx] < 0) {
             if (battle_trace_) fprintf(stderr, "COMBAT: field epicenter rejected unit=%d tile=(%d,%d)\n", u.id, tx, ty);
             return 3;
         }
-    } else if (std::abs(tx - u.x) + std::abs(ty - u.y) > range) {
-        if (battle_trace_) fprintf(stderr, "COMBAT: field epicenter rejected unit=%d tile=(%d,%d)\n", u.id, tx, ty);
-        return 3;
     }
     battle_target_list_.clear();                                 // 28C8A/28A97 clear F0648
     auto add_victim = [&](int vx, int vy) {
