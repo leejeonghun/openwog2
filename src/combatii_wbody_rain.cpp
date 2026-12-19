@@ -9,7 +9,7 @@
 //      scoring, -1 when none); player path is 4A483 cursor -> 13CBD gate -> 1AC08 (radius 2
 //      diamond) -> 1AC59/1A1F8 into F0648.
 //   3. 1FEA4 (rain.nsp) -> 103A8 (weather freeze) -> 50 slots (0x32) x 2 buffers
-//      (_nmalloc_ 0x64) -> 1033B(8) -> 44D6E(1) -> 2CBA1(caster, 3) -> 200DE(caster, 0).
+//      (_nmalloc_ 0x64) -> 1033B(8) -> 44D6E(1) -> 2CBA1(caster, 3) -> 200DE(caster, 3).
 //   4. 4-frame intro: 30824(0, 0Ah) + 454B3 + 5E9E8 + 499E4.
 //   5. 44D75 (clear list) -> 44D89 per target -> 11EE4 (release caster slot) ->
 //      1033B(5) -> anchors from 10971 (x) / 10988 (y).
@@ -34,14 +34,15 @@
 //   facing 0 (south): intro F0DAA[0Dh..0Fh], curtain 16 (F0E6A), seed x+0Fh,  y,
 //                     seg rand(3)+2, angle 15Eh-rand(5Ah), step rand(2)+1, gate 82h+rand(1Eh)
 //   Every slot picks one of the 13 cells of the 1AC59 radius-2 diamond; its target is
-//   10971(cell)+0Ch (x) and 10988(cell)-2 (y).
+//   10971(cell)+0Ch (x) and 10988(cell)-2 (y), except facing 0 (south, loc_3A59E)
+//   which uses 10971(cell)+0Fh (x) and 10988(cell)+5 (y).
 //   Curtain entry = F0DAA + 12*k: 0x60=8, 0xC0=16, 0xF0=20 (no entry is drawn for 3).
 //
 // Port mapping: 1FEA4 -> battle_nsp_load, 1FFCD -> battle_nsp_release,
 //   103A8 -> weather_tick_enabled_ = false, 1033B -> game_timer_set,
 //   44D6E -> battle_dim_row0_, 44D89 -> battle_highlight_add,
 //   44D75 -> battle_highlight_clear, 2CBA1 -> battle_highlight_add_depth,
-//   200DE(unit,0) -> camera_center_on, 30824 -> fx_pal_mix(0x60,0x100,0,..),
+//   200DE(unit,3) -> camera_center_on, 30824 -> fx_pal_mix(0x60,0x100,0,..),
 //   454B3 -> battle_fx_world(+flush)+overlay, 5E9E8 -> battle_fx_commit,
 //   499E4 -> wait_game_tick, 4F4CD -> sfx, 499BD -> combat_rand,
 //   5EFB9 -> fx_blit_nsp (the caller adds the entry xo/yo because the original already
@@ -92,8 +93,8 @@ struct RainSlot {
     int gate_target = 0;    // var_2A4: angle gate target
     int c1 = 0;             // var_3D0: seg growth / death frame counter
     int c2 = 0;             // var_434: step growth counter
-    int tx = 0;             // var_1DC: seed target x (10971 + 0Ch)
-    int ty = 0;             // var_240: seed target y (10988 - 2)
+    int tx = 0;             // var_1DC: seed target x (10971 + 0Ch, south +0Fh)
+    int ty = 0;             // var_240: seed target y (10988 - 2, south +5)
     float velA = 0.0f;      // var_5C4
     float velB = 0.0f;      // var_4FC
     int16_t hx[kRainHistory] = {};  // var_68C
@@ -190,7 +191,12 @@ int CombatII::battle_fx_39a49_anim(int unit_index) {
     game_timer_set(8);                                                         // sub_1033B(8)
     battle_dim_row0_ = true;                                                   // sub_44D6E(1)
     battle_highlight_add_depth(unit_index);                                    // sub_2CBA1(unit,3)
-    camera_center_on((int)(int8_t)A.x, (int)(int8_t)A.y);                      // sub_200DE(unit,0)
+    {
+        int cam_x = 0, cam_y = 0;
+        if (battle_camera_ahead_200de((int)(uint8_t)A.facing, (int)(int8_t)A.x, (int)(int8_t)A.y,
+                                      3, cam_x, cam_y))
+            camera_center_on(cam_x, cam_y);                                    // sub_200DE(unit,3)
+    }
 
     auto frame_flush = [&]() {                                                 // 454B3 + 5E9E8 + 499E4
         battle_fx_world();                                                     // sub_454B3(10AEB/12BEE/4512E)
@@ -290,11 +296,14 @@ int CombatII::battle_fx_39a49_anim(int unit_index) {
             centre_y = (int)(int8_t)A.y;
         }
     }
+    // Facing 0 (south, loc_3A59E) adds +0Fh/+5; the other three branches add +0Ch/-2.
+    const int dia_off_x = (facing == 0) ? 0x0F : 0x0C;
+    const int dia_off_y = (facing == 0) ? 5 : -2;
     for (int r = 0; r < 13; ++r) {
         const int cx = centre_x + kDiamond[r][0];
         const int cy = centre_y + kDiamond[r][1];
-        dia_x[r] = (cx - cam_tile_x_) * TOWN_TILE_W + cam_fine_x_ + TILE_ANCHOR_X + 0x0C;
-        dia_y[r] = (cy - cam_tile_y_) * TOWN_TILE_H + cam_fine_y_ + TILE_ANCHOR_Y - 2;
+        dia_x[r] = (cx - cam_tile_x_) * TOWN_TILE_W + cam_fine_x_ + TILE_ANCHOR_X + dia_off_x;
+        dia_y[r] = (cy - cam_tile_y_) * TOWN_TILE_H + cam_fine_y_ + TILE_ANCHOR_Y + dia_off_y;
     }
 
     for (int i = 0; i < kSlots; ++i) {                                         // loc_39D50 / 3A026 / 3A2C6 / 3A59E

@@ -103,6 +103,20 @@ inline int battle_effective_army(const CombatUnitPlacement& unit) {
     return battle_incremented_raw_army(unit.army); // Explicit fallback for remap paths not represented by the port.
 }
 
+// sub_200DE(eax=unit, edx=n): move the camera n tiles ahead along the raw facing byte.
+// Facing 0 -> y+n, 1 -> x-n, 2 -> y-n, 3 -> x+n; any other byte does nothing (cmp bl,3; ja).
+inline bool battle_camera_ahead_200de(int facing_byte, int tx, int ty, int n, int& ox, int& oy) {
+    ox = tx;
+    oy = ty;
+    switch ((uint8_t)facing_byte) {
+        case 0: oy += n; return true;
+        case 1: ox -= n; return true;
+        case 2: oy -= n; return true;
+        case 3: ox += n; return true;
+        default: return false;
+    }
+}
+
 // ---- SCE unit group record (sub_4ED18 loc_4EFCB .. loc_4F00E) ----
 // Each unit in a group is read as one 0x88-byte record, but the original then inspects the link
 // field (dword at +0x77) of the record it just read:

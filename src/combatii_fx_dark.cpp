@@ -28,7 +28,7 @@
 // family puts the top-left at (centre - size/2 + offset). The port's MagicFxFrame holds
 // .w .h .xo .yo .flat.
 
-// ---- sub_26C9A: Death (q1 58) ----
+// ---- sub_26C9A: Death (q1 44) ----
 //   eax/edx = target tile. 1124A centres the camera on it, 11DB2 finds the unit on that tile,
 //   135EB computes its centre and death.nsp is loaded. Then:
 //     44D6E(1) dims the map and two passes run (di = 0, 1):

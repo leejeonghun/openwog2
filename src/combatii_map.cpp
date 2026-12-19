@@ -3610,7 +3610,9 @@ void CombatII::draw_text_wrapped(int x, int y, const std::string& text) {
     // Text length ends at NUL as in the original (`repne scasb` measures it, then loops that far).
     uint8_t* dest = video_.get_backbuffer();
     if (!dest) return;
-    font_.set_text_mode(4, 0x1000, 0xFF);
+    // sub_5DD5B (and its glyph renderer sub_5DBC6) never writes the text mode globals
+    // (dword_1275F8/1275FC/127604); only sub_5DB66 does. The caller keeps the mode set there, whose
+    // default from sub_55B59 is mode 4 with 0x1100 (foreground 0x11, outline 0x00).
     const int margin = x;
     int cx = x, cy = y;
     int line_x = x;   // x at which the current line started
@@ -3918,7 +3920,7 @@ void CombatII::draw_speaker_frame(int unit_index) {
     };
     put_digits(hx + 1, hy, 0x0000);
     put_digits(hx, hy, (uint16_t)(fcol << 8));
-    font_.set_text_mode(4, 0x1000, 0xFF);                 // restore the default mode for later text
+    font_.set_text_mode(4, 0x1100, 0xFF);                 // restore the sub_55B59 default for later text
 }
 
 // sub_13498 HP number only (no box), extracted from the tail of draw_speaker_frame.
@@ -3953,7 +3955,7 @@ void CombatII::draw_unit_hp_number(const CombatUnitPlacement& u) {
     };
     put_digits(hx + 1, hy, 0x0000);
     put_digits(hx, hy, (uint16_t)(fcol << 8));
-    font_.set_text_mode(4, 0x1000, 0xFF);
+    font_.set_text_mode(4, 0x1100, 0xFF);                 // sub_55B59 default
 }
 
 // sub_13546 (dasm 4957..5022): scan the visible window over CC998, re-check coordinates, then
@@ -4186,15 +4188,16 @@ void CombatII::show_dialogue_line(const std::string& text, int portrait_id,
 }
 
 void CombatII::show_portrait(int portrait_id, int x, int y){
-    // Exact port of the coordinate math in sub_48132 (dasm 75455). The dialogue path (sub_482A5)
-    // passes ecx (camera word pair) = 0, bypassing the sub_10031 scroll correction, and calls with
-    // bx=0, so it goes loc_4824E -> loc_48277:
-    //   loc_4824E: X = anchor_x - width/2
-    //     `mov eax,[esp+0Ah]` reads the low dword (= h<<16 | w) of the adjacent var_14(h)/var_10(w)
-    //     stack slots and `sar 11h` gives width/2 (this path when ebx=0).
-    //   loc_48277: Y = anchor_y - height
-    //     `mov eax,[esp+1Ch+var_18+2]` reads the high word of var_18(h); `sar 11h` gives height.
-    // So x is the horizontal centre and y is the bottom anchor (verified at dasm 87167..87197).
+    // Port of sub_48132 (dasm 75455): eax = x, edx = y, bx = portrait id, ecx = camera word pair.
+    // All four callers (12718, 75722, 75986, 92908) put the portrait id in bx and set ecx=0 with
+    // `xor ecx,ecx` right before the call.
+    // The `mov ebx,[var_C]; call sub_10031; test bx,bx` test reads the ecx argument (camera pair),
+    // not bx (the id). With ecx == 0 the `jnz loc_4824E` is not taken and the fall-through block
+    // runs:
+    //   X = anchor_x - width/2  (`mov eax,[esp+0Ah]; sar 11h`)
+    //   Y = anchor_y - height   (`mov edx,[var_14]; sub esi,edx`)
+    // loc_4824E/loc_48277 are the ecx != 0 camera-correction paths (add 3Ch / subtract, clamp), so
+    // these callers never take them. x is the horizontal centre and y the bottom anchor.
     uint16_t w=0,h=0;
     std::vector<uint8_t> rle;
     std::string path = game_path("PORTRAIT.SYF");

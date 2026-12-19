@@ -57,17 +57,19 @@ void CombatII::battle_fx_silhouette_13669(int unit_index, int color) {
         draw(battle_rider_image_type(u), u.stored_77->slot_hint);
 }
 
-// sub_204E8(eax=ty, edx=tx, ebx=N, ecx=flag, [esp+4]=repeat count): "magic<N>.nsp" enchant.
+// sub_204E8(eax=tx, edx=ty, ebx=N, ecx=flag, [esp+4]=repeat count): "magic<N>.nsp" enchant.
 //   Two callers:
 //     - sub_29273+DD (X.Blade family): eax=y, edx=x, ebx=k+8, ecx=1, push 1
-//     - sub_2C00E+95 (assist-d family): eax/edx = caster's own x/y, ebx=0Bh, ecx=1, push (var+1)
+//     - sub_2C00E+95 (Melt Item): eax=F0648[0].x, edx=F0648[0].y (target tile), ebx=0Bh,
+//       ecx=1, push (k+1)
 //   Flow: 1124A (camera) -> 11DB2/135EB (centre of the unit on that tile) -> name "magic" + itoa(N)
 //   + ".nsp" loaded by 1FEA4 -> 4F4CD(32h) -> 1033B(0Ah) -> (repeat x frame count) times
 //     {10AEB; 12BEE when flag==1; 1FFFE(frame = i % frame count); 12BEE when flag==0;
 //      454D5; 5E9E8; 499E4} -> 1FFCD.
-//   Port: N is k+8 from the handler sub-index (same as the X.Blade caller), repeat 1, flag 1.
+//   Port: N is k+8 (k=3 for the 0Bh Melt Item caller), repeat is the caller's stack count
+//   (1 for X.Blade, k+1 for Melt Item), flag 1.
 //   render_battle_map draws 10AEB+12BEE, then the queued 1FFFE is flushed before 454D5.
-int CombatII::battle_fx_204e8(int unit_index, int tx, int ty, int k) {
+int CombatII::battle_fx_204e8(int unit_index, int tx, int ty, int k, int repeat) {
     (void)unit_index;
     const int n = k + 8;                                    // magic8..magic10
     char name[32];
@@ -84,7 +86,7 @@ int CombatII::battle_fx_204e8(int unit_index, int tx, int ty, int k) {
     sfx(0x32);                                              // sub_4F4CD(32h)
     game_timer_set(0x0A);                                   // sub_1033B(0Ah)
     const int nframes = (int)magic_frames_.size();
-    const int total = std::min(0x400, nframes * 1);          // repeat count 1
+    const int total = nframes * repeat;                      // repeat count (push arg_0)
     for (int i = 0; i < total && !should_exit_; ++i) {
         const int f = std::min(nframes - 1, i % nframes);
         render_battle_map(false, false, true);              // sub_10AEB + sub_12BEE (flag == 1)

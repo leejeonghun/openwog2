@@ -10,6 +10,20 @@ struct MouseState {
     bool right_button;
     bool left_clicked;   // Single click event
     bool right_clicked;
+    // INT 33h BX at the last button-down (bit0 left, bit1 right). The DOS event handler reads the
+    // button state *when the press arrives*, so a press+release inside one pump still reports the
+    // button that was down. Reading left_button/right_button after the pump would report 0.
+    int press_mask;
+    // Per-press metadata from the SDL button-down event (loc_5D615 runs once per press):
+    // monotonic sequence number, SDL timestamp in ms and the button mask at that press.
+    // Keeping both sides separately lets the latch process a left+right press pair in order.
+    uint32_t press_event_seq;
+    uint32_t left_press_seq;
+    uint32_t right_press_seq;
+    uint32_t left_press_ms;
+    uint32_t right_press_ms;
+    int left_press_mask;
+    int right_press_mask;
 };
 
 class Input {
@@ -61,7 +75,16 @@ public:
     void test_inject_click(int x, int y) {
         mouse_.x = x; mouse_.y = y;
         mouse_.left_button = true; mouse_.left_clicked = true;
+        mouse_.press_mask = 1;
+        mouse_.left_press_seq = ++mouse_.press_event_seq;
+        mouse_.left_press_ms = SDL_GetTicks();
+        mouse_.left_press_mask = 1;
+        click_injected_ = true;
     }
+    // True when this frame's press came from test_inject_click. The original's press events all
+    // pass the loc_5D615 double-click filter; the script harness clicks several times inside the
+    // 7-tick window on purpose, so CombatII::mouse_press_type keeps type 2/3 for injected presses.
+    bool click_injected() const { return click_injected_; }
 
     // A blocking screen consumed one event. The original pops events through sub_5D22E
     // (mouse queue) and sub_61E7E + getch_ (BIOS key buffer), so the click or key that closed
@@ -89,6 +112,7 @@ private:
     MouseState mouse_ = {};
     bool initialized_ = false;
     bool quit_ = false;
+    bool click_injected_ = false;             // this frame's left press came from test_inject_click
     SDL_Keycode last_key_pressed_ = SDLK_UNKNOWN;
     SDL_Keycode injected_key_ = SDLK_UNKNOWN; // set by test_inject_key only; real keys never touch it
     // Level state for DOS-ISR style reads (dword_1A00F4). Keyed by SDL scancode,

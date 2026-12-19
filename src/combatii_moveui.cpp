@@ -136,7 +136,13 @@ bool CombatII::battle_move_input(int unit_index) {
     CombatUnitPlacement& u = units_[(size_t)unit_index];
     const MouseState& m = input_.get_mouse();
     const bool esc = input_.is_key_pressed(SDLK_ESCAPE);
-    const bool left = input_.was_left_clicked();
+    // loc_5D615: a press less than 7 BIOS ticks after the previous press becomes type 4 (left)
+    // or 5 (right). sub_4A483 (destination) confirms only on type 2 (`loc_4A599 cmp cx,2`) and
+    // cancels only on Esc or type 3 (`loc_4A7EB cmp dx,3`). sub_16357 (facing) handles type
+    // 2/3/7 at loc_16567 and recomputes on drag type 6. Types 4/5 fall through both loops, so a
+    // double click is ignored.
+    const bool left = m.left_clicked && mouse_press_type(false) == 2;
+    const bool right = m.right_clicked && mouse_press_type(true) == 3;
     const int w = (int)map_w_, h = (int)map_h_;
 
     // Screen -> tile (sub_109A3 / sub_109CE): X uses `idiv` (truncate toward zero), Y uses
@@ -159,7 +165,7 @@ bool CombatII::battle_move_input(int unit_index) {
         battle_hud_panel_relocate(mx, my);
         // sub_4A483: Esc or right click -> -1, so sub_16834 returns -1 and control goes back
         // to the ring.
-        if (esc || m.right_clicked) {
+        if (esc || right) {
             if (battle_trace_) fprintf(stderr, "COMBAT: move cancelled unit=%d\n", u.id);
             battle_move_cancel();
             battle_ring_return(unit_index);
@@ -232,22 +238,27 @@ bool CombatII::battle_move_input(int unit_index) {
     const g2move::Box box = g2move::confine_box(X, Y);          // INT 33h AX=7/8
     const int cmx = std::min(std::max(mx, box.x0), box.x1);
     const int cmy = std::min(std::max(my, box.y0), box.y1);
+    // A move event is a change of the confined pointer position. Its type comes from the
+    // button mask (loc_5D633): 1 = move, 6 = left-drag, 7 = right-drag, 8 = both buttons.
+    const int mt = mouse_move_type();
     const bool moved = !battle_face_init_ || cmx != battle_face_mx_ || cmy != battle_face_my_;
 
     // Right press (3) or right-drag (7) -> -1, so sub_16834 runs sub_13B45 and returns to
     // destination select. The sub_16357 loop reads only sub_5D22E (mouse event ring) and never
     // calls getch_, so Esc does nothing in this phase (it is not a cancel); it is consumed only
-    // so it cannot leak into the port's quit handling.
-    if (m.right_clicked || (m.right_button && moved && battle_face_init_)) {
+    // so it cannot leak into the port's quit handling. A drag with both buttons held is move
+    // type 8 (loc_5D633 `add eax,5`), which loc_16567 does not treat as 7, so it does not cancel.
+    if (right || (mt == 7 && moved && battle_face_init_)) {
         if (battle_trace_) fprintf(stderr, "COMBAT: facing cancelled unit=%d\n", u.id);
         battle_move_cancel();
         battle_move_phase_ = 1;
         return esc;      // Esc is only consumed (no action)
     }
 
-    // Event 1/6 (move or left-drag) and the fake event 1 injected by the timer recompute the
-    // facing.
-    bool recompute = moved;
+    // sub_16357 loc_1642C recomputes the facing only for event types 1 and 6 (move or
+    // left-drag); type 8 (both buttons) and all other events are ignored by loc_1642C.
+    // The fake event 1 injected by the timer also recomputes it.
+    bool recompute = !battle_face_init_ || (moved && (mt == 1 || mt == 6));
     if (!battle_face_init_) {
         battle_face_init_ = true;                    // on start var_28 = 1 (compute once)
         battle_face_choice_ = 0;                     // var_4 = 0
@@ -260,11 +271,13 @@ bool CombatII::battle_move_input(int unit_index) {
         recompute = true;
     }
     if (recompute) {
-        battle_face_mx_ = cmx;
-        battle_face_my_ = cmy;
         battle_face_choice_ = g2move::facing_from_pointer(cmx, cmy, X, Y, (int)sce_map_kind_, (int)u.combat_class,
                                                            battle_move_edd76_);
     }
+    // Track the observed pointer every frame: a type 8 move is ignored by loc_1642C and must
+    // not be treated as a fresh move event on the next frame after a button state change.
+    battle_face_mx_ = cmx;
+    battle_face_my_ = cmy;
     if (!left) return esc;                           // Esc is only consumed (the original reads no keyboard)
 
     // Left press (2) returns var_4. sub_165C2: the destination footprint (raw D66A8 w x h) must
@@ -485,10 +498,12 @@ void CombatII::battle_draw_tile_marker(int tx, int ty, int tw, int th) {
     if (!sel_corner_tried_) load_main_cur();
     const int sx = (tx - cam_tile_x_) * TOWN_TILE_W + cam_fine_x_ + TILE_ANCHOR_X; // sub_10971
     const int sy = (ty - cam_tile_y_) * TOWN_TILE_H + cam_fine_y_ + TILE_ANCHOR_Y; // sub_10988
-    int x2 = sx + tw, y2 = sy + th;
+    // sub_49EEE: x1 = X-1, x2 = X+width, y2 = Y+0x10 (fixed), y1 = Y+0xF-height. The footprint
+    // rows stack upward (sub_165C2/sub_11E04), so a taller marker grows up from the fixed bottom.
+    int x2 = sx + tw, y2 = sy + 0x10;
     if (x2 > 0x130) x2 = 0x130;   // sub_49EEE: cmp FB1CE+2,130h
     if (y2 > 0xC3) y2 = 0xC3;     // cmp FB1C4,0C3h
-    int x1 = sx - 1, y1 = sy - 1; // dec edx/dec eax
+    int x1 = sx - 1, y1 = sy + 0xF - th; // dec ebx / sub edx,ebx ; add edx,0Fh
     if (x1 < 0x10) x1 = 0x10;     // cmp dx,10h
     if (y1 < 4) y1 = 4;           // cmp FB1C8+2,4
     // sub_49CB1: the colour is the top byte of dword_75021 and cycles ((colour-8)%3)+9 after each

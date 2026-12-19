@@ -1,11 +1,13 @@
 // Magic effect drivers: field / wave family
 // sub_20620 / sub_2095A / sub_20DDF / sub_21114 / sub_2132B / sub_215FE
 //
-// sub_29514 (Fire Field / Ice Fog / E.Field) level dispatch:
+// sub_29514 (Fire Field / Ice Fog / E.Field) collection + level dispatch:
+//   collection: k1 -> 28C8A 9x3 slab; otherwise 28B24 diamond radius k+3
+//   effect: bx==1 (Ice Fog) -> sub_22AF9; else
 //   k0 -> sub_20620 (f_field.nsp, 25 particles / energy_f.nsp)
-//   k1 -> single target (28C8A) - no effect
+//   k1 -> sub_2095A (f_field.nsp, 27 particles / energy_f.nsp)
 //   k2 -> sub_20DDF (f_field.nsp, 61 particles / energy_f.nsp)
-// sub_2095A is the bx==1 path of 29514 (no current caller), the 27-particle variant.
+// sub_2095A is the k==1 effect of 29514 for bx != 1 (called via loc_29652).
 //
 // sub_29722 (Fire Gazer / Diamond Fist / E.Wave) level dispatch:
 //   k0 -> sub_21114 (5x boom.nsp / icestick.nsp)
@@ -283,7 +285,7 @@ int CombatII::battle_fx_20620(int unit_index, int tx, int ty, int energy) {
                                   energy != 0, false, -1, true, 3, 0);
 }
 
-// sub_2095A (bx==1 variant, 27 particles), 9x3 grid oriented toward the facing.
+// sub_2095A (29514 k==1 effect for bx != 1, 27 particles), 9x3 grid oriented toward the facing.
 int CombatII::battle_fx_2095a(int unit_index, int tx, int ty, int energy) {
     return battle_fx_field_engine(unit_index, tx, ty, 27, kX2095A, kY2095A, kLife2095A,
                                   energy != 0, true, 0, false, 3, 1);

@@ -32,16 +32,23 @@
 //       cursor returns -1 (cancel), then sub_44D67(0). A copy that placed nothing is discarded.
 //     After the loop: clear [5Ch] on every roster record and count [56h]==80h; if that count
 //       is 0 after sub_103A0, run sub_54A82 (auto placement).
+//     Weather tick (byte_70006): sub_55518 turns it off once, but every army-list operation
+//       turns it back on. sub_1134F (list append) calls sub_103A8 then sub_103A0, and sub_1137A
+//       (list unlink) does the same when the list head is not null. sub_551E5 reaches them on
+//       the unplace branch, the cancel-previous branch and the placement success branch, and
+//       sub_54A82 on every auto placement. The tile animation, idle poses and the weather ISR
+//       therefore resume after the first list operation and stay on for the rest of the phase.
 //   sub_54A82: scan cells from index 0 for E8F46==1 (raw 2) with no occupant (CC998) and place
 //     the pending units ([56h]>80h, [5Ch]==0) in order. Facing = header byte
 //     (dword_11209E+2). No zone or sub_165C2 check.
 //
 // Deviations:
-//   - sub_455BD (HUD panel relocate) and sub_49C05 (cursor shape) are skipped: the port uses the
-//     SDL hardware cursor, so the software cursor (sub_5D41E/5D570) and the INT 33h AX=7/8 mouse
-//     trap are replaced by g2move::confine_box. The two sub_44C75 load-bar ticks of sub_55518 are
-//     drawn with battle_g2msg_progress_tick(); the two calls inside sub_55B59's VSP loading are
-//     drawn at the VSP stage of load_scenario().
+//   - sub_49C05 (cursor shape) is skipped: the port uses the SDL hardware cursor, so the software
+//     cursor (sub_5D41E/5D570) and the INT 33h AX=7/8 mouse trap are replaced by
+//     g2move::confine_box. sub_455BD (HUD panel relocate) is called on every move event of
+//     battle_deploy_pick_tile, as in the sub_4A483 loop (loc_4A6E7). The two sub_44C75 load-bar
+//     ticks of sub_55518 are drawn with battle_g2msg_progress_tick(); the two calls inside
+//     sub_55B59's VSP loading are drawn at the VSP stage of load_scenario().
 //   - Cell background save/restore (sub_545AA/54603) snapshots the 27x27 backbuffer right
 //     after the battle screen is drawn and restores it.
 //   - sub_48083's internal wait (sub_499EF(5Ah)) is performed by the caller through
@@ -76,6 +83,85 @@ constexpr uint8_t k754AE[0x70] = {
 };
 inline int t754ae(int idx) { return (idx >= 0 && idx < (int)sizeof(k754AE)) ? (int)k754AE[idx] : 0; }
 }  // namespace
+
+// dword_755BD -> 0040:006C, the BIOS tick counter (18.2065 Hz). The original reads it when the
+// INT 33h callback builds a press event; latch_mouse_press_types now converts each press's SDL
+// event timestamp to the same 18.2065 Hz ticks, so the 7-tick (0.384 s) window is unchanged.
+uint32_t CombatII::bios_tick_46c() {
+    return (uint32_t)(timer_now_us() * 18.2065 / 1e6);
+}
+
+// ---- loc_5D615: button press -> event type ----
+//   `mov eax,dword_755BD; mov eax,[eax]; sub eax,dword_123863; cmp eax,7; jnb` -> if the stamp is
+//   non-zero and the press is less than 7 ticks after it, the type becomes buttons+3 (left 4,
+//   right 5) and the stamp is cleared; otherwise the stamp is set and the type stays buttons+1
+//   (left 2, right 3). Left and right share one stamp, so a right press within 7 ticks of a left
+//   press is type 5 and is ignored. Every deploy loop tests only types 1/2/3/6/7, so 4 and 5 do
+//   nothing (sub_54C2C `cmp bx,2`, sub_4A483 `cmp cx,2`, sub_16357 `cmp dx,2 / 3 / 7`).
+//   The callback runs inside the INT 33h handler, so the stamp moves for every click, not only for
+//   the screens that later pop the event; latch_mouse_press_types() does that at the input pump.
+//   bx is the INT 33h button mask (bit0 left, bit1 right): loc_5D68A `add ebx,3` (both 6), loc_5D6C4
+//   `cmp bx,2 ; jle ; mov ebx,0Ah ; inc ebx` (both 0Bh). Every battle loop ignores those too.
+void CombatII::latch_mouse_press_types() {
+    const MouseState& m = input_.get_mouse();
+    if (!m.left_clicked && !m.right_clicked) {
+        left_press_type_ = right_press_type_ = 0;
+        return;
+    }
+    if (!m.left_clicked) left_press_type_ = 0;
+    if (!m.right_clicked) right_press_type_ = 0;
+    // The edge flags stay set until the next update(), and poll_quit()/wait loops call this hook
+    // again with the same press. Process each press sequence once, as the ISR does.
+    struct PendingPress { bool left; uint32_t seq; uint32_t ms; int mask; };
+    PendingPress pending[2];
+    int np = 0;
+    if (m.left_clicked && m.left_press_seq != latched_left_press_seq_)
+        pending[np++] = {true, m.left_press_seq, m.left_press_ms, m.left_press_mask};
+    if (m.right_clicked && m.right_press_seq != latched_right_press_seq_)
+        pending[np++] = {false, m.right_press_seq, m.right_press_ms, m.right_press_mask};
+    if (np == 0) return;
+    // Two presses in one pump: process them in the order their button-down events arrived.
+    if (np == 2 && pending[1].seq < pending[0].seq) {
+        const PendingPress t = pending[0]; pending[0] = pending[1]; pending[1] = t;
+    }
+    for (int i = 0; i < np; ++i) {
+        if (pending[i].left) latched_left_press_seq_ = pending[i].seq;
+        else                 latched_right_press_seq_ = pending[i].seq;
+        // Test injection (G2_INPUT_SCRIPT): the script clicks several times inside the 7-tick
+        // window on purpose, so it bypasses the stamp exactly like mouse_press_type does.
+        if (pending[i].left && input_.click_injected()) { left_press_type_ = 2; continue; }
+        // loc_5D615: stamp from the button-down event time (BIOS 18.2065 Hz ticks derived from the
+        // SDL event timestamp), not from the pump time. +1 keeps a fresh press distinct from the
+        // 0 = "no stamp" sentinel.
+        const uint32_t tick =
+            (uint32_t)((double)pending[i].ms * 18.2065 / 1000.0) + 1;
+        int type;
+        if (last_press_tick_ != 0 && (uint32_t)(tick - last_press_tick_) < 7) {
+            type = pending[i].mask + 3;            // loc_5D68A `add ebx,3`, stamp cleared
+            last_press_tick_ = 0;
+        } else {
+            last_press_tick_ = tick;               // loc_5D6C4, stamp set
+            type = (pending[i].mask > 2) ? 0x0B : pending[i].mask + 1;
+        }
+        if (pending[i].left) left_press_type_ = type;
+        else                 right_press_type_ = type;
+    }
+}
+
+int CombatII::mouse_press_type(bool right) {
+    // test-only: the script injects left presses on purpose (several inside 7 ticks)
+    if (!right && input_.click_injected()) return 2;
+    const int t = right ? right_press_type_ : left_press_type_;
+    // A press the latch did not see (no fresh pump) keeps the old 2/3 result.
+    return t != 0 ? t : (right ? 3 : 2);
+}
+
+// loc_5D633: the move event carries the button mask, `mov eax, ebx ; add eax, 5`, and 1 when no
+// button is down. Both buttons give 8, which the loops test as neither 1 nor 6 nor 7.
+int CombatII::mouse_move_type() const {
+    const int bx = (input_.is_left_button() ? 1 : 0) | (input_.is_right_button() ? 2 : 0);
+    return bx == 0 ? 1 : bx + 5;
+}
 
 // ---- sub_4ED18: SCE zone grid ----
 // File offsets 0x196/0x198 = W/H, then W*H words from 0x19A. Each word is decremented into
@@ -128,9 +214,18 @@ void CombatII::battle_deploy_prepare(CombatUnitPlacement& nu, const CombatUnitPl
     nu.linked_class = -1;                                        // [77h] cleared -> no [[77h]+11h]
     nu.deploy_roster = true;
     nu.active = false;
+    // loc_5536B: `mov eax,[esi+5Fh]; sar eax,10h; call sub_1198D` -> [60h], then [56h]=0 and
+    // [64h]=0. Both the unformed jump and the formed fall-through reach this point, i.e. after
+    // the stored copy below, so that copy keeps the roster record's [56h]/[64h] (the original's
+    // second memcpy at loc_55265 runs first).
+    auto loc_5536b = [&]() {
+        nu.battle_gauge = 0;
+        nu.anim_frame = 0;
+        nu.slot_hint = battle_image_slot((int16_t)(uint16_t)nu.sprite_type);
+    };
     const bool formed = (edi.code_b != 0) || map_kind == 4;
     if (!formed) {                                               // jumps to loc_5536B
-        nu.slot_hint = battle_image_slot((int16_t)(uint16_t)nu.sprite_type);
+        loc_5536b();
         return;
     }
     auto stored = std::make_shared<CombatUnitPlacement>(nu);     // ecx = copy of esi
@@ -154,12 +249,17 @@ void CombatII::battle_deploy_prepare(CombatUnitPlacement& nu, const CombatUnitPl
         form = t754ae((int)edi.code_b * 2 + (map_kind - 3) * 6);
     }
     battle_form_17e6d(nu, form);                               // sub_17E6D
-    if (nu.stored_77) {                                        // loc_55351: [77h][60h] = sub_1198D(sub_11B77)
+    // loc_55351: [77h][60h] = sub_11B77(copy). sub_11B77 reads the copy's own [5Ch] form
+    // (0..4 -> word_706D4, 5/6 -> word_70896, >6 -> returns 0 without loading a slot) and the
+    // stored record's [61h] sprite type, adds 0x1F4 and calls sub_1198D on that mapped type. The
+    // stored slot is therefore the sub_1198D result for the mapped type, not sub_1198D of the
+    // sub_11B77 return value.
+    if (nu.stored_77) {
         const int mapped = battle_rider_image_type(nu);
         nu.stored_77->slot_hint = (mapped >= 0) ? battle_image_slot(mapped) : 0;
         nu.stored_77->slot_owned = mapped >= 0;
     }
-    nu.slot_hint = battle_image_slot((int16_t)(uint16_t)nu.sprite_type);   // loc_5536B
+    loc_5536b();                                                 // loc_5536B
     nu.hp = nu.max_hp; nu.hp_deficit = nu.max_hp_deficit;        // [48h]=[4Ch]
 }
 
@@ -175,19 +275,27 @@ int CombatII::battle_deploy_zone_at(int x, int y) const {
 //   Draws a 24x16 cell marker (sub_49E4E dl=5 / sub_49EEE) over the battle screen
 //   (sub_454B3). The marker is redrawn only on events (cycling the border colour
 //   9->10->11 on each draw); it is on only while the hovered cell (clamped to
-//   2..W-3 / 2..H-3) is inside the zone (sub_13CBD >= 0) and free or self
+//   2..W-3 / 2..H-3) is inside the zone (sub_13CBD >= 0) and free
 //   (sub_4A321 turns it off, sub_49E4E turns it on). Edge scrolling (sub_4A32C) and the
 //   arrow keys (sub_4A3FF) go through handle_scroll_input. Left press returns the raw
 //   (unsnapped) cell under the click and true; Esc or right press returns false (original -1).
 bool CombatII::battle_deploy_pick_tile(int unit_index, int& rx, int& ry) {
+    // sub_4A483 takes the unit in ebx (ebp) and compares the sub_11DB2 occupant against it, but
+    // sub_551E5 passes the CC990 roster record (dword_111F04[scroll+sel]), and the CC998 cell
+    // holds the placed copy node, never that record. So the compare can never match and only a
+    // free cell (eax == 0) turns the marker on; the index is not read here.
+    (void)unit_index;
     const int w = (int)map_w_, h = (int)map_h_;
     // sub_109A3 divides with `idiv` (truncate toward zero); sub_109CE shifts with `sar 4` (floor).
     auto tile_x = [&](int mx) { return cam_tile_x_ + (mx - cam_fine_x_ - TILE_ANCHOR_X) / TOWN_TILE_W; };            // sub_109A3
     auto tile_y = [&](int my) { return cam_tile_y_ + floor_div_(my - cam_fine_y_ - TILE_ANCHOR_Y, TOWN_TILE_H); };   // sub_109CE
     auto valid = [&](int x, int y) {
         if (battle_deploy_zone_at(x, y) < 0) return false;                  // sub_13CBD ; test ax,ax ; jl
-        const int o = battle_unit_index_at_footprint(x, y);                 // sub_11DB2
-        return o < 0 || o == unit_index;                                    // free or self
+        // loc_4A6A7: sub_11DB2 returns the CC998 occupant, i.e. the placed *copy* record, and
+        // sub_4A483 compares it with ebp. sub_551E5 passes ebp = the CC990 roster record
+        // (dword_111F04[scroll+sel]), which is never written into CC998, so that compare can
+        // not match and only a free cell (eax == 0) turns the marker on.
+        return battle_unit_index_at_footprint(x, y) < 0;
     };
     int last_mx = input_.get_mouse_x(), last_my = input_.get_mouse_y();
     int cx = tile_x(last_mx), cy = tile_y(last_my);                         // start cell = under the mouse (not clamped)
@@ -204,25 +312,30 @@ bool CombatII::battle_deploy_pick_tile(int unit_index, int& rx, int& ry) {
         input_.update();
         if (input_.quit_requested()) { should_exit_ = true; return false; }
         const MouseState& m = input_.get_mouse();
-        if (input_.is_key_pressed(SDLK_ESCAPE) || m.right_clicked) return false;   // loc_4A7FF -> -1
-        if (m.left_clicked) {                                               // event 2: loc_4A702
+        // loc_4A7FF: 1Bh or type 3 -> -1. A right press the callback turned into a double click
+        // (type 5) falls through to the loop instead.
+        if (input_.is_key_pressed(SDLK_ESCAPE)) return false;
+        if (m.right_clicked && mouse_press_type(true) == 3) return false;
+        if (m.left_clicked && mouse_press_type(false) == 2) {               // event 2: loc_4A702
             rx = tile_x(m.x);
             ry = tile_y(m.y);
             return true;
         }
-        const bool moved = (m.x != last_mx || m.y != last_my);
+        // Move event (type 1) or left drag (type 6) recompute the cell; a right drag is type 7 and
+        // sub_4A483 leaves the cursor alone for it.
+        const bool moved = (m.x != last_mx || m.y != last_my) && !m.right_button;
         last_mx = m.x; last_my = m.y;
         // sub_45577: compose (sub_454B3) + cursor + present; the deploy screen adds the cell
-        // marker.
+        // marker. sub_4A483 tests the outer band with y<0x18 / y>0xB8 (not 0x14/0xB4).
         const bool scrolled = handle_scroll_input(timer_now_us(), [&] {   // sub_4A32C / sub_4A3FF
             render_battle_frame();
             if (marker_on) battle_draw_tile_marker(cx, cy);
             video_.present();
-        });
+        }, 0x18, 0xB8, true);   // sub_4A483 also scrolls on type 6 (left button held + move)
         if (moved || scrolled) {
             const uint8_t* ks = SDL_GetKeyboardState(nullptr);
-            const bool key_dir = ks[SDL_SCANCODE_LEFT] || ks[SDL_SCANCODE_RIGHT] || ks[SDL_SCANCODE_UP] || ks[SDL_SCANCODE_DOWN] ||
-                                 ks[SDL_SCANCODE_A] || ks[SDL_SCANCODE_D] || ks[SDL_SCANCODE_W] || ks[SDL_SCANCODE_S];
+            const bool key_dir = ks[SDL_SCANCODE_LEFT] || ks[SDL_SCANCODE_RIGHT] ||
+                                 ks[SDL_SCANCODE_UP] || ks[SDL_SCANCODE_DOWN];   // 4A3FF: arrows only
             int nx = tile_x(m.x), ny = tile_y(m.y);
             if (nx < 2) nx = 2; else if (nx > w - 3) nx = w - 3;            // cmp si,2 / cmp ax,[BA844]-3
             if (ny < 2) ny = 2; else if (ny > h - 3) ny = h - 3;
@@ -231,6 +344,10 @@ bool CombatII::battle_deploy_pick_tile(int unit_index, int& rx, int& ry) {
             // valid cell. Arrow-key scrolling (sub_4A3FF) only recomputes the cell and keeps the
             // marker state.
             if (moved || !key_dir) marker_on = valid(cx, cy);
+            // loc_4A6E7: sub_455BD runs only on a move event (type 1/6); a hit moves the HUD panel
+            // to another slot and loc_4A760 redraws through sub_45559. The port redraws the whole
+            // frame at the top of the loop, so the new slot is picked up there.
+            if (moved) battle_hud_panel_relocate(m.x, m.y);
             dirty = true;
         } else {
             SDL_Delay(1);
@@ -241,8 +358,9 @@ bool CombatII::battle_deploy_pick_tile(int unit_index, int& rx, int& ry) {
 // ---- sub_16357: facing select ----
 //   Keeps the cell marker (sized by the facing-specific D66A8 footprint) and draws the
 //   MOVE.CUR arrow (facing*2 + blink) at the mouse, confined to the (X-10..X+34, Y-10..Y+26)
-//   box. sub_1033B(1Eh) toggles the blink. Left press = facing (0 south, 1 west, 2 north,
-//   3 east); right press or right-drag = -1. The keyboard is not read.
+//   box. sub_1033B(1Eh) toggles the blink. A left press confirms the facing (0 south,
+//   1 west, 2 north, 3 east); a left drag only recomputes the arrow. A right press or
+//   right-drag returns -1. The keyboard is not read.
 int CombatII::battle_deploy_pick_facing(int unit_index, int tx, int ty) {
     CombatUnitPlacement& u = units_[(size_t)unit_index];
     load_move_cursor();
@@ -251,8 +369,8 @@ int CombatII::battle_deploy_pick_facing(int unit_index, int tx, int ty) {
     const g2move::Box box = g2move::confine_box(X, Y);
     video_.cursor_show(false);                                              // the facing arrow (sub_5D3C5) replaces the cursor
 
-    int blink = 0, facing = 0;
-    bool recompute = true;                                                  // var_28 = 1
+    int blink = 0, facing = 0;                                              // var_8 = blink, var_4 = facing
+    bool recompute = true;                                                  // var_28 = 1: compute before the first poll
     int last_cx = -100000, last_cy = -100000;
     int result = -1;
     game_timer_set(0x1E);                                                   // sub_1033B(1Eh)
@@ -292,15 +410,33 @@ int CombatII::battle_deploy_pick_facing(int unit_index, int tx, int ty) {
         const MouseState& m = input_.get_mouse();
         const int cmx = std::min(std::max(m.x, box.x0), box.x1);
         const int cmy = std::min(std::max(m.y, box.y0), box.y1);
+        const int mt = mouse_move_type();
         const bool moved = (cmx != last_cx || cmy != last_cy);
-        if (m.right_clicked || (m.right_button && moved && last_cx != -100000)) { result = -1; break; }   // event 3 / 7
-        if (m.left_clicked) {                                               // event 2: facing as of the last move event
+        // loc_16567 dispatch: type 3 (right press) and type 7 (right drag) jump to loc_16586
+        // and return -1; only type 2 (left press) returns var_4 there. Types 1/6 go to
+        // loc_1642C, where 1 and 6 recompute var_4 and 4/5/8 only loop, so a left drag (6) never
+        // confirms the facing. Both buttons held gives move type 8 (loc_5D633 `add eax,5`), not
+        // 7, so that drag is ignored by loc_1642C as well.
+        if (m.right_clicked) {
+            if (mouse_press_type(true) == 3) { result = -1; break; }
+        } else if (mt == 7 && moved && last_cx != -100000) {                  // event 7
+            result = -1; break;
+        } else if (m.left_clicked) {                                        // event 2: loc_16586
+            if (mouse_press_type(false) == 2) {
+                // The original returns var_4 without recomputing it (loc_165AF); var_4 was set by
+                // the last event 1/6 pass. A move in the same frame arrives as event 1 before the
+                // click in the original, so apply that position once here.
+                if (moved || recompute) facing = face_of(cmx, cmy);
+                result = facing;
+                break;
+            }
+        } else if (mt == 6 && moved) {                                       // event 6: recompute, keep looping
+            // loc_1642C/loc_16440: a left drag enters the same recompute block as event 1 and
+            // only updates var_4. It does not confirm; only event 2 returns var_4 (loc_165AF).
             facing = face_of(cmx, cmy);
-            result = facing;
-            break;
         }
         if (game_timer_poll()) { blink ^= 1; recompute = true; }            // sub_10364: toggle blink and inject a fake event 1
-        if (moved) recompute = true;                                        // event 1/6
+        if (moved && (mt == 1 || mt == 6)) recompute = true;                // loc_1642C accepts 1/6 only
         last_cx = cmx; last_cy = cmy;
         if (recompute) {
             facing = face_of(cmx, cmy);
@@ -328,6 +464,7 @@ bool CombatII::battle_deploy_551e5(size_t ri, std::vector<int>& slot) {
     battle_deploy_active_ = true;                                // sub_44D67(1): zone shading (word_FA8BC)
     if (edi.battle_gauge == 0x80) {                              // already placed -> drop from the army list
         if (cur >= 0 && (size_t)cur < units_.size()) units_[(size_t)cur].active = false;   // 11EE4 + 1137A
+        weather_tick_enabled_ = true;                            // sub_1137A tail: sub_103A0
         edi.battle_gauge = 0xFF;                                 // mov byte [edi+56h],0FFh
         if (battle_trace_) fprintf(stderr, "COMBAT: deploy unplace id=%d\n", edi.id);
     } else {
@@ -343,12 +480,15 @@ bool CombatII::battle_deploy_551e5(size_t ri, std::vector<int>& slot) {
         int tx = 0, ty = 0;
         if (!battle_deploy_pick_tile(cur, tx, ty)) break;        // cmp eax,-1 ; jz loc_554CE
 
-        // sub_11DB2: the tile must be free (the self copy is inactive, so it does not count)
+        // loc_55387: sub_11DB2 then `cmp eax,edi` against the CC990 roster record. The CC998
+        // occupant is the placed copy node, so the compare never matches and any occupant (the
+        // unit's own copy included) re-picks the cell.
         if (battle_unit_index_at_footprint(tx, ty) >= 0) continue;
         if (battle_deploy_zone_at(tx, ty) <= -1) continue;       // sub_13CBD ; cmp -1 ; jle
 
         if (placed) {                                            // cancel the previous placement
             units_[(size_t)cur].active = false;                  // 11EE4 + 1137A
+            weather_tick_enabled_ = true;                        // sub_1137A tail: sub_103A0
             edi.battle_gauge = 0xFF;
             placed = false;
         }
@@ -372,6 +512,7 @@ bool CombatII::battle_deploy_551e5(size_t ri, std::vector<int>& slot) {
         }
 
         deploy_finish_unit(u, tx, ty, facing, battle_next_list_seq());
+        weather_tick_enabled_ = true;                            // sub_1134F tail: sub_103A0
         edi.battle_gauge = 0x80;                                 // mov byte [edi+56h],80h
         placed = true;
         if (battle_trace_)
@@ -379,8 +520,19 @@ bool CombatII::battle_deploy_551e5(size_t ri, std::vector<int>& slot) {
     }
     battle_deploy_active_ = false;                               // loc_554CE: sub_44D67(0)
     if (!placed && edi.battle_gauge != 0x80) {
-        // Nothing placed -> discard the copy (sub_119B6 / sub_1134A)
-        units_[(size_t)cur].active = false;
+        // Nothing placed -> discard the copy (loc_554CE): when [77h] exists and [5Ch] <= 6,
+        // sub_119B6([77h]+60h) releases the stored slot, then sub_1134A([77h]) frees the record;
+        // after that sub_119B6([esi+60h]) releases the copy's slot and sub_1134A(esi) frees it.
+        auto& cu = units_[(size_t)cur];
+        if (cu.stored_77) {
+            if (cu.code_b <= 6 && cu.stored_77->slot_owned) {   // `cmp byte [esi+5Ch],6 ; ja`
+                battle_image_slot_release(cu.stored_77->slot_hint);
+                cu.stored_77->slot_owned = false;
+            }
+            cu.stored_77.reset();                                // sub_1134A([77h])
+        }
+        battle_image_slot_release(cu.slot_hint);                 // sub_119B6([esi+60h])
+        cu.active = false;                                       // sub_1134A(esi)
     }
     return placed;
 }
@@ -414,6 +566,7 @@ void CombatII::battle_deploy_54a82(const std::vector<size_t>& party, std::vector
         nu.linked_class = -1;                                            // [77h]=0 -> no [[77h]+11h]
         edi.battle_gauge = 0x80;
         deploy_finish_unit(nu, x, y, (int)sce_deploy_facing_, battle_next_list_seq());
+        weather_tick_enabled_ = true;                                    // sub_1134F tail: sub_103A0
         nu.slot_hint = battle_image_slot((int16_t)(uint16_t)nu.sprite_type);   // loc_54B04
         int ci = slot[ri];
         if (ci >= 0 && (size_t)ci < units_.size()) units_[(size_t)ci] = nu;
@@ -633,9 +786,11 @@ int CombatII::battle_deploy_list(const std::vector<size_t>& party, std::vector<i
             else if (input_.is_key_pressed(SDLK_DOWN)) type = 0x5000;
             else if (input_.is_key_pressed(SDLK_ESCAPE)) type = 0x1B;
             else type = 0x7FFF;                                       // any other key: si=0, ignored
-        } else if (m.right_clicked) type = 3;
-        else if (m.left_clicked) type = 2;
-        else if (m.x != last_mx || m.y != last_my) type = 1;
+        } else if (m.right_clicked) type = mouse_press_type(true);
+        else if (m.left_clicked) type = mouse_press_type(false);
+        // Move events carry the button state: 1 none, 6 left held, 7 right held (loc_5D633).
+        else if (m.x != last_mx || m.y != last_my)
+            type = mouse_move_type();                                 // loc_5D633: 1/6/7/8
         last_mx = m.x; last_my = m.y;
         return type != 0;
     };

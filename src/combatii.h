@@ -1035,7 +1035,14 @@ private:
     // draw_frame: how to draw one sub-step frame (default: the whole battle viewer); callers with
     //   a different composite, such as deployment, pass their own (sub_45577 = sub_454B3 + present).
     // Returns true when the camera actually moved and at least one frame was drawn.
-    bool handle_scroll_input(double now_us, const std::function<void()>& draw_frame = {});
+    // outer_top/outer_bottom: Y bounds of the outer band. sub_5580F (94415-94438) and sub_1F19C
+    //   (22188-22210) test y<0x14 / y>0xB4; the deployment cell cursor sub_4A483 tests y<0x18 /
+    //   y>0xB8. The X bounds (0x28/0x118) and the inner band are the same in both.
+    // allow_left_drag: the two battle-loop callers test event type 1 only (no button down);
+    //   sub_4A483 also accepts type 6 (left button held + move).
+    bool handle_scroll_input(double now_us, const std::function<void()>& draw_frame = {},
+                             int outer_top = 0x14, int outer_bottom = 0xB4,
+                             bool allow_left_drag = false);
 
     // ---- Transition / IPC ----
     void do_transition(const std::string& cmd);
@@ -1087,6 +1094,10 @@ private:
     int scroll_hold_y_ = 0;               // Y hold direction: +1 up (4800h) / -1 down (5000h) / 0 none
     double scroll_next_x_us_ = 0.0;       // earliest time of the next X step
     double scroll_next_y_us_ = 0.0;       // earliest time of the next Y step
+    // Pointer position seen by the previous handle_scroll_input call. The original checks the
+    // outer band only on a mouse-move event (sub_4A483 types 1/6, sub_5580F/sub_1F19C type 1), so a
+    // pointer that rests in the band starts no new step (-1 = no previous sample).
+    int scroll_mouse_x_ = -1, scroll_mouse_y_ = -1;
     // Rest values of the original sub-tile camera offsets. While the battle screen is idle
     // dword_7001C (fineX) = 0Ch and dword_BA838 (fineY) = 0: sub_21BE8/sub_22D18/sub_2799A/
     // sub_35FC2 always restore `mov ecx,0Ch; mov word ptr dword_7001C,cx; mov word ptr
@@ -1964,14 +1975,21 @@ private:
     // E8F46 (13CBD/13D02) rebuilt by 169D7 and painted with the first 2E25B ray when the
     // landing cursor opens; the pick loop reads it back through 13CBD.
     std::vector<int> battle_e8_grid_;
+    // sub_3C7D1: 44D67(1) stays on while 46359 plays after a dx 0 pick (44D67(0) is
+    // called after 46359), so the candidate grid stays shaded during the effect.
+    bool battle_e8_shade_force_ = false;
     bool battle_weapon_needs_cursor(int idx) const;              // F1474 handler that opens the 4A483 cursor
     // Cursor kind for the si==0 (302E6 body) path and for the F1474 slots.
-    //   0 = no cursor (automatic), 1 = F1474 target unit, 2 = 308EE landing cell (empty, distance >= 2),
+    //   0 = no cursor (automatic), 1 = 2EB61 front-ray target (idx 3/9/21),
+    //   2 = 308EE landing cell (empty, distance >= 2),
     //   3 = occupied cell within 7 cells in front (356DB), 4 = centre cell of the radius-2 diamond (39A49),
-    //   5 = 2E25B landing cell (empty, distance >= 2, E8F46-marked first base+5/6 ray).
+    //   5 = 2E25B landing cell (empty, distance >= 2, E8F46-marked first base+5/6 ray),
+    //   6 = 2FD03 target unit (idx 18, sub_1F19C).
     int  battle_weapon_cursor_kind(int unit_index, int si) const;
     bool battle_weapon_pick_valid(int unit_index, int kind, int si);   // validates battle_pick_tx_/ty_
-    void battle_weapon_cursor_grid_init(int unit_index, int si); // 169D7 + first 1A452 ray -> E8F46
+    // Builds the E8F46 candidate grid for the cursor kind (13F8A/169D7 + ray/diamond/rect
+    // marking through 13D02) so the 44D67(1) shading and the 13CBD pick gate see it.
+    void battle_weapon_cursor_grid_init(int unit_index, int si);
     int  battle_weapon_pick_target(int unit_index, bool hostile_only) const;
     bool battle_weapon_apply_pick(int unit_index);               // moves the picked unit to the head of F0648
     // ---- CC990 roster list (sub_500ED/sub_50105/sub_50D9F loc_50EFF) ----
@@ -2071,6 +2089,17 @@ private:
     //   loop); the three 4D674 sites pass the unit's sprite centre instead (4D582's
     //   pixel offsets on the plain unit tile): 83210 entry, 83284 loc_4D7EA, 83407 loc_4D98E.
     bool battle_hud_panel_relocate(int x, int y);
+    // sub_4A483 loop tail (loc_4A6E7): sub_455BD runs only on move events (type 1, 6); the
+    // arrow keys, v/V and drag types 7, 8 skip it. The port has no event queue there, so the
+    // target cursors call it when the pointer moved since the last call. The baseline is set
+    // to the current pointer whenever a target cursor opens.
+    int battle_cursor_mouse_x_ = -1;
+    int battle_cursor_mouse_y_ = -1;
+    // True while sub_4A483 waits for a target tile of a magic, weapon-special or item handler.
+    // ecx = 0 covers the unit/centre targets; ecx = 1 covers the landing cursors of 2E25B,
+    // 308EE, 3BFAC and 3C7D1 (marker only on a valid free cell). The ring menus that run before
+    // the handler fixed R/si/dx are excluded, as is the sub_4A815 confirm loop.
+    bool battle_target_cursor_4a483() const;
     bool battle_gauge_visible_ = true;   // word_7500E equivalent (0 only during the sub_45A41/45ACF animations, 1 afterwards)
     void ellipse_solid_span(int x, int y, int w, uint8_t color); // sub_5EC44 equivalent
     void render_tp_gauge();              // sub_45686: TP gauge disc (F042F != 1)
@@ -2143,6 +2172,7 @@ private:
     int battle_atk_tx_ = 0, battle_atk_ty_ = 0;   // dword_FA8B0 / word_FA8B4 (selected tile)
     int battle_line_cx_ = 0, battle_line_cy_ = 0; // sub_1F466 var_10/var_C (2x2 cursor origin)
     bool battle_line_valid_ = false;              // sub_1F466 var_4 (a valid hover has been seen)
+    bool battle_line_marker_on_ = false;          // sub_1F466 marker owner: 49E4E set, 4A321 cleared (hidden when 13CBD < 0)
     // ---- Player turn state (sub_4D674 locals) ----
     //   The var_18 budget is recomputed from TP on every diffusion call, so it is not stored.
     int16_t battle_turn_start_tp_ = 0;       // dword_F042A (snapshot taken by sub_19FAB, compared by sub_1A0AD)
@@ -2305,6 +2335,7 @@ private:
     void battle_range_mark(int unit_index);                  // sub_1CC09 -> battle_range_e8_
     bool battle_player_can_attack(int unit_index);           // sub_1D124 gate (count > 0)
     void battle_attack_begin(int unit_index);                // sub_4D442 id 0 -> start sub_1F738
+    void battle_1f19c_cursor_enter(int unit_index);          // sub_1F19C entry (103A8/44D67(1)/45559/aim pose)
     bool battle_attack_input(int unit_index);                // target-phase input (true = input handled)
     void battle_attack_cancel();                             // 1F738 returned 0 (the caller returns to the ring)
     int  battle_attack_execute(int unit_index);              // late sub_1F738 -> 0/1/2
@@ -2392,6 +2423,7 @@ private:
     // sub_1808A (restore the [77h] stored record). preserve_facing=false keeps the facing stored
     // with the record ([63h]) as 3B614 does; present=false skips sub_45559 of 3C70C.
     void battle_restore_stored_1808a(int unit_index, bool preserve_facing, bool present);
+    void battle_item_mount_prepare(int unit_index, bool dismount);                  // 13F8A + 13F08/13D02 grid for 3B7CE/3B614
     int  battle_item_3b7ce(int unit_index, int tx, int ty);                          // sub_3B7CE (mount: 1 = success, 0 = none, 3 = reselect)
     int  battle_item_3b614(int unit_index, int tx, int ty);                          // sub_3B614 (dismount: 1 = success, 0 = none, 3 = reselect)
     uint16_t battle_fd8bc_ = 0, battle_fd8be_ = 0, battle_fd8c0_ = 0;                // word_FD8BC/BE/C0 (one-shot flags for dx 16)
@@ -2610,7 +2642,7 @@ private:
     int battle_fx_26672(int unit_index, int tx, int ty, int k);   // Bless effect
     int battle_fx_26810(int unit_index, int tx, int ty, int k);   // Silence effect
     int battle_fx_26b1f(int unit_index, int tx, int ty, int k);   // Curse effect
-    int battle_fx_204e8(int unit_index, int tx, int ty, int k);   // X.Blade enchant effect
+    int battle_fx_204e8(int unit_index, int tx, int ty, int k, int repeat); // enchant effect (repeat count)
     int battle_fx_5637d(int unit_index, int tx, int ty, int k);   // T.Blade effect
     int battle_fx_22767(int unit_index, int tx, int ty, int k);   // blade variant 1
     int battle_fx_229cc(int unit_index, int tx, int ty, int k);   // blade variant 2
@@ -2751,6 +2783,7 @@ private:
     int battle_weapon_collect_dia_at(int unit_index, int x, int y, int r,
                                      bool actor_rule = false); // 1AC08/1AC59 + 1A1F8/1A25F
     void battle_teleport_prepare(int unit_index);                     // sub_3BFAC prologue (169D7 + 13D02)
+    void battle_warp_prepare(int unit_index);                         // sub_3C7D1 prologue (169D7 + front ray 13D02)
     void battle_weapon_front_tile(int unit_index, int& fx, int& fy); // 1A1DE + 1A146
     void battle_knockback_2e896(int target_index, int dir);          // sub_2E896
     bool battle_weapon_2ed9a_pick(int unit_index, int radius, int& out_x, int& out_y); // sub_2ED9A
@@ -3113,6 +3146,21 @@ private:
     int  battle_deploy_pick_facing(int unit_index, int tx, int ty);   // sub_16357: facing arrow (-1 = cancel)
     int  battle_deploy_zone_at(int x, int y) const;                    // sub_13CBD
     void battle_deploy_prepare(CombatUnitPlacement& nu, const CombatUnitPlacement& edi);  // sub_551E5 copy/mounted form
+    // loc_5D615 (INT 33h callback): press event type from the shared last-press stamp
+    // (dword_123863). The callback runs on *every* press, so the stamp moves even when the screen
+    // that is up never reads the event. latch_mouse_press_types() does that at the input pump and
+    // keeps the type this press was pushed with: mask+1 (left 2 / right 3), or mask+3 within 7
+    // BIOS ticks of the previous press (left 4 / right 5), with the stamp cleared.
+    void latch_mouse_press_types();
+    int  mouse_press_type(bool right);
+    // loc_5D633 move event type: 1 (no button), 6 (left), 7 (right), 8 (both) = mask + 5.
+    int  mouse_move_type() const;
+    uint32_t bios_tick_46c();                 // dword_755BD -> 0040:006C, 18.2065 Hz
+    uint32_t last_press_tick_ = 0;            // dword_123863 (0 = no stamp)
+    int left_press_type_ = 0;                 // this frame's left press type (0 = no press)
+    int right_press_type_ = 0;                // this frame's right press type (0 = no press)
+    uint32_t latched_left_press_seq_ = 0;     // last Input left press sequence processed
+    uint32_t latched_right_press_seq_ = 0;    // last Input right press sequence processed
     bool battle_deploy_enabled_ = false;      // word dword_11209E
     uint8_t sce_deploy_facing_ = 0;           // dword_11209E+2 (SCE header +7): auto-placement facing; EDD76 for map kind 5
     std::vector<int16_t> sce_zone_grid_;      // E8F46+2 (raw SCE word - 1), stride = map_w_

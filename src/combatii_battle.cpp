@@ -2195,6 +2195,9 @@ void CombatII::battle_dmg_45ccb_draw(int ti, int slot, bool small_font) {
             font_.draw_string(bb, SCREEN_W, SCREEN_H, sx0 + 1, y0, "miss");
             font_.set_text_mode(4, (uint16_t)(color << 8), 0xFF);
             font_.draw_string(bb, SCREEN_W, SCREEN_H, sx0, y0, "miss");
+            // Port-only fallback (the original always uses TEXT.CHR here): put the global text
+            // mode back to the sub_55B59 default so later strings keep their original colour.
+            font_.set_text_mode(4, 0x1100, 0xFF);
         }
         return;
     }
@@ -2215,6 +2218,8 @@ void CombatII::battle_dmg_45ccb_draw(int ti, int slot, bool small_font) {
             font_.draw_string(bb, SCREEN_W, SCREEN_H, x, y, one);
         }
     }
+    // Port-only fallback: restore the sub_55B59 default after the digits (see the "miss" branch).
+    if (!small_font && bb && font_.is_loaded()) font_.set_text_mode(4, 0x1100, 0xFF);
 }
 
 // 45BFB/45ED2 at the 28728 timing (after the handler's NSP driver): 45BFB writes the shared
@@ -5033,6 +5038,21 @@ int CombatII::battle_turn_scheduler() {
 // click = move (13/4D98E), A = attack (0), M = magic (6), I = item (7), W = wait (8),
 // G = guard (10), D = defend 40 (9), F = defend 60 (12), N = info (11), V = weapon
 // (1..5), Esc = cancel. Returning true means Esc was consumed, so the module does not exit.
+// sub_4A483 is the target cursor of the magic (28982/28B24/28C8A/2B031), weapon-special
+// (2E25B/2EB61/308EE/356DB/39A49) and item (3B614/3B7CE/3BFAC/3C7D1) handlers. Magic,
+// 2EB61/356DB/39A49 and 3B614/3B7CE use ecx = 0 (marker always follows the cursor);
+// 2E25B/308EE/3BFAC/3C7D1 use ecx = 1 (marker only on a valid free cell, sub_13CBD and
+// sub_11DB2). Arm it only after the handler fixed its R / si / dx: the ring menus that run
+// before that (4C72A, 4CAA3, 4CDBD) keep the same select flags with pending values of -1.
+bool CombatII::battle_target_cursor_4a483() const {
+    if (battle_magic_confirm_) return false;   // sub_4A815: no scroll, marker or 455BD
+    // 2FD03 (idx 18) uses sub_1F19C(edx=1), not sub_4A483.
+    if (battle_weapon_pending_si_ >= 0) return battle_weapon_pending_kind_ != 6;
+    if (battle_magic_select_ && battle_magic_pending_r_ >= 0) return true;
+    if (battle_item_select_ && battle_item_pending_dx_ >= 0) return true;
+    return false;
+}
+
 bool CombatII::battle_player_input() {
     // sub_5580F runs every battle-viewer iteration and calls 19D53 itself; its left-click
     // branch checks no state (only the right-click cycle tests 19FA3()==1). A ring opened
@@ -5066,6 +5086,11 @@ bool CombatII::battle_player_input() {
         battle_magic_select_ = false;
         battle_item_select_ = false;
         battle_weapon_select_ = false;
+        battle_item_pending_dx_ = -1;
+        battle_weapon_pending_si_ = -1;
+        battle_weapon_pending_kind_ = 0;
+        battle_weapon_pending_2ca40_ = -1;
+        battle_pick_tx_ = battle_pick_ty_ = -1;
         ring_sub_close();
         // loc_4D902: loc_4D490 (the weapon dispatcher) returns -2 after sub_4C98A, and 4D674
         // recomputes 4D582 into var_4/var_1C before the 4D93E gate and 4D7EA recentre. The
@@ -5105,6 +5130,8 @@ bool CombatII::battle_player_input() {
             return;
         }
         battle_magic_select_ = true;
+        battle_cursor_mouse_x_ = input_.get_mouse_x();   // cursor opens: 4A483 starts from the pointer
+        battle_cursor_mouse_y_ = input_.get_mouse_y();
         battle_magic_aim_paint(ui, r);   // 4C605 -> 28540 reach (or 2A1C6's 28A97 area)
         if (aim == MagicAimMode::ConfirmOnly) {
             // sub_2C36A checks sub_113DD before opening its 4A815 confirm (ASM 39022-3904C):
@@ -5412,6 +5439,10 @@ bool CombatII::battle_player_input() {
                     if (opt == 0 || opt == 5 || opt == 9) {
                         ring_sub_close();
                         battle_item_pending_dx_ = opt;
+                        battle_cursor_mouse_x_ = input_.get_mouse_x();   // cursor opens
+                        battle_cursor_mouse_y_ = input_.get_mouse_y();
+                        if (opt == 0) battle_warp_prepare(ui);
+                        if (opt == 5) battle_item_mount_prepare(ui, units_[(size_t)ui].code_b != 0);
                         if (opt == 9) battle_teleport_prepare(ui);
                         return false;
                     }
@@ -5600,9 +5631,18 @@ bool CombatII::battle_player_input() {
     // Right click is also a ring cancel (-1) (sub_4BA7F: 3/0x1B -> 0xFFFFFFFF) -> free wait,
     // with time still stopped. The 4A483 target cursor is cancelled the same way
     // (right click/Esc); the original also closes the cursor and returns to the ring.
+    // sub_4A483 cancels only on Esc (1Bh) or event type 3 (`loc_4A7EB cmp dx,3`); a right
+    // press inside the 7-tick window is type 5 and keeps the cursor running.
     if (battle_weapon_pending_si_ >= 0 &&
-        (input_.get_mouse().right_clicked || input_.is_key_pressed(SDLK_ESCAPE))) {
+        ((input_.get_mouse().right_clicked && mouse_press_type(true) == 3) ||
+         input_.is_key_pressed(SDLK_ESCAPE))) {
         if (battle_trace_) fprintf(stderr, "COMBAT: weapon cursor cancelled unit=%d\n", u.id);
+        const bool was_1f19c = (battle_weapon_pending_kind_ == 6);
+        if (was_1f19c) {
+            battle_range_e8_.clear();                    // sub_44D67(0) (1F19C cancel)
+            weather_tick_enabled_ = true;                // sub_103A0 (1F19C cancel)
+            reset_unit_pose(u);                          // sub_12124 (1F19C cancel)
+        }
         battle_weapon_pending_si_ = -1;
         battle_weapon_pending_kind_ = 0;
         battle_weapon_pending_2ca40_ = -1;
@@ -5614,7 +5654,8 @@ bool CombatII::battle_player_input() {
     // centre selection returns to the ring without spending MP/TP. The 4A815 confirm
     // state above handles its own cancel path.
     if (battle_magic_select_ && !battle_magic_confirm_ &&
-        battle_magic_pending_r_ >= 0 && input_.get_mouse().right_clicked) {
+        battle_magic_pending_r_ >= 0 && input_.get_mouse().right_clicked &&
+        mouse_press_type(true) == 3) {
         if (battle_trace_) fprintf(stderr, "COMBAT: 4A483 right-cancel unit=%d R=%d\n",
                                     u.id, battle_magic_pending_r_);
         battle_magic_select_ = false;
@@ -5623,9 +5664,38 @@ bool CombatII::battle_player_input() {
         back_to_ring();
         return true;
     }
+    // Item cursor cancellation (sub_3B614/3B7CE/3BFAC/3C7D1 all test 4A483's -1 from a right
+    // press type 3 or Esc and return to the ring without spending TP).
+    if (battle_item_select_ && battle_item_pending_dx_ >= 0 &&
+        input_.get_mouse().right_clicked && mouse_press_type(true) == 3) {
+        if (battle_trace_) fprintf(stderr, "COMBAT: 4A483 item right-cancel unit=%d dx=%d\n",
+                                    u.id, battle_item_pending_dx_);
+        battle_item_select_ = false;
+        battle_item_pending_dx_ = -1;
+        back_to_ring();
+        return true;
+    }
+    // sub_4A483 loop tail (loc_4A6E7): sub_455BD runs only in the move-event branch
+    // (loc_4A5CA, event type 1 or 6) with the live mouse position, so the HUD panel hops away
+    // from the target cursor. Arrow keys (loc_4A73B -> loc_4A765), the v/V display and a right
+    // drag (type 7 -> loc_4A765) skip it. No event queue exists here, so a pointer move is the
+    // trigger and mouse_move_type() gives the type.
+    if (battle_target_cursor_4a483()) {
+        const int mt = mouse_move_type();
+        const int hmx = input_.get_mouse_x(), hmy = input_.get_mouse_y();
+        if ((mt == 1 || mt == 6) &&
+            (hmx != battle_cursor_mouse_x_ || hmy != battle_cursor_mouse_y_)) {
+            battle_cursor_mouse_x_ = hmx; battle_cursor_mouse_y_ = hmy;
+            battle_hud_panel_relocate(hmx, hmy);
+        }
+    }
     {
         const MouseState& mst = input_.get_mouse();
-        if (mst.right_clicked && !battle_magic_select_ && !battle_item_select_ && !battle_weapon_select_) {
+        // A weapon-special 4A483 cursor has no select flag; a right press that is not type 3
+        // (double click 5, or 0Bh with the other button held) is ignored by 4A483 (loc_4A7EB)
+        // and must not fall through to the ring cancel path.
+        if (mst.right_clicked && !battle_magic_select_ && !battle_item_select_ &&
+            !battle_weapon_select_ && battle_weapon_pending_si_ < 0) {
             if (battle_trace_) fprintf(stderr, "COMBAT: ring right-cancel unit=%d (si=-1, free)\n", u.id);
             battle_ring_cancel_to_free(ui);
             return true;
@@ -5637,9 +5707,12 @@ bool CombatII::battle_player_input() {
     // while a caster-only confirm returns to the ring.
     if (battle_magic_confirm_) {
         const MouseState& cm = input_.get_mouse();
-        const bool ok = input_.was_left_clicked() || input_.is_key_pressed(SDLK_RETURN) ||
-                        input_.is_key_pressed(SDLK_KP_ENTER);
-        const bool cancel = input_.is_key_pressed(SDLK_ESCAPE) || cm.right_clicked;
+        // sub_4A815 (loc_4A890): confirm on 0Dh (Enter) or event type 2, cancel on 1Bh or
+        // type 3. A double click (type 4/5) is neither and keeps the confirm loop.
+        const bool ok = (input_.was_left_clicked() && mouse_press_type(false) == 2) ||
+                        input_.is_key_pressed(SDLK_RETURN) || input_.is_key_pressed(SDLK_KP_ENTER);
+        const bool cancel = input_.is_key_pressed(SDLK_ESCAPE) ||
+                            (cm.right_clicked && mouse_press_type(true) == 3);
         if (!ok && !cancel) return true;
         const int r = battle_magic_pending_r_;
         const MagicAimMode aim = battle_magic_aim_;
@@ -5656,6 +5729,8 @@ bool CombatII::battle_player_input() {
                 // cursor loop re-runs 44D67(1) and the handler's 28540 reach.
                 battle_magic_select_ = true;
                 battle_magic_aim_ = MagicAimMode::AreaCenter;
+                battle_cursor_mouse_x_ = input_.get_mouse_x();
+                battle_cursor_mouse_y_ = input_.get_mouse_y();
                 battle_magic_aim_paint(ui, r);
                 return true;
             }
@@ -5679,6 +5754,8 @@ bool CombatII::battle_player_input() {
             battle_magic_select_ = true;
             battle_magic_pending_r_ = r;
             battle_magic_aim_ = MagicAimMode::AreaCenter;
+            battle_cursor_mouse_x_ = input_.get_mouse_x();
+            battle_cursor_mouse_y_ = input_.get_mouse_y();
             battle_magic_aim_paint(ui, r);
         } else {
             battle_magic_select_ = false;
@@ -5756,8 +5833,9 @@ bool CombatII::battle_player_input() {
         const int ty = cam_tile_y_ + (my - cam_fine_y_ - TILE_ANCHOR_Y) / TOWN_TILE_H;
         if (tx < 0 || ty < 0 || tx >= (int)map_w_ || ty >= (int)map_h_) return false;
         // 4A483 target cursor of a weapon special: when the picked tile is valid, that unit
-        // becomes the target and the attack runs.
+        // becomes the target and the attack runs. loc_4A599 confirms only on event type 2.
         if (battle_weapon_pending_si_ >= 0) {
+            if (mouse_press_type(false) != 2) return false;   // double click (4/5): keep cursor
             const int si = battle_weapon_pending_si_;
             const int kind = battle_weapon_pending_kind_;
             battle_pick_tx_ = tx;
@@ -5768,6 +5846,13 @@ bool CombatII::battle_player_input() {
                     fprintf(stderr, "COMBAT: warning: weapon si=%d kind=%d cursor tile=(%d,%d) invalid, wait\n",
                             si, kind, tx, ty);
                 return false;   // keep the 4A483 cursor
+            }
+            if (kind == 6) {
+                // sub_1F19C accept: sub_46E19(tile) -> sub_44D67(0) -> sub_103A0 -> return 1.
+                battle_atk_tx_ = tx;
+                battle_atk_ty_ = ty;
+                battle_range_e8_.clear();                     // sub_44D67(0)
+                weather_tick_enabled_ = true;                 // sub_103A0
             }
             battle_weapon_pending_si_ = -1;
             battle_weapon_pending_kind_ = 0;
@@ -5782,6 +5867,7 @@ bool CombatII::battle_player_input() {
         // that opens 4A815 for 28B24/28C8A/2B031.
         if (battle_magic_select_) {
             if (battle_magic_pending_r_ < 0) return false; // ignore a click before R is fixed
+            if (mouse_press_type(false) != 2) return false;   // loc_4A599: type 2 only
             const int rc = battle_magic_pending_r_;
             const MagicAimMode aim = battle_magic_aim_mode(rc);
             if (aim == MagicAimMode::AreaCenter) {
@@ -5833,6 +5919,7 @@ bool CombatII::battle_player_input() {
         // Item target selection (only warp dx=0 uses a target).
         if (battle_item_select_) {
             if (battle_item_pending_dx_ < 0) return false; // waiting for an item number
+            if (mouse_press_type(false) != 2) return false;   // loc_4A599: type 2 only
             const int dx = battle_item_pending_dx_;
             battle_item_select_ = false;
             battle_item_pending_dx_ = -1;
@@ -6022,6 +6109,10 @@ bool CombatII::battle_player_input() {
             if (dx == 0 || dx == 5 || dx == 9) {
                 // Warp (3C7D1), mount/dismount (3B7CE/3B614) and teleport (3BFAC) open the
                 // target click cursor.
+                battle_cursor_mouse_x_ = input_.get_mouse_x();   // cursor opens
+                battle_cursor_mouse_y_ = input_.get_mouse_y();
+                if (dx == 0) battle_warp_prepare(ui);
+                if (dx == 5) battle_item_mount_prepare(ui, units_[(size_t)ui].code_b != 0);
                 if (dx == 9) battle_teleport_prepare(ui);
                 return false;
             }
@@ -6104,74 +6195,92 @@ void CombatII::render_player_move_overlay() {
             font_.set_text_mode(4, 0x1100, 0xFF);
         }
     }
+    // sub_1F19C marker/hover pass (also sub_2FD03 idx 18 via sub_1F19C(edx=1)):
+    //   49E4E(caster, 5) sets the 24x16 tile marker; on a mouse update 4A321 clears the
+    //   owner, 13CBD < 0 leaves it cleared (49EEE draws nothing), a valid tile takes 11DB2
+    //   and 1201D: hostile occupant -> 49FE1 + 4A106 (unit frame + HP), otherwise
+    //   49E4E(caster, 5) -> 49EEE draws the 24x16 marker on the mouse tile.
+    auto draw_1f19c_hover = [&](const auto& e8) {
+        const int mx = input_.get_mouse_x(), my = input_.get_mouse_y();
+        if (mx < 0 || my < 0) return;
+        // sub_109A3: X uses idiv (truncate toward zero); sub_109CE: Y uses sar 4 (floor).
+        const int htx = cam_tile_x_ + (mx - cam_fine_x_ - TILE_ANCHOR_X) / TOWN_TILE_W;
+        const int hty = cam_tile_y_ + (my - cam_fine_y_ - TILE_ANCHOR_Y + 16 * 64) / TOWN_TILE_H - 64;
+        if (htx < 0 || hty < 0 || htx >= (int)map_w_ || hty >= (int)map_h_) return;
+        if (e8.size() != (size_t)map_w_ * (size_t)map_h_) return;
+        if (e8[(size_t)hty * map_w_ + (size_t)htx] < 0) return; // sub_13CBD < 0
+        const int occ = battle_unit_index_at(htx, hty);         // sub_11DB2 (includes its guard)
+        if (occ >= 0 && (size_t)occ < units_.size() &&
+            battle_armies_hostile(battle_effective_army(u),
+                                  battle_effective_army(units_[(size_t)occ]), battle_hostility_inverted_)) {
+            draw_speaker_frame(occ);                            // sub_49FE1 + sub_4A106 + sub_13498
+        } else {
+            battle_draw_tile_marker(htx, hty);                  // sub_49E4E(caster,5) + sub_49EEE 24x16
+        }
+    };
     if (battle_atk_phase_ != 0) {
-        // render_attack_range() draws the range shading behind the tiles; only the cursor
-        // and hover marker are added here.
-        auto box = [&](int tx, int ty, int tw, int th, uint8_t color) {
-            const int x0 = (tx - cam_tile_x_) * TOWN_TILE_W + cam_fine_x_ + TILE_ANCHOR_X;
-            const int y0 = (ty - cam_tile_y_) * TOWN_TILE_H + cam_fine_y_ + TILE_ANCHOR_Y;
-            const int x1 = x0 + tw * TOWN_TILE_W - 1, y1 = y0 + th * TOWN_TILE_H - 1;
-            auto put = [&](int x, int y) {
-                if (x >= 0 && x < SCREEN_W && y >= 0 && y < SCREEN_H) bb[y * SCREEN_W + x] = color;
-            };
-            for (int x = x0; x <= x1; ++x) { put(x, y0); put(x, y1); }
-            for (int y = y0; y <= y1; ++y) { put(x0, y); put(x1, y); }
-        };
-        // sub_1F19C: box on the attacker first (type 5, 49E4E) - always drawn.
-        box(u.x, u.y, 1, 1, 0x0C);
+        // render_attack_range() draws the range shading behind the tiles; only the pointer
+        // marker is added here.
         if (battle_atk_phase_ == 3) {
-            box(battle_line_cx_, battle_line_cy_, 2, 2, 0x0C);   // sub_49EEE 2x2 cursor
+            // sub_1F466: 49E4E(unit, dl=4, 30h, 20h) -> 48x32 marker at var_10/var_C.
+            if (battle_line_marker_on_)
+                battle_draw_tile_marker(battle_line_cx_, battle_line_cy_, 0x30, 0x20);
         } else if (battle_atk_phase_ == 4) {
-            box(battle_atk_tx_ - 1, battle_atk_ty_ - 1, 3, 3, 0x0C);
-        } else if (battle_atk_phase_ == 1) {
-            // sub_1F19C(edx=1) single-frame hover: when the unit on the hovered tile is
-            // hostile (1201D) only that target gets 49FE1, otherwise it falls back to the
-            // attacker.
-            const int mx = input_.get_mouse_x(), my = input_.get_mouse_y();
-            int htx = -1, hty = -1;
-            if (mx >= 0 && my >= 0) {
-                // sub_1F19C: sub_109A3 uses `idiv` for X (truncate toward zero), sub_109CE
-                // uses `sar 4` for Y (floor). Do not floor X with the +24*64 trick.
-                htx = cam_tile_x_ + (mx - cam_fine_x_ - TILE_ANCHOR_X) / TOWN_TILE_W;
-                hty = cam_tile_y_ + (my - cam_fine_y_ - TILE_ANCHOR_Y + 16 * 64) / TOWN_TILE_H - 64;
-            }
-            bool hover_ok = false;
-            if (htx >= 0 && hty >= 0 && htx < (int)map_w_ && hty < (int)map_h_ &&
-                (size_t)hty * map_w_ + (size_t)htx < battle_range_e8_.size() &&
-                battle_range_e8_[(size_t)hty * map_w_ + (size_t)htx] >= 0) {
-                const int occ = battle_unit_index_at(htx, hty);
-                const bool in_guard = (unsigned)(htx - 2) < (unsigned)((int)map_w_ - 4) &&
-                                      (unsigned)(hty - 4) < (unsigned)((int)map_h_ - 8);
-                if (in_guard && occ >= 0 &&
-                    battle_armies_hostile(battle_effective_army(u),
-                                          battle_effective_army(units_[(size_t)occ]), battle_hostility_inverted_))
-                    hover_ok = true;
-            }
-            if (hover_ok) box(htx, hty, 1, 1, 0x0C); // frame on the target only
-            // Otherwise keep the attacker box drawn above
-        } else if (battle_atk_phase_ == 2) {
-            const int mx = input_.get_mouse_x(), my = input_.get_mouse_y();
-            const int hx = cam_tile_x_ + (mx - cam_fine_x_ - TILE_ANCHOR_X) / TOWN_TILE_W;
-            const int hy = cam_tile_y_ + (my - cam_fine_y_ - TILE_ANCHOR_Y + 16 * 64) / TOWN_TILE_H - 64;
-            if (hx >= 0 && hy >= 0 && hx < (int)map_w_ && hy < (int)map_h_ &&
-                (size_t)hy * map_w_ + (size_t)hx < battle_range_e8_.size() &&
-                battle_range_e8_[(size_t)hy * map_w_ + (size_t)hx] >= 0)
-                box(hx, hy, 1, 1, 0x0F);
+            // sub_4A815: 49E4E(unit, dl=5) -> one 24x16 marker at the selected tile.
+            battle_draw_tile_marker(battle_atk_tx_, battle_atk_ty_);
+        } else if (battle_atk_phase_ == 1 || battle_atk_phase_ == 2) {
+            // sub_1F19C(edx=1) and sub_1F19C(edx=0) share the same marker/hover branch.
+            draw_1f19c_hover(battle_range_e8_);
         }
         return;
     }
+    // sub_2FD03 idx 18 uses sub_1F19C(edx=1), not sub_4A483.
+    if (battle_weapon_pending_si_ >= 0 && battle_weapon_pending_kind_ == 6) {
+        draw_1f19c_hover(battle_e8_grid_);
+        return;
+    }
+    // sub_4A483 target cursor: the loop paints the 24x16 tile marker (sub_49E4E dl=5 -> sub_49EEE)
+    // on the clamped mouse tile (loc_4A765: 2..W-3 / 2..H-3). ecx = 0 (magic, 2EB61/356DB/
+    // 39A49, 3B614/3B7CE) keeps the marker on unconditionally. ecx = 1 (2E25B kind 5, 308EE
+    // kind 2, 3BFAC dx 9, 3C7D1 dx 0) clears it with sub_4A321 and re-enables it only when
+    // sub_13CBD(x,y) >= 0 and the occupant is none or the caster (loc_4A620..loc_4A6D7).
+    // sub_4A815 below draws the same 24x16 marker, fixed at its stored tile.
+    if (battle_target_cursor_4a483()) {
+        const int mmx = input_.get_mouse_x(), mmy = input_.get_mouse_y();
+        if (mmx >= 0 && mmy >= 0) {
+            int tx = cam_tile_x_ + (mmx - cam_fine_x_ - TILE_ANCHOR_X) / TOWN_TILE_W;              // sub_109A3
+            const int dy = mmy - cam_fine_y_ - TILE_ANCHOR_Y;                                      // sub_109CE: sar 4
+            int ty = cam_tile_y_ + (dy >= 0 ? dy / TOWN_TILE_H : -((-dy + TOWN_TILE_H - 1) / TOWN_TILE_H));
+            if (tx < 2) tx = 2; else if (tx > (int)map_w_ - 3) tx = (int)map_w_ - 3;
+            if (ty < 2) ty = 2; else if (ty > (int)map_h_ - 3) ty = (int)map_h_ - 3;
+            bool marker_on = true;
+            if (battle_weapon_pending_si_ >= 0 &&
+                (battle_weapon_pending_kind_ == 2 || battle_weapon_pending_kind_ == 5)) {
+                const bool grid_ok = battle_e8_grid_.size() == (size_t)map_w_ * (size_t)map_h_ &&
+                    battle_ai_wc5_diff_read(battle_e8_grid_, tx, ty) >= 0;                 // sub_13CBD
+                const int occ = battle_unit_index_at(tx, ty);                          // sub_11DB2
+                marker_on = grid_ok && (occ < 0 || occ == battle_player_unit_);
+            } else if (battle_item_select_ && battle_item_pending_dx_ >= 0 &&
+                       (battle_item_pending_dx_ == 0 || battle_item_pending_dx_ == 9)) {
+                const bool grid_ok = battle_e8_grid_.size() == (size_t)map_w_ * (size_t)map_h_ &&
+                    battle_ai_wc5_diff_read(battle_e8_grid_, tx, ty) >= 0;                 // sub_13CBD
+                const int occ = battle_unit_index_at(tx, ty);                          // sub_11DB2
+                marker_on = grid_ok && (occ < 0 || occ == battle_player_unit_);
+            }
+            if (marker_on && tx >= 0 && ty >= 0 && tx < (int)map_w_ && ty < (int)map_h_)
+                battle_draw_tile_marker(tx, ty);
+        }
+    }
     if (battle_magic_confirm_) {
         // sub_4A815 cursor: the selected area centre, or the caster for a
-        // confirmation-only handler. The confirm loop draws a 1x1 frame.
+        // confirmation-only handler. The routine draws one frame with 44D67(1) + 45559,
+        // clears the shading with 44D67(0), runs 4A321 (marker off) and 49E4E, then each
+        // loop iteration draws that marker with 49EEE at the stored tile. edx survives
+        // 44D67, 45559 and 4A321, so 49E4E still sees dl = 5 and the size is the fixed
+        // 24x16 tile, not the unit footprint.
         const int tx = battle_magic_confirm_tx_ >= 0 ? battle_magic_confirm_tx_ : (int)(int8_t)u.x;
         const int ty = battle_magic_confirm_ty_ >= 0 ? battle_magic_confirm_ty_ : (int)(int8_t)u.y;
-        const int x0 = (tx - cam_tile_x_) * TOWN_TILE_W + cam_fine_x_ + TILE_ANCHOR_X;
-        const int y0 = (ty - cam_tile_y_) * TOWN_TILE_H + cam_fine_y_ + TILE_ANCHOR_Y;
-        auto put = [&](int x, int y) {
-            if (x >= 0 && x < SCREEN_W && y >= 0 && y < SCREEN_H) bb[y * SCREEN_W + x] = 0x0F;
-        };
-        for (int x = x0; x < x0 + TOWN_TILE_W; ++x) { put(x, y0); put(x, y0 + TOWN_TILE_H - 1); }
-        for (int y = y0; y < y0 + TOWN_TILE_H; ++y) { put(x0, y); put(x0 + TOWN_TILE_W - 1, y); }
+        battle_draw_tile_marker(tx, ty);
     }
     // render_player_move_range() draws the move range behind the base tiles and in front
     // of the units (sub_454B3 order). The original has no radius-3 dot fallback: the ring
@@ -6620,6 +6729,12 @@ bool CombatII::battle_player_enter_ring(int unit_index) {
 //   (ring close, 1A0F0(1), free wait).
 // word_FDAF2 != 0 short-cuts to loc_4DB4E, which battle_player_end_turn already models.
 void CombatII::battle_ring_cancel_to_free(int unit_index) {
+    // Any 4A483 weapon-special cursor state is dropped with the ring cancel (4A321 closes the
+    // marker too); none of it may survive into the next ring.
+    battle_weapon_pending_si_ = -1;
+    battle_weapon_pending_kind_ = 0;
+    battle_weapon_pending_2ca40_ = -1;
+    battle_pick_tx_ = battle_pick_ty_ = -1;
     if (unit_index >= 0 && (size_t)unit_index < units_.size()) {
         if (battle_tp_changed()) {
             battle_player_unit_ = unit_index;
@@ -8990,6 +9105,36 @@ void battle_wc5_fill_e8_rect(std::vector<int>& grid, int map_w, int map_h,
 }
 } // namespace
 
+// sub_3B7CE / sub_3B614 prologue: sub_13F8A clears E8F46 to -1, then the candidate tiles are
+// painted through sub_13F08 / sub_13D02. The 4A483 cursor shades this grid while it waits
+// (44D67(1)) and the click gate reads it through sub_13CBD.
+void CombatII::battle_item_mount_prepare(int unit_index, bool dismount) {
+    battle_e8_grid_.clear();
+    if (unit_index < 0 || (size_t)unit_index >= units_.size()) return;
+    if (map_w_ == 0 || map_h_ == 0) return;
+    const CombatUnitPlacement& cur = units_[(size_t)unit_index];
+    const int ux = (int)(int8_t)cur.x;
+    const int uy = (int)(int8_t)cur.y;
+    battle_e8_grid_.assign((size_t)map_w_ * (size_t)map_h_, -1);         // sub_13F8A
+    if (!dismount) {
+        // sub_3B7CE: three tiles above (13F08 x,y-1,1,3) and the left/right neighbours.
+        battle_wc5_fill_e8_rect(battle_e8_grid_, (int)map_w_, (int)map_h_,
+                                ux, uy - 1, 1, 3, 1);                     // sub_13F08
+        battle_ai_wc5_diff_write(battle_e8_grid_, ux - 1, uy, 1);         // sub_13D02
+        battle_ai_wc5_diff_write(battle_e8_grid_, ux + 1, uy, 1);
+        return;
+    }
+    // sub_3B614: footprint w x (h+2) starting at (x, y-h), plus the left/right columns.
+    int fw = 1, fh = 1;
+    battle_d66a8_footprint(cur.sprite_type, (int)cur.facing & 3, &fw, &fh); // unk_D66A8 pose 0
+    battle_wc5_fill_e8_rect(battle_e8_grid_, (int)map_w_, (int)map_h_,
+                            ux, uy - fh, fw, fh + 2, 1);                 // #1
+    battle_wc5_fill_e8_rect(battle_e8_grid_, (int)map_w_, (int)map_h_,
+                            ux - 1, uy - fh + 1, 1, fh, 1);              // #2
+    battle_wc5_fill_e8_rect(battle_e8_grid_, (int)map_w_, (int)map_h_,
+                            ux + fw, uy - fh + 1, 1, fh, 1);             // #3
+}
+
 // sub_3B7CE(unit): mounting when [5Ch]==0.
 //   Clears E8F46 with sub_13F8A, then marks the three tiles above the caster (sub_13F08
 //   x,y-1,1,3) and the left/right neighbours (sub_13D02 x+-1,y) with 1. The clicked tile
@@ -9010,13 +9155,9 @@ int CombatII::battle_item_3b7ce(int unit_index, int tx, int ty) {
     if (map_w_ == 0 || map_h_ == 0) return 0;
     if (tx < 0 || ty < 0) return 3;                       // no click -> keep the cursor
     const int caster_id = units_[(size_t)unit_index].id;
-    const int ux = (int)(int8_t)units_[(size_t)unit_index].x;
-    const int uy = (int)(int8_t)units_[(size_t)unit_index].y;
-    std::vector<int> e8((size_t)map_w_ * (size_t)map_h_, -1);          // sub_13F8A
-    battle_wc5_fill_e8_rect(e8, (int)map_w_, (int)map_h_, ux, uy - 1, 1, 3, 1); // sub_13F08
-    battle_ai_wc5_diff_write(e8, ux - 1, uy, 1);                      // sub_13D02
-    battle_ai_wc5_diff_write(e8, ux + 1, uy, 1);
-    if (battle_ai_wc5_diff_read(e8, tx, ty) < 0) return 3;             // sub_13CBD
+    battle_item_mount_prepare(unit_index, false);                     // sub_13F8A/13F08/13D02
+    if (battle_e8_grid_.size() != (size_t)map_w_ * (size_t)map_h_) return 3;
+    if (battle_ai_wc5_diff_read(battle_e8_grid_, tx, ty) < 0) return 3; // sub_13CBD
     const int ti = battle_unit_index_at_footprint(tx, ty);             // sub_11DB2
     if (ti < 0 || ti == unit_index || (size_t)ti >= units_.size()) return 3;
     {
@@ -9102,14 +9243,9 @@ int CombatII::battle_item_3b614(int unit_index, int tx, int ty) {
     if (tx < 0 || ty < 0) return 3;                       // no click -> keep the cursor
     CombatUnitPlacement cur = units_[(size_t)unit_index]; // the mounted unit
     const int caster_id = cur.id;
-    const int ux = (int)(int8_t)cur.x, uy = (int)(int8_t)cur.y;
-    int fw = 1, fh = 1;
-    battle_d66a8_footprint(cur.sprite_type, (int)cur.facing & 3, &fw, &fh); // unk_D66A8 pose 0
-    std::vector<int> e8((size_t)map_w_ * (size_t)map_h_, -1);          // sub_13F8A
-    battle_wc5_fill_e8_rect(e8, (int)map_w_, (int)map_h_, ux, uy - fh, fw, fh + 2, 1); // #1
-    battle_wc5_fill_e8_rect(e8, (int)map_w_, (int)map_h_, ux - 1, uy - fh + 1, 1, fh, 1); // #2
-    battle_wc5_fill_e8_rect(e8, (int)map_w_, (int)map_h_, ux + fw, uy - fh + 1, 1, fh, 1); // #3
-    if (battle_ai_wc5_diff_read(e8, tx, ty) < 0) return 3;             // sub_13CBD
+    battle_item_mount_prepare(unit_index, true);                      // sub_13F8A/13F08
+    if (battle_e8_grid_.size() != (size_t)map_w_ * (size_t)map_h_) return 3;
+    if (battle_ai_wc5_diff_read(battle_e8_grid_, tx, ty) < 0) return 3; // sub_13CBD
     if (battle_unit_index_at_footprint(tx, ty) >= 0) return 3;          // sub_11DB2 != 0
     // sub_112FD + copy 0x88: the mount record left behind. The original writes only the [0Eh]
     // byte as 5, overwrites [10h] with 0x64 and clears [77h]; the rest stays as it is.
@@ -9402,12 +9538,12 @@ int CombatII::battle_spell_pick_single(int unit_index, int tx, int ty, int range
     if (map_w_ == 0 || map_h_ == 0) return -1;
     if (tx < 0 || ty < 0 || tx >= (int)map_w_ || ty >= (int)map_h_) return -1;
     const auto& u = units_[(size_t)unit_index];
-    const int range = battle_lookup_184a4(u.combat_type_5b, 0x36) + range_add; // 28465
     const int caster_eff = battle_effective_army(u);
-    const int ux = (int)(int8_t)u.x, uy = (int)(int8_t)u.y;
     // 4A483 only returns a tile whose 13CBD value is >= 0. The original paints that E8F46
     // grid with sub_28540 when the handler starts (mode 0) and re-tests it here. The AI
-    // path (dword_74492 == 1) never runs 28540; it keeps its collector's own range.
+    // path (dword_74492 == 1) never runs 28540 and does not re-check the range here: its
+    // selector (41715/42A1D/...) already limits candidates to the 28465 cone and requires
+    // sub_49ADF Manhattan distance <= 0x10 before it returns a tile.
     std::vector<int16_t> reach;
     if (!battle_spell_auto_) {
         reach = battle_spell_range_grid(unit_index, range_add, mode == 0 || mode == 2);
@@ -9418,8 +9554,6 @@ int CombatII::battle_spell_pick_single(int unit_index, int tx, int ty, int range
         const auto& o = units_[i];
         if (!o.active || o.hp <= 0) continue;                  // 11DB2: live occupant only
         if ((int)(int8_t)o.x != tx || (int)(int8_t)o.y != ty) continue;
-        if (battle_spell_auto_ &&
-            std::abs((int)(int8_t)o.x - ux) + std::abs((int)(int8_t)o.y - uy) > range) continue;
         const bool hostile = battle_armies_hostile(caster_eff, battle_effective_army(o),
                                                    battle_hostility_inverted_);
         if (mode == 1 && !hostile) continue;
@@ -9757,9 +9891,13 @@ int CombatII::battle_spell_28ed6(int unit_index, int row, int k, int tx, int ty)
     return 0;
 }
 
-// sub_29273 (rows 0/1/2 d1): Fire/Ice/T.Blade. 28982(push 0 = ally) picks one unit, then the
-// 2914A enchant: [15h] = ([15h]&0xF8) | bit (bit = 1/2/4) with enchant duration
-// [16h] = word_74488[k]. When code_b >= 7 the buff is skipped entirely (2914A
+// sub_29273 (rows 0/1/2 d1): Fire/Ice/T.Blade. 28982(push 0 = ally) picks one unit, then
+// ASM 292EA..2942B: 4F460("enchant.ssp",32h) -> 4F4CD(32h) -> element effect
+// (204E8 / 5637D / 2262C / 22767 / 229CC) -> 12124(caster) -> 2914A(target).
+// Manual casters with code_b > 4 loop back to target selection after the announce (29273
+// `cmp byte ptr [esi+5Ch],4; ja loc_292CA`); the AI path skips that loop.
+// 2914A sets [15h] = ([15h]&0xF8) | bit (bit = 1/2/4) with enchant duration
+// [16h] = word_74488[k+2]. When code_b >= 7 the buff is skipped entirely (2914A
 // `cmp byte ptr [eax+5Ch],7; jnb`).
 int CombatII::battle_spell_29273(int unit_index, int bit, int k, int tx, int ty) {
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return 4;
@@ -9772,6 +9910,26 @@ int CombatII::battle_spell_29273(int unit_index, int bit, int k, int tx, int ty)
     }
     battle_spell_announce(unit_index, battle_spell_name_);       // 29273 -> 28889
     if (should_exit_) return 0;
+    // ASM 29273+74: after the manual 28982 pick/announce, `cmp [esi+5Ch],4; ja loc_292CA`
+    // reopens the 4A483 target cursor for a caster form above 4. Only the AI path (292C1)
+    // skips this check. 28982 clears F0B9C+2 on entry, so clear the target list before 3.
+    if (!battle_spell_auto_ && units_[(size_t)unit_index].code_b > 4) {
+        battle_target_list_.clear();
+        return 3;
+    }
+    const int q1 = (bit == 1) ? 1 : (bit == 2) ? 8 : 15;         // fire / ice / thunder
+    const int r_code = q1 * 3 + k;
+    battle_spell_load_ssps(r_code);                              // 4F460 enchant.ssp 32h
+    sfx(0x32);                                                   // 4F4CD(32h)
+    // 204E8/2262C/22767/229CC also call 4F4CD(32h) inside (5637D does not), matching the
+    // original second play. On load failure, keep the cleanup battle_magic_fx used to do.
+    if (!battle_fx_driver(r_code, unit_index, tx, ty)) {          // 204E8/5637D/2262C/22767/229CC
+        magic_fx_draws_.clear();
+        battle_nsp_release();
+    }
+    if (should_exit_) return 0;
+    if ((size_t)unit_index < units_.size())
+        reset_unit_pose(units_[(size_t)unit_index]);             // 29411 -> sub_12124(caster)
     auto& tgt = units_[(size_t)target];
     if (tgt.code_b < 7) {                                        // 2914A `cmp [eax+5Ch],7; jnb`
         // ASM 34619..34634: when [15h]&7 is already set, the shipped code still prints the
@@ -9921,8 +10079,10 @@ int CombatII::battle_spell_2b1d0(int unit_index, int kind, int k, int tx, int ty
         auto& t = units_[(size_t)target];
         if (t.sprite_type >= 0x12C) continue;
         // sub_25C88: 50-frame cure.nsp particle. The original calls it before applying the
-        //   status (ecx = target, eax/edx = target type x/y, ebx = caster level).
-        battle_fx_25c88(target, (int)(int8_t)t.x, (int)(int8_t)t.y, k);
+        //   status (ecx = target, eax/edx = target type x/y, ebx = k for Cure, k+3 for
+        //   Confuse; the frame number is ebx*5 + age/2).
+        battle_fx_25c88(target, (int)(int8_t)t.x, (int)(int8_t)t.y,
+                        (kind == 1) ? k + 3 : k);
         if (kind == 0) {
             const bool had_confuse = (t.combat_flags_1e & 0x10) != 0;
             const bool ready_unit = battle_effective_army(t) == 1 && t.battle_gauge == 0xFF &&
@@ -9954,12 +10114,28 @@ int CombatII::battle_spell_2b1d0(int unit_index, int kind, int k, int tx, int ty
 }
 
 // sub_2B391 (row 4 d0..d4,d6): one-shot diamond buff for allies and hostiles.
+//   The wrappers pass the duration slot in cx (sub_2BE3B..2BF2F asm: ecx=1/2/3/1/3):
 //   bit 0x08/0x10/0x20/0x40 = Power UP/Speed UP/Magic Armor/Bless -> [15h] |= bit,
-//   [16h+2*k] = word_7448A[k]. 0x20 is skipped when 0x40 is already set.
-//   bit 0x800 (Silence) / 0x2000 (Curse) = hostile targets -> [1Eh] |= 8 / 0x20,
-//   duration in [1Fh+2*k].
+//   [16h+2*cx] = word_7448A[k] (cx 1 -> +18h, 2 -> +1Ah, 3 -> +1Ch). 0x20 is skipped
+//   when 0x40 is already set.
+//   bit 0x800 (Silence) -> [1Eh] |= 8, [1Fh+2*cx] = [21h] = word_7448A[k].
+//   bit 0x2000 (Curse)  -> [1Eh] |= 0x20, [1Fh+2*cx] = [25h] = word_74488[k].
+//   For each target the original plays the effect at the target tile first
+//   (261FC/26391/26584/26672/26810/26B1F), then applies the status.
 int CombatII::battle_spell_2b391(int unit_index, int bit, int k, int tx, int ty) {
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return 4;
+    // Wrapper 4F460(assist-u/assist-d.ssp, 32h) before sub_2B391.
+    int q1 = 0;
+    switch (bit) {
+        case 0x08: q1 = 28; break;
+        case 0x10: q1 = 29; break;
+        case 0x20: q1 = 30; break;
+        case 0x40: q1 = 31; break;
+        case 0x800: q1 = 32; break;
+        case 0x2000: q1 = 34; break;
+        default: break;
+    }
+    if (q1 != 0) battle_spell_load_ssps(q1 * 3 + k);
     const auto& u = units_[(size_t)unit_index];
     int cx = tx, cy = ty;
     if (cx < 0 || cy < 0 || cx >= (int)map_w_ || cy >= (int)map_h_) {
@@ -9988,28 +10164,48 @@ int CombatII::battle_spell_2b391(int unit_index, int bit, int k, int tx, int ty)
         if (ti < 0 || (size_t)ti >= units_.size()) continue;
         auto& o = units_[(size_t)ti];
         if (!o.active || o.hp <= 0 || o.sprite_type >= 0x12C) continue;
+        const int ux = (int)(int8_t)o.x, uy = (int)(int8_t)o.y;
         switch (bit) {
-            case 0x08: o.combat_flags_15 = (uint8_t)(o.combat_flags_15 | 0x08); o.buff_16 = kAilDuration[di_a]; break;
-            case 0x10: o.combat_flags_15 = (uint8_t)(o.combat_flags_15 | 0x10); o.buff_18 = kAilDuration[di_a]; break;
-            case 0x20:
-                if (o.combat_flags_15 & 0x40) continue;          // `test byte [ecx+15h],40h`
-                o.combat_flags_15 = (uint8_t)(o.combat_flags_15 | 0x20);
-                o.buff_1a = kAilDuration[di_a];
+            case 0x08: {                                           // loc_2B4B2 Power UP
+                battle_fx_261fc(unit_index, ux, uy, k);
+                if (should_exit_) return 0;
+                o.combat_flags_15 = (uint8_t)(o.combat_flags_15 | 0x08);
+                o.buff_18 = kAilDuration[di_a];                    // cx=1 -> [18h] = word_7448A[k]
                 break;
-            case 0x40: o.combat_flags_15 = (uint8_t)(o.combat_flags_15 | 0x40); o.buff_1c = kAilDuration[di_a]; break;
+            }
+            case 0x10: {                                           // loc_2B4CA Speed UP
+                battle_fx_26391(unit_index, ux, uy, k);
+                if (should_exit_) return 0;
+                o.combat_flags_15 = (uint8_t)(o.combat_flags_15 | 0x10);
+                o.buff_1a = kAilDuration[di_a];                    // cx=2 -> [1Ah] = word_7448A[k]
+                break;
+            }
+            case 0x20:                                             // loc_2B4E2 Magic Armor
+                if (o.combat_flags_15 & 0x40) continue;            // `test byte [ecx+15h],40h`
+                battle_fx_26584(unit_index, ux, uy, k);
+                if (should_exit_) return 0;
+                o.combat_flags_15 = (uint8_t)(o.combat_flags_15 | 0x20);
+                o.buff_1c = kAilDuration[di_a];                    // cx=3 -> [1Ch] = word_7448A[k]
+                break;
+            case 0x40: {                                           // loc_2B504 Bless
+                battle_fx_26672(unit_index, ux, uy, k);
+                if (should_exit_) return 0;
+                o.combat_flags_15 = (uint8_t)(o.combat_flags_15 | 0x40);
+                o.buff_1c = kAilDuration[di_a];                    // cx=3 -> [1Ch] = word_7448A[k]
+                break;
+            }
             case 0x800: {                                          // loc_2B558 Silence
+                battle_fx_26810(unit_index, ux, uy, k);
+                if (should_exit_) return 0;
                 o.combat_flags_1e = (uint8_t)(o.combat_flags_1e | 0x08);
-                // `add ecx, 2*k` -> [1Fh+2k] = word_7448A[di]
-                if (k <= 0) o.ail_1f = kAilDuration[di_a];
-                else if (k == 1) o.ail_21 = kAilDuration[di_a];
-                else o.ail_23 = kAilDuration[di_a];
+                o.ail_21 = kAilDuration[di_a];                     // cx=1 -> [1Fh+2] = [21h]
                 break;
             }
             case 0x2000: {                                         // loc_2B58F Curse
+                battle_fx_26b1f(unit_index, ux, uy, k);
+                if (should_exit_) return 0;
                 o.combat_flags_1e = (uint8_t)(o.combat_flags_1e | 0x20);
-                if (k <= 0) o.ail_1f = kAilDuration[di];           // [1Fh+2k] = word_74488[di]
-                else if (k == 1) o.ail_21 = kAilDuration[di];
-                else o.ail_23 = kAilDuration[di];
+                o.ail_25 = kAilDuration[di];                       // cx=3 -> [1Fh+6] = [25h]
                 break;
             }
             default: break;
@@ -10040,17 +10236,14 @@ int CombatII::battle_spell_2ba8e(int unit_index, int k, int tx, int ty) {
     static constexpr int kWide[3] = {5000, 8000, 12000};   // dword_2840A (only 3 dwords copied)
     const int wk = (k < 0) ? 0 : (k > 2 ? 2 : k);
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return 4;
-    const auto& u = units_[(size_t)unit_index];
     if (tx < 0 || ty < 0 || tx >= (int)map_w_ || ty >= (int)map_h_) return 3;
-    const int base_range = battle_lookup_184a4(u.combat_type_5b, 0x36);
     // 2B031 manual loc_2B0D4: sub_28465(5) after the 28540 grid; 4A483 only returns tiles
     // with 13CBD >= 0. The handler also marks the caster tile (13D02) unconditionally.
+    // The AI branch takes sub_42375's centre as-is (only its 49ADF <= 10h final check).
     if (!battle_spell_auto_) {
         const std::vector<int16_t> reach = battle_spell_range_grid(unit_index, 5, true);
         if (reach.size() != (size_t)map_w_ * (size_t)map_h_ ||
             reach[(size_t)ty * map_w_ + (size_t)tx] < 0) return 3;
-    } else if (std::abs(tx - (int)(int8_t)u.x) + std::abs(ty - (int)(int8_t)u.y) > base_range + 5) {
-        return 3;
     }
     // 2B031 stores sub_28465(5) for the 4A483 reach, but the value it passes to
     // 2AF53/2AFE0 is its pushed arg0 (k+2), not the reach. 2BA8E's later 2AFE0
@@ -10132,14 +10325,12 @@ int CombatII::battle_spell_2bc3b(int unit_index, int k) {
     return 0;
 }
 
-// sub_19600: items exempt from unequip/destroy (0x16, 0x1A, 0x1D, 0x20..0x24, 0x3C, 0x46, 0x67,
-// 0x78).
+// sub_19600: items exempt from unequip/destroy (0x16, 0x19, 0x1A, 0x1D, 0x20..0x24, 0x3C, 0x46,
+// 0x67, 0x78).
 static bool battle_item_protected_19600(int id) {
     if (id == 0x16) return true;
-    if (id >= 0x19) {
-        if (id == 0x1A) return true;
-        if (id == 0x1D) return true;
-    }
+    if (id >= 0x19 && id <= 0x1A) return true;
+    if (id == 0x1D) return true;
     if (id >= 0x20 && id <= 0x24) return true;
     if (id == 0x3C) return true;
     if (id == 0x46) return true;
@@ -10147,18 +10338,26 @@ static bool battle_item_protected_19600(int id) {
     return id == 0x78;
 }
 
-// sub_2C00E (row 6 d1 Melt Item): 28982(push 1) picks one hostile; a 1/(8>>k) roll
-//   destroys one item. Check order [5Eh] -> [5Fh] -> [5Dh] -> [5Ah] -> [5Bh];
-//   [5A/5B/5D] roll back stat bonuses with 18262.
+// sub_2C00E (row 6 d1 Melt Item): 28982/42A1D picks one hostile, then announce ->
+//   4F460("assist-d.ssp",32h) -> 204E8(F0648[0] target x/y, 0Bh, repeat k+1) -> 1/(8>>k)
+//   roll -> destroys one item. Check order [5Eh] -> [5Fh] -> [5Dh] -> [5Ah] -> [5Bh];
+//   [5A/5B/5D] roll back stat bonuses with 18262. On every post-selection path, 12124
+//   resets the caster.
 int CombatII::battle_spell_2c00e(int unit_index, int k, int tx, int ty) {
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return 4;
     const int target = battle_spell_pick_single(unit_index, tx, ty, 5, 1);
     if (target < 0) return 3;
     battle_spell_announce(unit_index, battle_spell_name_);
     if (should_exit_) return 0;
+    const int r_code = 43 * 3 + k;
+    const int fx_tx = (int)(int8_t)units_[(size_t)target].x;
+    const int fx_ty = (int)(int8_t)units_[(size_t)target].y;
+    battle_spell_load_ssps(r_code);                              // 4F460("assist-d.ssp", 32h)
+    (void)battle_fx_driver(r_code, unit_index, fx_tx, fx_ty);     // sub_204E8(ebx=0Bh, repeat k+1)
+    if (should_exit_) return 0;
     auto& o = units_[(size_t)target];
     if (combat_rand(8 >> k) != 0) {                              // `mov eax,8; sar eax,cl; 499BD`
-        reset_unit_pose(o);
+        if ((size_t)unit_index < units_.size()) reset_unit_pose(units_[(size_t)unit_index]);
         return 0;
     }
     bool destroyed = false;
@@ -10195,17 +10394,24 @@ int CombatII::battle_spell_2c00e(int unit_index, int k, int tx, int ty) {
             fprintf(stderr, "COMBAT: melt unit=%d target=%d item=%d (sub_2C00E)\n",
                     units_[(size_t)unit_index].id, o.id, destroyed_item);
     }
-    if (!should_exit_ && (size_t)target < units_.size()) reset_unit_pose(units_[(size_t)target]);
+    if (!should_exit_ && (size_t)unit_index < units_.size()) reset_unit_pose(units_[(size_t)unit_index]);
     return 0;
 }
 
-// sub_2C28F (row 6 d2 Death): 28982(push 1) picks one hostile; a 1/(8>>k) roll plus
-//   sprite < 0x12C and [43h] < 32 kills it through sub_1DB1D.
+// sub_2C28F (row 6 d2 Death): 28982/42A1D picks one hostile, then announce -> death1/death2
+//   SSP -> 26C9A(target tile, k) -> 1/(8>>k) roll -> sprite < 0x12C and [43h] < 32 gate ->
+//   1DB1D death -> 12124(caster). The effect therefore plays while the target is still alive.
 int CombatII::battle_spell_2c28f(int unit_index, int k, int tx, int ty) {
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return 4;
     const int target = battle_spell_pick_single(unit_index, tx, ty, 5, 1);
     if (target < 0) return 3;
     battle_spell_announce(unit_index, battle_spell_name_);
+    if (should_exit_) return 0;
+    const int r_code = 44 * 3 + k;
+    const int fx_tx = (int)(int8_t)units_[(size_t)target].x;
+    const int fx_ty = (int)(int8_t)units_[(size_t)target].y;
+    battle_spell_load_ssps(r_code);                              // 4F460 death1.ssp/death2.ssp
+    (void)battle_fx_driver(r_code, unit_index, fx_tx, fx_ty);     // sub_26C9A
     if (should_exit_) return 0;
     const auto& o = units_[(size_t)target];
     if (combat_rand(8 >> k) == 0 && o.sprite_type >= 0 && o.sprite_type < 0x12C &&
@@ -10336,9 +10542,10 @@ int CombatII::battle_spell_2c36a(int unit_index, int k) {
     return 0;
 }
 
-// sub_2C468 (row 6 d4 DNA Change): 28982(push 1) picks one hostile. With neither
-//   status 0x20 nor 0x40 set it applies [1Eh] |= 0x40, sprite slot 64h and
-//   [25h] = word_7448C[k] (duration). 275A4(dna.nsp) is presentation only and skipped.
+// sub_2C468 (row 6 d4 DNA Change): 28982/42743 picks one hostile. Only when the gate
+//   (sprite < 0x12C, neither status 0x20 nor 0x40 set) passes does it run
+//   4F460("assist-d.ssp",32h) -> 275A4(dna.nsp) and then apply [1Eh] |= 0x40,
+//   release [60h], slot 64h and [25h] = word_7448C[k]. 12124(caster) runs either way.
 int CombatII::battle_spell_2c468(int unit_index, int k, int tx, int ty) {
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return 4;
     int target = -1;
@@ -10357,6 +10564,11 @@ int CombatII::battle_spell_2c468(int unit_index, int k, int tx, int ty) {
     auto& o = units_[(size_t)target];
     if (o.sprite_type >= 0 && o.sprite_type < 0x12C &&
         !(o.combat_flags_1e & 0x20) && !(o.combat_flags_1e & 0x40)) {
+        const int r_code = 46 * 3 + k;
+        const int fx_tx = (int)(int8_t)o.x, fx_ty = (int)(int8_t)o.y;
+        battle_spell_load_ssps(r_code);                          // 4F460("assist-d.ssp", 32h)
+        (void)battle_fx_driver(r_code, unit_index, fx_tx, fx_ty); // sub_275A4 (target still untransformed)
+        if (should_exit_) return 0;
         o.combat_flags_1e = (uint8_t)(o.combat_flags_1e | 0x40);
         // ASM 39170-39181: `or [1Eh],40h` then sub_119B6([+60h]) then `[60h] = 64h`.
         battle_image_slot_release(o.slot_hint);
@@ -10372,17 +10584,13 @@ int CombatII::battle_spell_2c468(int unit_index, int k, int tx, int ty) {
 //   roster. Each unit dies when the 1/(8>>k) roll, sprite < 0x12C and [43h] < 32 pass.
 int CombatII::battle_spell_2c566(int unit_index, int k, int tx, int ty) {
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return 4;
-    const auto& u = units_[(size_t)unit_index];
     if (tx < 0 || ty < 0 || tx >= (int)map_w_ || ty >= (int)map_h_) return 3;
-    const int base_range = battle_lookup_184a4(u.combat_type_5b, 0x36);
-    // 2C566: 28B24(ecx=5, push k+3, push 1). The 4A483 cursor is gated by the 28540 grid;
-    // the AI path keeps the collector's Manhattan check.
+    // 2C566: 28B24(ecx=5, push k+3, push 1). The 4A483 cursor is gated by the 28540 grid.
+    // The AI branch takes sub_419F1's centre as-is (only its 49ADF <= 10h final check).
     if (!battle_spell_auto_) {
         const std::vector<int16_t> reach = battle_spell_range_grid(unit_index, 5, false);
         if (reach.size() != (size_t)map_w_ * (size_t)map_h_ ||
             reach[(size_t)ty * map_w_ + (size_t)tx] < 0) return 3;
-    } else if (std::abs(tx - (int)(int8_t)u.x) + std::abs(ty - (int)(int8_t)u.y) > base_range + 5) {
-        return 3;
     }
     // 2C566: 28B24 push radius = k+3 (unlike 2k+3 in 2A1C6).
     if (battle_spell_diamond(unit_index, tx, ty, k + 3, 1) <= 0) return 3;
@@ -10416,7 +10624,7 @@ int CombatII::battle_spell_2c566(int unit_index, int k, int tx, int ty) {
 // sub_29514 (row 0/1/2 d2): Fire Field / Ice Fog / E.Field.
 //   ASM: dx = k (level), bx = row (0/1/2 - sub_2B75A/2B848/2B919 pass 0/1/2).
 //   bx == 1 (Ice Fog) -> 22AF9(icewind/icestor/icetypho) with 1000 damage.
-//   Otherwise -> dx branch k0 = 20620(f_field) / k1 = 28C8A / k2 = 20DDF(energy_f) with
+//   Otherwise -> dx branch k0 = 20620(f_field) / k1 = 2095A / k2 = 20DDF(energy_f) with
 //   2000 damage. Collection: k == 1 uses the 9x3 slab of sub_28C8A (1A452 count=9 rows=3),
 //   otherwise 28B24 -> 28A97 diamond of radius k+3. Range = 184A4 + (k == 1 ? 5 : k+5).
 //   28728(edx=base, ebx=0x1E, ecx=bx) and 29437(edx=bx==2?4:bx+1, ebx=0x32, ecx=k).
@@ -10428,25 +10636,26 @@ int CombatII::battle_spell_field(int unit_index, int g, int k, int tx, int ty) {
     // ASM 29552/295DA: collection radius = k+3, reach = sub_28465(=184A4[5Bh][36]) + (k+5).
     // ASM 2952C: k == 1 goes through sub_28C8A(ecx=5), so only +5 is added
     //   (28C8A var_10 = 5 -> 28465).
-    const int range = battle_lookup_184a4(u.combat_type_5b, 0x36) + (k == 1 ? 5 : k + 5);
+    // The AI branch takes sub_419F1/sub_41BF5's centre as-is (only their 49ADF <= 10h check).
+    if (tx < 0 || ty < 0 || tx >= (int)map_w_ || ty >= (int)map_h_) return 3;
     if (!battle_spell_auto_) {
         // 29514 -> 28C8A(ecx=5) / 28B24(ecx=k+5): 4A483 accepts only tiles of the 28540 grid.
         const std::vector<int16_t> reach = battle_spell_range_grid(unit_index, k == 1 ? 5 : k + 5, false);
-        if (tx < 0 || ty < 0 || tx >= (int)map_w_ || ty >= (int)map_h_ ||
-            reach.size() != (size_t)map_w_ * (size_t)map_h_ ||
+        if (reach.size() != (size_t)map_w_ * (size_t)map_h_ ||
             reach[(size_t)ty * map_w_ + (size_t)tx] < 0) {
             if (battle_trace_) fprintf(stderr, "COMBAT: field epicenter rejected unit=%d tile=(%d,%d)\n", u.id, tx, ty);
             return 3;
         }
-    } else if (std::abs(tx - u.x) + std::abs(ty - u.y) > range) {
-        if (battle_trace_) fprintf(stderr, "COMBAT: field epicenter rejected unit=%d tile=(%d,%d)\n", u.id, tx, ty);
-        return 3;
     }
     battle_target_list_.clear();                                 // 28C8A/28A97 clear F0648
     auto add_victim = [&](int vx, int vy) {
         if (vx < 0 || vy < 0 || vx >= (int)map_w_ || vy >= (int)map_h_) return;
         const int oi = battle_unit_index_at(vx, vy);
         if (oi < 0 || (size_t)oi >= units_.size()) return;
+        // 29514 AI k!=1 path: sub_11EE4 clears the caster occupancy before sub_28A97, so
+        // the caster is never a victim even when hostility is inverted. k==1 (28C8A)
+        // does not clear it.
+        if (battle_spell_auto_ && k != 1 && oi == unit_index) return;
         const auto& other = units_[(size_t)oi];
         if (!battle_armies_hostile(battle_effective_army(u), battle_effective_army(other),
                                    battle_hostility_inverted_)) return;
@@ -10824,6 +11033,13 @@ void CombatII::battle_spell_pace_287af() {
 bool CombatII::battle_fx_projectile_2016a(int unit_index, int tx, int ty, int subframe) {
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return false;
     if (!battle_nsp_load("f_arrow.nsp") || magic_frames_.empty()) return false;
+    {
+        auto& C = units_[(size_t)unit_index];
+        int cam_x = 0, cam_y = 0;
+        if (battle_camera_ahead_200de((int)(uint8_t)C.facing, (int)(int8_t)C.x, (int)(int8_t)C.y,
+                                      3, cam_x, cam_y))
+            camera_center_on(cam_x, cam_y);                         // sub_200DE(caster, 3)
+    }
     int sx = 0, sy = 0;
     unit_screen_center(units_[(size_t)unit_index], sx, sy);         // 10971/10988
     sx += 12; sy += 2;                                             // +0Ch / +2
@@ -11018,7 +11234,7 @@ bool CombatII::battle_fx_driver(int r_code, int unit_index, int tx, int ty) {
         // (not the level k).
         case 0: case 1: return battle_fx_projectile_2016a(unit_index, tx, ty, 0);   // sub_2016A
         case 2:         return battle_fx_blast_203cc(unit_index, tx, ty);           // sub_203CC
-        case 3: case 4: return battle_fx_204e8(unit_index, tx, ty, k) != 0;         // sub_204E8 (ebx=k+8)
+        case 3: case 4: return battle_fx_204e8(unit_index, tx, ty, k, 1) != 0;      // sub_204E8 (ebx=k+8, repeat 1)
         case 5:         return battle_fx_5637d(unit_index, tx, ty, k) != 0;         // sub_5637D
         // ---- Field (q1=2/9/16, sub_29514) ----
         case 6:         return battle_fx_20620(unit_index, tx, ty, 0) != 0;          // 29514 k0
@@ -11077,7 +11293,7 @@ bool CombatII::battle_fx_driver(int r_code, int unit_index, int tx, int ty) {
         case 99: case 100: case 101: return battle_fx_2690b(unit_index, tx, ty, k) != 0; // Barrier
         case 102: case 103: case 104: return battle_fx_26b1f(unit_index, tx, ty, k) != 0;// Curse
         // ---- Row 6: item / instant death / summon ----
-        case 129: case 130: case 131: return battle_fx_204e8(unit_index, tx, ty, 3) != 0; // Melt Item (ebx=0Bh)
+        case 129: case 130: case 131: return battle_fx_204e8(unit_index, tx, ty, 3, k + 1) != 0; // Melt Item (ebx=0Bh, repeat k+1)
         case 132: case 133: case 134: return battle_fx_26c9a(unit_index, tx, ty, k) != 0; // Death
         case 135: case 136: case 137: return battle_fx_272ad(unit_index, tx, ty, k) != 0; // Soul Recall
         case 138: case 139: case 140: return battle_fx_275a4(unit_index, tx, ty, k) != 0; // DNA Change
@@ -11709,9 +11925,16 @@ int CombatII::battle_cast_magic(int unit_index, int r_code, int tx, int ty) {
     // Turn Undead (q1 24) plays its per-target 59675 star in the handler, so it must not also
     // run the 72..74 fx_driver through battle_magic_fx.
     const bool fx_inside_handler =
-        (q1_fx == 3 || q1_fx == 6 || q1_fx == 10 || q1_fx == 13 || q1_fx == 17 ||
-         q1_fx == 20 || q1_fx == 24 || q1_fx == 25 || q1_fx == 27 || q1_fx == 45 ||
-         q1_fx == 47);   // 2C566 loads b-hole/bolt3 and plays 26E1F in the handler
+        (q1_fx == 1 || q1_fx == 3 || q1_fx == 6 || q1_fx == 8 || q1_fx == 10 ||
+         q1_fx == 13 || q1_fx == 15 || q1_fx == 17 || q1_fx == 20 || q1_fx == 24 ||
+         q1_fx == 25 || q1_fx == 27 ||
+         q1_fx == 28 || q1_fx == 29 || q1_fx == 30 || q1_fx == 31 ||
+         q1_fx == 32 || q1_fx == 34 ||
+         q1_fx == 43 || q1_fx == 44 || q1_fx == 45 || q1_fx == 46 || q1_fx == 47);
+    // 29273 (q1 1/8/15) loads/plays enchant.ssp and runs its driver before 2914A;
+    // 2B391 (q1 28..32/34) plays its effect per target inside the handler;
+    // 2C00E/2C28F/2C468 (q1 43/44/46) load their SSP and run 204E8/26C9A/275A4 before
+    // their roll/state step; 2C566 loads b-hole/bolt3 and plays 26E1F in the handler.
     if (!fx_inside_handler) {
         battle_magic_fx(r_code, unit_index, fx_tx, fx_ty);
         if (should_exit_ || (size_t)unit_index >= units_.size()) return 0;
@@ -12126,79 +12349,93 @@ int CombatII::battle_weapon_f1474(int unit_index, int idx, int dx) {
         // through F14D8 automatic (2EA0C) or manual (4A483), doubles [44h] when dx > 1,
         // then applies base = 1D770, tmp = 3000+base, fin = 2CACA(tmp) to that target.
         // Automatic collection is the lowest scoring unit among 17531/1762C along the front
-        // ray at distance 2..R (R = 184A4+6 with 2EB61 edx 0/1). The manual path (4A483
-        // cursor) is approximated by the automatic one.
+        // ray at distance 2..R. The manual path uses the F0648 list built by the 1A1F8 calls
+        // in the cursor loop (the clicked tile drives 2DA5E, F0648[0] takes the damage).
         if (dx < 1 || dx > 3) {
             if (battle_trace_) fprintf(stderr, "COMBAT: warning: f1474[%d]=2EB61 unit=%d dx=%d invalid -> -1\n",
                                         idx, u.id, dx);
             return -1;
         }
-        // sub_200DE(unit, 3): centre the camera three tiles ahead before the sweep.
-        {
-            int ccx = (int)(int8_t)u.x, ccy = (int)(int8_t)u.y;
-            switch (u.facing & 3) {
-                case 0: ccy += 3; break;
-                case 1: ccx -= 3; break;
-                case 2: ccy -= 3; break;
-                default: ccx += 3; break;
+        // sub_200DE(unit, 3): centre the camera three tiles ahead before the cursor/collection.
+        // The player path already did this when the 4A483 cursor opened (battle_use_weapon).
+        if (battle_f14d8_ == 1) {
+            const int facing = (int)(uint8_t)u.facing;
+            if (facing <= 3) {
+                int ccx = (int)(int8_t)u.x, ccy = (int)(int8_t)u.y;
+                switch (facing) {
+                    case 0: ccy += 3; break;
+                    case 1: ccx -= 3; break;
+                    case 2: ccy -= 3; break;
+                    default: ccx += 3; break;
+                }
+                camera_center_on(ccx, ccy);                     // sub_200DE(unit, 3)
             }
-            camera_center_on(ccx, ccy);                         // sub_200DE(unit, 3)
         }
         const int base_r = (int8_t)battle_lookup_184a4(u.combat_type_5b, 0x38); // sub_2CBFB
-        const int n = battle_weapon_collect_2ea0c(unit_index, (int16_t)(base_r + 6 + edi2eb));
-        // Put the player's manual target (4A483) at the head of F0648; proceed even when
-        // the automatic collection is empty as long as a manual target exists.
-        const bool picked = battle_weapon_apply_pick(unit_index);
-        if (n <= 0 && !picked) {
-            if (battle_trace_) fprintf(stderr, "COMBAT: f1474[%d]=2EB61 unit=%d dx=%d no target -> -1\n",
-                                        idx, u.id, dx);
-            return -1;
+        int ti = -1;
+        int anim_tx = 0, anim_ty = 0;   // tile passed to 49ADF/2DA5E
+        if (battle_f14d8_ == 1) {
+            // sub_2EA0C automatic collection; the selected target tile becomes var_10/var_4.
+            const int n = battle_weapon_collect_2ea0c(unit_index, (int16_t)(base_r + 6 + edi2eb));
+            if (n <= 0) {
+                if (battle_trace_) fprintf(stderr, "COMBAT: f1474[%d]=2EB61 unit=%d dx=%d no target -> -1\n",
+                                            idx, u.id, dx);
+                return -1;
+            }
+            ti = battle_target_list_[0];
+            anim_tx = (int)(int8_t)units_[(size_t)ti].x;
+            anim_ty = (int)(int8_t)units_[(size_t)ti].y;
+        } else {
+            // Manual 4A483 path: F0648 was filled by the 1A1F8 calls in the cursor loop
+            // (rejected clicks stay in the list). The clicked tile drives 49ADF/2DA5E,
+            // while the damage target is F0648[0].
+            if (battle_target_list_.empty()) {
+                if (battle_trace_) fprintf(stderr, "COMBAT: f1474[%d]=2EB61 unit=%d dx=%d no target -> -1\n",
+                                            idx, u.id, dx);
+                return -1;
+            }
+            ti = battle_target_list_[0];
+            anim_tx = battle_pick_tx_ >= 0 ? battle_pick_tx_ : (int)(int8_t)units_[(size_t)ti].x;
+            anim_ty = battle_pick_ty_ >= 0 ? battle_pick_ty_ : (int)(int8_t)units_[(size_t)ti].y;
         }
-        const int ti = battle_target_list_[0];
         auto& A = units_[(size_t)unit_index];
-        const int16_t orig44 = A.combat_value_44;
-        if (dx > 1) A.combat_value_44 = (int16_t)((int32_t)orig44 * 2); // [44h] *= 2 when dx > 1
-        const int base = battle_damage(unit_index, ti, 0, 0, 0);
-        A.combat_value_44 = orig44;
-        const int add2eb = (idx == 21) ? 0 : 3000; // 2F6FB: ecx = high word of 744A0+2/744BE (idx21 = 744C0 = 0)
-        const int tmp = add2eb + base;
-        const int fin = battle_weapon_2caca(unit_index, tmp);
-        if (battle_trace_) fprintf(stderr, "COMBAT: f1474[%d]=2EB61 unit=%d dx=%d -> target=%d base=%d tmp=%d final=%d (2DA5E)\n",
-                                    idx, u.id, dx, units_[(size_t)ti].id, base, tmp, fin);
+        // 2EB61 loc_2ECB5: 49ADF/2CBA1 -> 44D6E(1) -> sub_2DA5E(slight/spearfly/fistlv3) ->
+        //   44D6E(0) -> 44D75, then [44h] *= 2 when dx > 1 -> 1D770/2CACA -> [48h] -= fin.
         battle_highlight_add_depth(unit_index);                 // sub_2CBA1 (2EB61 loc_2ECB5)
         // 2EB61 writes no pose here; 2DA5E sets [64h]=9 itself after the 7/8 intro.
-        // 2EB61 loc_2ECB5: 49ADF/2CBA1 -> 44D6E(1) -> sub_2DA5E(slight/spearfly/fistlv3) ->
-        //   44D6E(0) -> 44D75 -> 1D770/2CACA damage.
         battle_dim_row0_ = true;                                 // sub_44D6E(1)
-        // 2EB61 passes the 4A483/2EA0C target tile as edx (49ADF distance) and edi as the variant.
-        battle_fx_2da5e(unit_index, (int)(int8_t)units_[(size_t)ti].x,
-                        (int)(int8_t)units_[(size_t)ti].y, edi2eb);
+        // 2EB61 passes the 4A483 click tile (manual) or F0648[0] tile (auto) to 49ADF/2DA5E.
+        battle_fx_2da5e(unit_index, anim_tx, anim_ty, edi2eb);
         battle_dim_row0_ = false;                                // sub_44D6E(0)
         battle_highlight_clear();                                // sub_44D75
         if (should_exit_ || (size_t)unit_index >= units_.size()) return 1;
-        // 2EB61 after loc_2ED0D: right after [48h] -= fin, edx < 2 runs sub_2E896 (target,
-        // attacker facing) knockback before 46359.
-        if (edi2eb < 2) battle_knockback_2e896(ti, A.facing & 3);
+        const int16_t orig44 = A.combat_value_44;
+        if (dx > 1) A.combat_value_44 = (int16_t)((int32_t)orig44 * 2); // [44h] *= 2 when dx > 1
+        const int base = battle_damage(unit_index, ti, 0, 0, 0);
+        const int add2eb = (idx == 21) ? 0 : 3000; // 2F6FB: ecx = high word of 744A0+2/744BE (idx21 = 744C0 = 0)
+        const int tmp = add2eb + base;
+        const int fin = battle_weapon_2caca(unit_index, tmp);
+        // loc_2ED0D: [F0648[0]+48h] -= fin (exact raw HP, including the x100 remainder).
         {
             auto& T = units_[(size_t)ti];
-            const int old_raw = battle_hp_raw(T);
-            int new_raw = old_raw - fin;
-            if (new_raw > battle_max_hp_raw(T)) new_raw = battle_max_hp_raw(T);
+            const int new_raw = battle_hp_raw(T) - fin;
             const int new_hp = new_raw <= 0 ? 0 : (new_raw + 99) / 100;
-            const int delta = new_hp - T.hp;
-            if (delta != 0) {
-                VmEvent hp; hp.type = VmEventType::Hp; hp.hp_unit = ti;
-                hp.hp_delta = delta; hp.hp_dir = A.facing & 3; hp.hp_killer = unit_index;
-                play_hp_change(hp);
-                if (should_exit_) return 1;
-            } else {
-                run_unit_hp_trigger(ti, unit_index, 1);
-            }
+            T.hp = new_hp;
+            T.hp_deficit = new_hp > 0 ? new_hp * 100 - new_raw : -new_raw;
         }
-        run_unit_hp_trigger(unit_index, -1, 1);
-        reset_unit_pose(units_[(size_t)unit_index]);
-        game_timer_set(6);
-        battle_target_list_.clear();
+        A.combat_value_44 = orig44;                              // restore [44h]
+        if (battle_trace_) fprintf(stderr, "COMBAT: f1474[%d]=2EB61 unit=%d dx=%d -> target=%d base=%d tmp=%d final=%d (2DA5E)\n",
+                                    idx, u.id, dx, units_[(size_t)ti].id, base, tmp, fin);
+        // loc_2ED0D: edx < 2 runs sub_2E896(target, caster facing) after the HP subtract.
+        if (edi2eb < 2) battle_knockback_2e896(ti, A.facing & 3);
+        if (should_exit_) return 1;
+        // loc_2ED58: sub_46359(target, fin) -> sub_1ED45(caster) -> sub_12124(caster).
+        battle_terrain_damage_46359(ti, fin);                    // sub_46359
+        if (should_exit_) return 1;
+        battle_damage_fx_triggers(battle_target_list_, unit_index); // sub_1ED45(caster)
+        if (should_exit_) return 1;
+        if ((size_t)unit_index < units_.size())
+            reset_unit_pose(units_[(size_t)unit_index]);         // sub_12124(caster)
         return 1;
     }
     if (idx == 5 || idx == 10) { // sub_2F5D7/2F706 -> sub_2E25B (hon.nsp slash + 2CAF7)
@@ -12247,14 +12484,10 @@ int CombatII::battle_weapon_f1474(int unit_index, int idx, int dx) {
         battle_ssp_play("death.ssp", 0x32);                       // sub_4F460
         battle_ssp_play("bomb.ssp", 0x33);                        // sub_4F460
         {
-            int ccx = (int)(int8_t)u.x, ccy = (int)(int8_t)u.y;
-            switch (u.facing & 3) {
-                case 0: ccy += 3; break;                          // 200DE facing 0: +y
-                case 1: ccx -= 3; break;                          // 200DE facing 1: -x
-                case 2: ccy -= 3; break;                          // 200DE facing 2: -y
-                default: ccx += 3; break;                         // 200DE facing 3: +x
-            }
-            camera_center_on(ccx, ccy);                           // sub_200DE(unit,3)
+            int ccx = 0, ccy = 0;
+            if (battle_camera_ahead_200de((int)(uint8_t)u.facing, (int)(int8_t)u.x, (int)(int8_t)u.y,
+                                          3, ccx, ccy))
+                camera_center_on(ccx, ccy);                       // sub_200DE(unit,3)
         }
 
         // loc_2E49A: pose 6, 1033B(1Eh), then 3 present/wait frames (6 -> 7 -> 8 -> 9).
@@ -12267,6 +12500,7 @@ int CombatII::battle_weapon_f1474(int unit_index, int idx, int dx) {
         }
         battle_highlight_clear();                                 // sub_44D75
         for (int ti : targets) battle_highlight_add(ti);          // sub_44D89 per target
+        u.fx_sprite_hidden = true;                                // sub_11F74(unit.x, unit.y, 0)
 
         // loc_2E54D..loc_2E69D: 12-frame caster NC2 trail (poses 5..9). Each step moves
         // var_20/var_18 (the caster) by (target - caster)/5, so index 11 is the first
@@ -12339,9 +12573,9 @@ int CombatII::battle_weapon_f1474(int unit_index, int idx, int dx) {
 
         // loc_2E6B5: after the last trail frame the caster lands on the var_1C/var_8
         // endpoint tile (the 2E0F0 E8 cell or the 4A483 landing cell): sub_109A3(var_1C),
-        // sub_109CE(var_8+4), then sub_11E04 occupies the new tile (the port's units_
-        // position is the occupancy). The original has no target-count gate here, so an
-        // empty list still lands on the picked cell.
+        // sub_109CE(var_8+4), then sub_11E04 occupies the new tile (clears fx_sprite_hidden,
+        // which modelled sub_11F74 releasing the start tile). The original has no
+        // target-count gate here, so an empty list still lands on the picked cell.
         // var_1C/var_8 are the fixed endpoints ex/ey; var_20/var_18 are only the
         // interpolated trail positions and never reach the endpoint exactly.
         // 109A3 subtracts only the 4px base (the trail's +0C centre offset stays inside
@@ -12353,6 +12587,7 @@ int CombatII::battle_weapon_f1474(int unit_index, int idx, int dx) {
             M.x = nx;
             M.y = ny;
             M.anim_frame = 6;                                     // [ebp+64h] = 6
+            M.fx_sprite_hidden = false;                           // sub_11E04 re-occupies the landing tile
         }
 
         // loc_2E6FD/loc_2E726: 44D75 -> 2CBA1 -> 1214F targets, then 1033B(9), sfx(33)
@@ -12596,7 +12831,9 @@ int CombatII::battle_weapon_cursor_kind(int unit_index, int si) const {
         // 2E25B (idx 5/10) runs its own 4A483 loop and picks an EMPTY cell at distance >= 2
         // on the first 1A452 ray (ASM loc_2E37D: 13CBD, 49ADF >= 2, 11DB2 == 0), not a unit.
         if (idx == 5 || idx == 10) return 5;
-        return battle_weapon_needs_cursor(idx) ? 1 : 0;
+        // 2FD03 (idx 18) uses sub_1F19C, not the 4A483 grid; keep its existing unit cursor.
+        if (idx == 18) return 6;
+        return battle_weapon_needs_cursor(idx) ? 1 : 0;   // 2EB61 (idx 3/9/21)
     }
     const int edi = battle_weapon_match_4bc3c(units_[(size_t)unit_index].id);
     if (edi == 0) return 2;                           // 308EE (bird.nsp)
@@ -12605,60 +12842,159 @@ int CombatII::battle_weapon_cursor_kind(int unit_index, int si) const {
     return 0;
 }
 
-// sub_2E25B loc_2E2C7 first pass: sub_169D7 rebuilds E8F46 (-1 walkable empty / -2 blocked
-// or occupied), then the 1A452(front, count 1, facing, base+5/6) ray is walked and every
-// cell still at -1 is painted with 1 through 13D02 (loc_2E311). loc_2E37D then accepts only
-// cells whose 13CBD value is >= 0.
+// sub_2E25B loc_2E2C7 / sub_308EE loc_3094D first pass: sub_169D7 rebuilds E8F46 (-1 walkable
+// empty / -2 blocked or occupied), then the 1A452(front, count 1, facing, range) ray is walked
+// and every cell still at -1 is painted with 1 through 13D02. 2E25B uses base+5/6 (si is the
+// 1-based F1474 slot); 308EE (si == 0) uses the fixed 7-tile front ray. The cursor then accepts
+// only cells whose 13CBD value is >= 0.
 void CombatII::battle_weapon_cursor_grid_init(int unit_index, int si) {
     battle_e8_grid_.clear();
-    if (unit_index < 0 || (size_t)unit_index >= units_.size() || si < 1) return;
-    battle_ai_169d7_reset(unit_index, battle_e8_grid_);                  // sub_169D7
-    if (battle_e8_grid_.size() != (size_t)map_w_ * (size_t)map_h_) return;
-    const int idx = si - 1;
-    const int base_r = (int)(int8_t)battle_lookup_184a4(units_[(size_t)unit_index].combat_type_5b, 0x38);
-    const int range = base_r + (idx == 5 ? 5 : 6);                       // sub_2CBFB
+    if (unit_index < 0 || (size_t)unit_index >= units_.size()) return;
+    if (map_w_ == 0 || map_h_ == 0) return;
+    const int kind = battle_weapon_cursor_kind(unit_index, si);
+    if (kind == 6) {
+        // sub_2FD03: sub_13F08(2, 2, W-4, H-4, 1) fills the map interior with 1. The border keeps
+        // the previous E8F46 contents (the ring's 1CC09 range grid).
+        battle_e8_grid_.assign((size_t)map_w_ * (size_t)map_h_, -1);
+        if (battle_range_e8_.size() == battle_e8_grid_.size()) {
+            for (size_t i = 0; i < battle_range_e8_.size(); ++i)
+                battle_e8_grid_[i] = battle_range_e8_[i];
+        }
+        battle_wc5_fill_e8_rect(battle_e8_grid_, (int)map_w_, (int)map_h_,
+                                2, 2, (int)map_w_ - 4, (int)map_h_ - 4, 1);
+        return;
+    }
+    if (kind < 1 || kind > 5) return;
+
+    if (kind == 2 || kind == 5) {
+        // 308EE (loc_3094D) / 2E25B (loc_2E2C7): 169D7 lays down -1 walkable / -2 blocked,
+        // then the 1A452 ray from the 1A1DE front tile paints every cell still at -1.
+        battle_ai_169d7_reset(unit_index, battle_e8_grid_);              // sub_169D7
+        if (battle_e8_grid_.size() != (size_t)map_w_ * (size_t)map_h_) return;
+        int range = 7;                                                   // 308EE 1A452(...,7)
+        if (kind == 5) {
+            const int idx = si - 1;
+            const int base_r = (int)(int8_t)battle_lookup_184a4(units_[(size_t)unit_index].combat_type_5b, 0x38);
+            range = base_r + (idx == 5 ? 5 : 6);                         // sub_2CBFB
+        }
+        const g2range::Env env = battle_range_env_make();
+        g2range::Range rg(env);
+        const g2range::Unit au = battle_range_unit(unit_index);
+        const auto pt = rg.front_tile(au, au.facing);                    // sub_1A1DE
+        rg.rect_init(pt.x, pt.y, 1, au.facing, range);                   // sub_1A452
+        int x = 0, y = 0;
+        for (int guard = 0; guard < 0x1000 && rg.rect_next(x, y); ++guard) { // sub_1A552
+            if (battle_ai_wc5_diff_read(battle_e8_grid_, x, y) == -1)    // loc_2E311 / loc_30995
+                battle_ai_wc5_diff_write(battle_e8_grid_, x, y, 1);      // sub_13D02
+        }
+        return;
+    }
+
+    // 2EB61 (loc_2EBD2), 356DB (loc_3575B), 39A49 (loc_39A45): 13F8A clears E8F46 to -1 and
+    // the routine paints its candidates through 13D02.
+    battle_e8_grid_.assign((size_t)map_w_ * (size_t)map_h_, -1);         // sub_13F8A
+    const auto& A = units_[(size_t)unit_index];
+    if (kind == 4) {
+        const int ux = (int)(int8_t)A.x;
+        const int uy = (int)(int8_t)A.y;
+        switch ((uint8_t)A.facing) {
+            case 1:                                                      // west
+                for (int i = 3; i <= 6; ++i)
+                    battle_ai_wc5_diff_write(battle_e8_grid_, ux - i, uy, 1);
+                break;
+            case 3:                                                      // east
+                for (int i = 3; i <= 6; ++i)
+                    battle_ai_wc5_diff_write(battle_e8_grid_, ux + i, uy, 1);
+                break;
+            case 0:                                                      // south
+                for (int i = 3; i <= 6; ++i)
+                    battle_ai_wc5_diff_write(battle_e8_grid_, ux, uy + i, 1);
+                break;
+            case 2:                                                      // north
+                for (int i = 3; i <= 6; ++i)
+                    battle_ai_wc5_diff_write(battle_e8_grid_, ux, uy - i, 1);
+                break;
+            default:
+                break;
+        }
+        return;
+    }
+
+    // kind 1 (2EB61) / kind 3 (356DB): 1A452 starts at the caster's own tile; the first
+    // 1A552 consumes that tile, then each candidate is painted until sub_1093D attr == 0.
+    int range = 7;                                                       // 356DB 1A452(...,7)
+    if (kind == 1) {
+        const int idx = si - 1;
+        const int edi2eb = (idx == 3) ? 0 : (idx == 9 ? 1 : 2);
+        range = battle_weapon_2cbfb(unit_index, edi2eb + 6);             // sub_2CBFB(unit, edx+6)
+    }
     const g2range::Env env = battle_range_env_make();
     g2range::Range rg(env);
     const g2range::Unit au = battle_range_unit(unit_index);
-    const auto pt = rg.front_tile(au, au.facing);                        // sub_1A1DE
-    rg.rect_init(pt.x, pt.y, 1, au.facing, range);                       // sub_1A452
+    rg.rect_init(au.x, au.y, 1, au.facing, range);                       // sub_1A452
     int x = 0, y = 0;
+    if (!rg.rect_next(x, y)) return;                                     // consume caster tile
     for (int guard = 0; guard < 0x1000 && rg.rect_next(x, y); ++guard) { // sub_1A552
-        if (battle_ai_wc5_diff_read(battle_e8_grid_, x, y) == -1)        // loc_2E311
-            battle_ai_wc5_diff_write(battle_e8_grid_, x, y, 1);          // sub_13D02
+        const long ai = (long)y * (long)map_w_ + (long)x;
+        const uint8_t attr =
+            (ai >= 0 && ai < (long)map_w_ * (long)map_h_ &&
+             (size_t)ai < tile_attr_.size()) ? tile_attr_[(size_t)ai] : 0; // sub_1093D
+        if (attr == 0) break;
+        battle_ai_wc5_diff_write(battle_e8_grid_, x, y, 1);              // sub_13D02
     }
 }
 
 // Whether the tile chosen in battle_pick_tx_/ty_ fits that cursor rule (si is the 1-based
 // F1474 slot, needed for the 2E25B ray length).
-//   1 = target unit (regular F1474 path), 2 = 308EE landing (empty tile, front 7, distance >= 2),
-//   3 = 356DB (hostile-occupied tile on the front 7), 4 = 39A49 (tile with a hostile in the
-//   radius-2 diamond), 5 = 2E25B (empty tile on the first base+5/6 ray, distance >= 2).
+//   1 = 2EB61 hostile on the painted front ray (13CBD >= 0 after 1A1F8),
+//   2 = 308EE landing (empty tile, front 7, distance >= 2),
+//   3 = 356DB hostile on the painted front 7 ray (13CBD >= 0 after 1A1F8),
+//   4 = 39A49 painted front cell whose radius-2 diamond holds a hostile,
+//   5 = 2E25B empty tile on the first base+5/6 ray (distance >= 2),
+//   6 = 2FD03 target unit (sub_1F19C).
 bool CombatII::battle_weapon_pick_valid(int unit_index, int kind, int si) {
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return false;
     if (battle_pick_tx_ < 0 || battle_pick_ty_ < 0) return false;
     const int tx = battle_pick_tx_, ty = battle_pick_ty_;
     if (tx >= (int)map_w_ || ty >= (int)map_h_) return false;
-    if (kind == 1) return battle_weapon_pick_target(unit_index, true) >= 0;
+    if (kind == 6) {
+        // sub_1F19C(edx=1): 13CBD >= 0, 11DB2 (guard + occupant), 1201D hostile.
+        if (battle_e8_grid_.size() != (size_t)map_w_ * (size_t)map_h_) return false;
+        if (battle_ai_wc5_diff_read(battle_e8_grid_, tx, ty) < 0) return false; // sub_13CBD
+        return battle_weapon_pick_target(unit_index, true) >= 0;
+    }
     const auto& A = units_[(size_t)unit_index];
     const int ax = (int)(int8_t)A.x, ay = (int)(int8_t)A.y;
+    if (kind == 1 || kind == 3) {
+        // 2EB61 loc_2EC78 / 356DB loc_35800 order: 1A1F8 runs BEFORE the 13CBD gate. An
+        // accepted hostile is appended to F0648; a click whose 13CBD is negative is rejected
+        // but the hostile stays in the list (the original does not undo the append).
+        if (battle_e8_grid_.size() != (size_t)map_w_ * (size_t)map_h_)
+            battle_weapon_cursor_grid_init(unit_index, si);              // fallback rebuild
+        if (battle_e8_grid_.size() != (size_t)map_w_ * (size_t)map_h_) return false;
+        bool added = false;
+        {
+            const g2range::Env env = battle_range_env_make();
+            g2range::Range rg(env);
+            rg.list = battle_target_list_;
+            added = rg.add_by_army(tx, ty, (int)(int8_t)battle_effective_army(A)); // sub_1A1F8
+            battle_target_list_ = rg.list;
+        }
+        if (!added) return false;                                        // 1A1F8 == 0 -> keep cursor
+        return battle_ai_wc5_diff_read(battle_e8_grid_, tx, ty) >= 0;    // sub_13CBD
+    }
+    if (kind == 4) {
+        // sub_39A49 loc_39B8D: clear the count, require 13CBD >= 0, then collect the radius-2
+        // diamond with 1AC08/1AC59/1A1F8. An empty diamond keeps the cursor open.
+        battle_target_list_.clear();                                     // mov F0B9C+2, 0
+        if (battle_e8_grid_.size() != (size_t)map_w_ * (size_t)map_h_)
+            battle_weapon_cursor_grid_init(unit_index, si);              // fallback rebuild
+        if (battle_e8_grid_.size() != (size_t)map_w_ * (size_t)map_h_) return false;
+        if (battle_ai_wc5_diff_read(battle_e8_grid_, tx, ty) < 0) return false; // sub_13CBD
+        return battle_weapon_collect_dia_at(unit_index, tx, ty, 2) > 0;  // 1AC08 r2 + 1A1F8
+    }
     // sub_13CBD guard (2..w-2, 4..h-4)
     if (tx < 2 || tx >= (int)map_w_ - 2 || ty < 4 || ty >= (int)map_h_ - 4) return false;
-    // sub_1A146/1A452 front ray test (count 1, per-kind range).
-    auto in_front_ray = [&](int range) {
-        const g2range::Env env = battle_range_env_make();
-        g2range::Range rg(env);
-        const g2range::Unit au = battle_range_unit(unit_index);
-        int fx = 0, fy = 0;
-        const auto pt = rg.front_tile(au, au.facing);             // sub_1A1DE
-        fx = pt.x; fy = pt.y;
-        rg.rect_init(fx, fy, 1, au.facing, range);                // sub_1A452
-        int x = 0, y = 0;
-        for (int guard = 0; guard < 0x1000 && rg.rect_next(x, y); ++guard) {   // sub_1A552
-            if (x == tx && y == ty) return true;
-        }
-        return false;
-    };
     if (kind == 5) {
         // loc_2E37D order: 13CBD -> 49ADF >= 2 -> 11DB2 == 0. The E8F46 grid was rebuilt by
         // 169D7 and painted with the first 1A452(front, count 1, facing, base+5/6) ray when
@@ -12675,50 +13011,16 @@ bool CombatII::battle_weapon_pick_valid(int unit_index, int kind, int si) {
                  units_[(size_t)oi].hp > 0);                                  // must be empty
     }
     if (kind == 2) {
+        // sub_308EE loc_30A2B: 13CBD >= 0 (169D7 + first 1A452(...,7) ray painted by 13D02)
+        // -> 49ADF >= 2 -> 11DB2 == 0.
+        if (battle_e8_grid_.size() != (size_t)map_w_ * (size_t)map_h_)
+            battle_weapon_cursor_grid_init(unit_index, si);                   // fallback rebuild
+        if (battle_e8_grid_.size() != (size_t)map_w_ * (size_t)map_h_) return false;
+        if (battle_ai_wc5_diff_read(battle_e8_grid_, tx, ty) < 0) return false; // sub_13CBD
         if (std::abs(ax - tx) + std::abs(ay - ty) < 2) return false;          // sub_49ADF < 2 -> repick
         const int oi = battle_unit_index_at(tx, ty);                          // sub_11DB2
-        if (oi >= 0 && (size_t)oi < units_.size() && units_[(size_t)oi].active &&
-            units_[(size_t)oi].hp > 0) return false;                          // must be empty
-        return in_front_ray(7);
-    }
-    if (kind == 3) {
-        // loc_3575B: 1A452 is started at the caster's own [unit+0]/[unit+1] (no 1A1DE), so
-        // the first 1A552 result is the caster tile itself. It is consumed before the
-        // candidate loop, and the loop stops at the first cell whose sub_1093D attribute is
-        // zero. Only that prefix is marked through 13D02 and can therefore be selected by
-        // the 4A483 cursor (candidates are distances 1..6).
-        const g2range::Env env = battle_range_env_make();
-        g2range::Range rg(env);
-        const g2range::Unit au = battle_range_unit(unit_index);
-        rg.rect_init(ax, ay, 1, au.facing, 7);                            // sub_1A452
-        int x = 0, y = 0, seen = 0;
-        bool candidate = false;
-        for (int guard = 0; guard < 0x1000 && rg.rect_next(x, y); ++guard) { // sub_1A552
-            if (seen++ == 0) continue;                                    // pre-consumed caster tile
-            const long ai = (long)y * (long)map_w_ + (long)x;
-            if (tile_attr_.empty() || ai < 0 || (size_t)ai >= tile_attr_.size() ||
-                tile_attr_[(size_t)ai] == 0) break;                       // sub_1093D == 0
-            if (x == tx && y == ty) { candidate = true; break; }
-        }
-        if (!candidate) return false;
-        return battle_weapon_pick_target(unit_index, true) >= 0;              // occupant added by 1A1F8
-    }
-    if (kind == 4) {
-        const int ax_eff = battle_effective_army(A);
-        bool found = false;
-        const g2range::Env env = battle_range_env_make();
-        g2range::Range rg(env);
-        rg.dia_init(tx, ty, 2);                                               // sub_1AC08(centre, 2)
-        int x = 0, y = 0;
-        for (int guard = 0; guard < 0x1000 && !found && rg.dia_next(x, y); ++guard) { // sub_1AC59
-            const int oi = battle_unit_index_at(x, y);
-            if (oi < 0 || (size_t)oi >= units_.size() || oi == unit_index) continue;
-            const auto& o = units_[(size_t)oi];
-            if (!o.active || o.hp <= 0) continue;
-            if (!battle_armies_hostile(ax_eff, battle_effective_army(o), battle_hostility_inverted_)) continue;
-            found = true;
-        }
-        return found;
+        return !(oi >= 0 && (size_t)oi < units_.size() && units_[(size_t)oi].active &&
+                 units_[(size_t)oi].hp > 0);                                  // must be empty
     }
     return false;
 }
@@ -12993,6 +13295,33 @@ int CombatII::battle_weapon_collect_dia_at(int unit_index, int x, int y, int r, 
 // 5/7 diamond and sub_13D02 writes 1 into every cell that is still empty (-1). The marking
 // is what makes sub_165C2's `13CBD >= 0` test accept the clicked destination; a footprint
 // cell outside the diamond stays -1 and still fails there (the original limitation).
+
+// sub_3C7D1 prologue: sub_169D7 rebuilds E8F46, then the 1A452/1A552 7-tile front ray is
+// walked. Every cell still at -1 through 13CBD is marked with 13D02(...,1); the ray stops at
+// the first cell that is not -1, and also stops after marking a cell with a hostile
+// (sub_1201D) neighbour. The cursor accepts only marked cells (13CBD >= 0).
+void CombatII::battle_warp_prepare(int unit_index) {
+    battle_e8_grid_.clear();
+    if (unit_index < 0 || (size_t)unit_index >= units_.size()) return;
+    battle_ai_169d7_reset(unit_index, battle_e8_grid_);                // sub_169D7
+    if (battle_e8_grid_.size() != (size_t)map_w_ * (size_t)map_h_) return;
+    const CombatUnitPlacement& u = units_[(size_t)unit_index];
+    static constexpr int kDxy[4][2] = { {0, 1}, {-1, 0}, {0, -1}, {1, 0} };   // sub_49ABC 0..3
+    const int fdir = (int)((uint8_t)u.facing) & 3;
+    int rx = (int)(int8_t)u.x + kDxy[fdir][0];
+    int ry = (int)(int8_t)u.y + kDxy[fdir][1];
+    for (int step = 0; step < 7; ++step, rx += kDxy[fdir][0], ry += kDxy[fdir][1]) {
+        if (battle_ai_wc5_diff_read(battle_e8_grid_, rx, ry) != -1) break;  // sub_13CBD != -1
+        bool hostile_adjacent = false;
+        for (int c = 0; c < 4 && !hostile_adjacent; ++c) {
+            if (battle_ai_hostile_unit_at(rx + kDxy[c][0], ry + kDxy[c][1], unit_index) >= 0)
+                hostile_adjacent = true;                                   // sub_11DB2 + 1201D == 1
+        }
+        battle_ai_wc5_diff_write(battle_e8_grid_, rx, ry, 1);              // sub_13D02(...,1)
+        if (hostile_adjacent) break;                                       // cx < 4 stops the ray
+    }
+}
+
 void CombatII::battle_teleport_prepare(int unit_index) {
     battle_e8_grid_.clear();
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return;
@@ -13798,7 +14127,7 @@ int CombatII::battle_weapon_34c48(int unit_index) {
 //   With F14D8 == 1 it collects with 2EA0C(7). With F14D8 == 0 it scans the 1A452
 //   (width 1, length 7)/1A552 ray, picks a tile with the 4A483 cursor and puts its occupant
 //   in F0648 with 1A1F8; an empty collection keeps the cursor open (ASM 50716..50830).
-//   The port uses the hostile occupant of the player's tile as the single target.
+//   F0648[0] is the wobble/damage target and the clicked tile drives the arrow geometry.
 // battle_fx_356db_anim owns the whole gameplay and presentation of sub_356DB (a direct
 // transcription of the routine).
 int CombatII::battle_weapon_356db(int unit_index) {
@@ -14093,6 +14422,13 @@ int CombatII::battle_use_weapon(int unit_index, int si) {
         if (battle_pick_tx_ < 0 && battle_weapon_cursor_kind(unit_index, 0) != 0) {
             battle_weapon_pending_si_ = 0;
             battle_weapon_pending_kind_ = battle_weapon_cursor_kind(unit_index, 0);
+            battle_cursor_mouse_x_ = input_.get_mouse_x();   // cursor opens
+            battle_cursor_mouse_y_ = input_.get_mouse_y();
+            // 308EE loc_3094D and 356DB loc_357CA clear F0B9C+2 before entering the cursor;
+            // 39A49 clears it per click (loc_39B8D).
+            if (battle_weapon_pending_kind_ == 2 || battle_weapon_pending_kind_ == 3)
+                battle_target_list_.clear();
+            battle_weapon_cursor_grid_init(unit_index, 0);    // 308EE/356DB/39A49 candidate grid
             if (battle_trace_)
                 fprintf(stderr, "COMBAT: weapon unit=%d si=0 entry=%d -> 4A483 cursor kind=%d (no consume)\n",
                         u.id, edi, battle_weapon_pending_kind_);
@@ -14154,13 +14490,39 @@ int CombatII::battle_use_weapon(int unit_index, int si) {
     // picked it spends no TP and waits on the cursor (battle_player_input takes the click and
     // calls this function again).
     if (battle_weapon_needs_cursor(i) && battle_pick_tx_ < 0) {
+        const int kind = battle_weapon_cursor_kind(unit_index, si);
+        if (kind == 1) {
+            // sub_2EB61 start: sub_200DE(unit, 3) moves the camera before the 4A483 cursor opens.
+            const int facing = (int)(uint8_t)u.facing;
+            if (facing <= 3) {
+                int ccx = (int)(int8_t)u.x, ccy = (int)(int8_t)u.y;
+                switch (facing) {
+                    case 0: ccy += 3; break;
+                    case 1: ccx -= 3; break;
+                    case 2: ccy -= 3; break;
+                    default: ccx += 3; break;
+                }
+                camera_center_on(ccx, ccy);                  // sub_200DE(unit, 3)
+                if (should_exit_) return 0;
+            }
+        }
         battle_weapon_pending_si_ = si;
-        battle_weapon_pending_kind_ = battle_weapon_cursor_kind(unit_index, si);
+        battle_weapon_pending_kind_ = kind;
         battle_weapon_pending_2ca40_ = w2340;
-        if (battle_weapon_pending_kind_ == 5)
-            battle_weapon_cursor_grid_init(unit_index, si);    // 169D7 + first 1A452 ray
+        battle_cursor_mouse_x_ = input_.get_mouse_x();   // cursor opens
+        battle_cursor_mouse_y_ = input_.get_mouse_y();
+        if (kind >= 1 && kind <= 5) {
+            battle_target_list_.clear();                 // F0B9C+2 = 0 before the cursor
+            battle_weapon_cursor_grid_init(unit_index, si); // 2EB61/2E25B candidate grid
+        } else if (kind == 6) {
+            // sub_2FD03: sub_13F08(2,2,W-4,H-4,1) then sub_1F19C(edx=1).
+            battle_weapon_cursor_grid_init(unit_index, si);
+            battle_1f19c_cursor_enter(unit_index);
+            if (should_exit_) return 0;
+        }
         if (battle_trace_)
-            fprintf(stderr, "COMBAT: weapon unit=%d si=%d -> 4A483 target cursor (no consume)\n", u.id, si);
+            fprintf(stderr, "COMBAT: weapon unit=%d si=%d -> %s target cursor (no consume)\n",
+                    u.id, si, kind == 6 ? "1F19C" : "4A483");
         return 0;
     }
     const int w1474 = battle_weapon_f1474(unit_index, i, w2340);
@@ -14199,45 +14561,38 @@ int CombatII::battle_use_item(int unit_index, int dx, int tx, int ty) {
         case 0: { // sub_3C7D1: warp item (5% HP self-damage + sub_3C769 relocation + sub_5401B).
             //   Returns -2 on success.
             if (tx < 0 || ty < 0 || tx >= (int)map_w_ || ty >= (int)map_h_) return 3;
-            // sub_169D7 (-1 = walkable, empty) then sub_49ABC for the front tile -> sub_1A452
-            //   (count 1, range 7)/sub_1A552 ray.
-            //   Per tile: a sub_13CBD result != -1 ends the ray (nothing marked). Otherwise it
-            //   checks the 4 neighbours for a hostile (1201D == 1) unit and marks the tile with
-            //   sub_13D02(..., 1) either way. A hostile neighbour also ends the ray (cx < 4
-            //   stops the loop).
-            //   Selectable tiles = sub_13CBD >= 0 (marked tiles). Any other click goes back to
-            //   sub_4A483 (port: 3 = repick).
-            std::vector<int> grid;
-            battle_ai_169d7_reset(unit_index, grid);
-            if (grid.empty()) return 3;
-            static constexpr int kDxy[4][2] = { {0, 1}, {-1, 0}, {0, -1}, {1, 0} };   // sub_49ABC facing 0..3
-            const int fdir = (int)((uint8_t)u.facing) & 3;
-            int rx = (int)(int8_t)u.x + kDxy[fdir][0], ry = (int)(int8_t)u.y + kDxy[fdir][1];
-            bool selectable = false;
-            for (int step = 0; step < 7; ++step, rx += kDxy[fdir][0], ry += kDxy[fdir][1]) {
-                if (battle_ai_wc5_diff_read(grid, rx, ry) != -1) break;       // sub_13CBD != -1 -> stop
-                bool hostile_adjacent = false;
-                for (int c = 0; c < 4 && !hostile_adjacent; ++c)
-                    if (battle_ai_hostile_unit_at(rx + kDxy[c][0], ry + kDxy[c][1], unit_index) >= 0) hostile_adjacent = true;
-                if (rx == tx && ry == ty) selectable = true;                  // sub_13D02(rx, ry, 1)
-                if (hostile_adjacent) break;
-            }
-            if (!selectable) return 3;
+            // The E8F46 candidate grid is built by the prologue (battle_warp_prepare: 169D7 +
+            // front 7-tile ray marking through 13D02). Clicking anything whose 13CBD value is
+            // negative goes back to sub_4A483 (port: 3 = repick).
+            if (battle_e8_grid_.size() != (size_t)map_w_ * (size_t)map_h_)
+                battle_warp_prepare(unit_index);
+            if (battle_e8_grid_.size() != (size_t)map_w_ * (size_t)map_h_) return 3;
+            if (battle_ai_wc5_diff_read(battle_e8_grid_, tx, ty) < 0) return 3; // sub_13CBD
+            // 44D67(1) stays on from the accepted click until after 46359: sub_3C769's
+            // camera frames (sub_46DF1 -> sub_1124A) and sub_46359 both redraw with the
+            // candidate grid shaded. 44D67(0) is called after 46359.
+            battle_e8_shade_force_ = true;
             const int ux = (int)(int8_t)u.x, uy = (int)(int8_t)u.y;
             // sub_3C769: sub_46DF1 (camera on the midpoint; sar 1) -> sub_11EE4 (release the old
             // tile) -> swap coordinates -> sub_11E04. No label and no rotation.
             camera_center_on(ux + ((tx - ux) >> 1), uy + ((ty - uy) >> 1));
             u.x = tx; u.y = ty;
             battle_wc1_occupancy_preserve_or_close("warp item (3C769)");
+            int cost = 0;
             {
                 const int max_raw = battle_max_hp_raw(u);
-                const int cost = max_raw / 20; // idiv 14h (5%)
+                // idiv 14h (5%), then movsx edx, ax: the quotient is truncated to a signed
+                // 16-bit value before it is subtracted from [48h].
+                cost = (int)(int16_t)(max_raw / 20);
                 const int new_raw = battle_hp_raw(u) - cost;
                 const int new_hp = new_raw <= 0 ? 0 : (new_raw + 99) / 100;
                 u.hp_deficit = new_hp > 0 ? new_hp * 100 - new_raw : -new_raw;
-                u.hp = new_hp;                                   // [48h] -= max/20 (the 25-frame 46359 digit effect is skipped)
+                u.hp = new_hp;                                   // [48h] -= cost
             }
-            present_cutscene_frame();
+            battle_terrain_damage_46359(unit_index, cost);
+            battle_e8_shade_force_ = false;                      // 44D67(0), after 46359
+            if (should_exit_) return 0;
+            if ((size_t)unit_index >= units_.size() || !units_[(size_t)unit_index].active) return 0;
             battle_after_move(unit_index); // sub_5401B
             if (should_exit_) return 0;
             battle_consume_tp(unit_index, 0x28); // loc_4CB8B: edx=28h
@@ -14901,10 +15256,10 @@ void CombatII::render_battle_clock() {
     } else {
         uint8_t* dest = video_.get_backbuffer();
         if (dest && font_.is_loaded()) {
-            font_.set_text_mode(4, 0x1000, 0xFF);
+            font_.set_text_mode(4, 0x1100, 0xFF);   // sub_55B59 default (sub_45844 uses no text mode)
             font_.draw_string(dest, SCREEN_W, SCREEN_H, base_x - 0x15, base_y - 1, date);
             font_.draw_string(dest, SCREEN_W, SCREEN_H, base_x - 0x0F, base_y + 0x0A, hm);
-            font_.set_text_mode(4, 0x1000, 0xFF);
+            font_.set_text_mode(4, 0x1100, 0xFF);
         }
     }
     if (battle_trace_) {

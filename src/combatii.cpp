@@ -28,6 +28,11 @@ static constexpr int kMainCurHotY[4] = {0, 0, 14, 14};
 
 bool CombatII::init_mouse() {
     if (mouse_initialized_) return true;
+    // loc_5D615 runs inside the INT 33h handler, so the press stamp moves for every click, not
+    // only for the loops that read the type. Latch it together with the cursor quadrant, which
+    // sub_49C05 also refreshes from the same pump. Installed before the MAIN.CUR check so a
+    // missing cursor file does not disable the latch.
+    input_.set_poll_hook([this] { latch_mouse_press_types(); cursor_apply(true); });
     if (main_cursor_frames_.size() < 4) load_main_cur();   // sub_49B16
     if (main_cursor_frames_.size() < 4) {
         fprintf(stderr, "COMBAT: no MAIN.CUR cursor frames, using the system cursor\n");
@@ -43,16 +48,16 @@ bool CombatII::init_mouse() {
     }
     mouse_initialized_ = true;
     cursor_apply(false);                              // sub_49C05(0): initialise to frame 0
-    // Reflect pressed/scale/palette changes and quadrant switches from any wait loop.
-    input_.set_poll_hook([this] { cursor_apply(true); });
     video_.cursor_show(true);
     fprintf(stderr, "COMBAT: MAIN.CUR mouse cursor loaded (4 frames, hotspots 0/14)\n");
     return true;
 }
 
 void CombatII::shutdown_mouse() {
-    if (!mouse_initialized_) return;
+    // Clear the hook first: init_mouse installs the press latch before it can fail on MAIN.CUR,
+    // so the hook must not outlive this object even when mouse_initialized_ is false.
     input_.set_poll_hook({});
+    if (!mouse_initialized_) return;
     video_.cursor_reset();
     for (int& id : cursor_ids_) id = -1;
     mouse_initialized_ = false;
@@ -971,7 +976,8 @@ void CombatII::render_battle_viewer() {
     render_sprites();
 }
 
-bool CombatII::handle_scroll_input(double now_us, const std::function<void()>& draw_frame){
+bool CombatII::handle_scroll_input(double now_us, const std::function<void()>& draw_frame,
+                                   int outer_top, int outer_bottom, bool allow_left_drag){
     // Stepping of sub_4A32C (mouse edge) and sub_4A3FF (arrow keys): repeat `sub_1033B(3)`, one
     // direction step (0x10/0x18 into sub_10DA7/10E2F/10ED1/10F5C) and `sub_499E4`. The 10DA7
     // family stops once its accumulator reaches ecx (0x10 = 16px for Y, 0x18 = 24px for X), so one
@@ -983,6 +989,12 @@ bool CombatII::handle_scroll_input(double now_us, const std::function<void()>& d
     // no inner band. The port takes discrete per-axis tile steps at the same 3/kTimerHz period.
     // Manual scroll exists only in free wait (5580F), move target (4A483), attack target
     // (1F19C/1F466) and AI target (4CE1F); ring input (4BA7F) and facing (16357) never call it.
+    // sub_4A483 is also the target cursor of the magic (28982/28B24/28C8A/2B031), weapon
+    // special (2E25B/2EB61/308EE/356DB/39A49) and item (3B614/3B7CE/3BFAC/3C7D1) handlers:
+    // its move-event branch (loc_4A5CA) scrolls through sub_4A32C with the outer band
+    // y<0x18 / y>0xB8, and the arrow keys go through sub_4A3FF (loc_4A73B). sub_4A815 has no
+    // scroll in the original, so the confirm cursor stays excluded.
+    const bool target_4a483 = battle_target_cursor_4a483();
     bool scroll_allowed = false;
     if (battle_state_ != 1) {
         scroll_allowed = true; // outside the player's turn (pre-battle, cutscene, AI turn)
@@ -992,6 +1004,10 @@ bool CombatII::handle_scroll_input(double now_us, const std::function<void()>& d
         scroll_allowed = true; // choosing a destination
     } else if (battle_atk_phase_ != 0) {
         scroll_allowed = true; // choosing an attack target
+    } else if (battle_weapon_pending_si_ >= 0 && battle_weapon_pending_kind_ == 6) {
+        scroll_allowed = true; // sub_1F19C target cursor (sub_2FD03)
+    } else if (target_4a483) {
+        scroll_allowed = true; // 4A483 target cursor (magic / weapon special / item)
     } else if (ring_subkind_ == SubRingKind::AITarget && ring_sub_open_) {
         scroll_allowed = true; // choosing an AI target
     } else {
@@ -1003,25 +1019,41 @@ bool CombatII::handle_scroll_input(double now_us, const std::function<void()>& d
         scroll_hold_x_ = 0; scroll_hold_y_ = 0;
         scroll_next_x_us_ = 0.0; scroll_next_y_us_ = 0.0;
         scroll_resid_x_ = 0.0; scroll_resid_y_ = 0.0; scroll_last_us_ = now_us;
+        scroll_mouse_x_ = input_.get_mouse_x();   // keep the move-event baseline current
+        scroll_mouse_y_ = input_.get_mouse_y();
         return false;
     }
+    // sub_4A3FF reads the extended scan codes 0x48/0x4B/0x4D/0x50 only; every other key is
+    // ignored there (its caller tests 0x76/0x56 separately for the V toggle).
     const uint8_t* keys=SDL_GetKeyboardState(nullptr);
     int key_x = 0, key_y = 0;
-    if(keys[SDL_SCANCODE_LEFT] || keys[SDL_SCANCODE_A]) key_x+=1;
-    if(keys[SDL_SCANCODE_RIGHT]|| keys[SDL_SCANCODE_D]) key_x-=1;
-    if(keys[SDL_SCANCODE_UP]   || keys[SDL_SCANCODE_W]) key_y+=1;
-    if(keys[SDL_SCANCODE_DOWN] || keys[SDL_SCANCODE_S]) key_y-=1;
+    if(keys[SDL_SCANCODE_LEFT]) key_x+=1;
+    if(keys[SDL_SCANCODE_RIGHT]) key_x-=1;
+    if(keys[SDL_SCANCODE_UP]) key_y+=1;
+    if(keys[SDL_SCANCODE_DOWN]) key_y-=1;
     if(key_x > 1) key_x = 1; if(key_x < -1) key_x = -1;
     if(key_y > 1) key_y = 1; if(key_y < -1) key_y = -1;
     int mx=input_.get_mouse_x(), my=input_.get_mouse_y();
+    // The outer band is tested in the mouse-move event branch only (sub_4A483 `cmp cx,1 / 6`,
+    // sub_5580F/sub_1F19C `cmp cx,1`), so a pointer that rests in the band does not start a new
+    // step. One step already moves the camera; the hold (inner band) continues it.
+    const bool m_moved = (scroll_mouse_x_ >= 0 && (mx != scroll_mouse_x_ || my != scroll_mouse_y_));
+    scroll_mouse_x_ = mx; scroll_mouse_y_ = my;
+    // Event type of that move: with no button it is type 1, with the left button held type 6 and
+    // with the right button type 7. sub_5580F (loc_559BE `cmp dx,1`) and sub_1F19C (loc_1F2B1)
+    // test type 1 only; sub_4A483 (loc_4A599) accepts 1 and 6. Type 7 never scrolls.
+    const bool btn_free = !input_.is_left_button() && !input_.is_right_button();
+    const bool drag_ok = allow_left_drag && input_.is_left_button() && !input_.is_right_button();
     int m_outer_x = 0, m_outer_y = 0, m_inner_x = 0, m_inner_y = 0;
-    if(mx>=0){
+    if(mx>=0 && m_moved && (btn_free || drag_ok)){
         // Outer band of the original (1F19C 22188-22210, 5580F 94415-94438):
-        // x<0x28 / x>0x118 / y<0x14 / y>0xB4.
+        // x<0x28 / x>0x118 / y<0x14 / y>0xB4 (sub_4A483: y<0x18 / y>0xB8).
         if(mx < 0x28) m_outer_x+=1;
         if(mx > 0x118) m_outer_x-=1;
-        if(my < 0x14) m_outer_y+=1;
-        if(my > 0xB4) m_outer_y-=1;
+        if(my < outer_top) m_outer_y+=1;
+        if(my > outer_bottom) m_outer_y-=1;
+    }
+    if(mx>=0){
         // Inner band of the original (4A32C: [y],8 / [y],0C0h / [x],16h / [x],12Ah).
         if(mx <= 0x16) m_inner_x+=1;
         if(mx >= 0x12A) m_inner_x-=1;
@@ -1307,7 +1339,10 @@ int CombatII::run(const std::string& scenario_param){
     std::string asc = game_path("NEWASCII.FNT"); if(!file_exists(asc.c_str())) asc=game_path("newascii.fnt");
     font_.load_hangul(han.c_str());
     font_.load_ascii(asc.c_str());
-    font_.set_text_mode(4, 0x1000, 0xFF);
+    // sub_55B59 (dasm 94585..94587): `mov edx,1100h; mov eax,4; call sub_5DB66`. Mode 4 splits
+    // the parameter into outline = low byte (0x00) and foreground = high byte (0x11), so every
+    // default string (sub_5E048 -> sub_5DD5B) draws with colour index 0x11.
+    font_.set_text_mode(4, 0x1100, 0xFF);
 
     // ---- Game timer init (sub_102B5 hook in sub_55B59 + PIT 0x6A4 / 4 in sound driver sub_5C665)
     // ----
@@ -1477,7 +1512,16 @@ int CombatII::run(const std::string& scenario_param){
                         ft_n++, (now - ft_t0) / 1000.0, battle_time_,
                         cam_tile_x_, cam_fine_x_, cam_tile_y_, cam_fine_y_);
             }
-            bool manual_scroll = handle_scroll_input(timer_now_us());
+            // sub_4A483 (move destination) tests y<0x18 / y>0xB8 and accepts a left-drag move
+            // event (6); sub_5580F, sub_1F19C, sub_1F466 and sub_4CE1F use 0x14/0xB4 and type 1
+            // only (loc_559BE / loc_1F2B1 / loc_1F572 / loc_4CF07).
+            // sub_4A483 covers the move destination and the magic/weapon/item target
+            // cursors, so all of them use the 0x18/0xB8 band and accept a left-drag move
+            // event (6). The sub_4A815 confirm loop has no scroll.
+            const bool pick_dest = (battle_move_phase_ == 1) || battle_target_cursor_4a483();
+            bool manual_scroll = handle_scroll_input(timer_now_us(), {},
+                                                     pick_dest ? 0x18 : 0x14,
+                                                     pick_dest ? 0xB8 : 0xB4, pick_dest);
             // loc_5589F draws through sub_454B3, which has no sub_5046B call (71729-71737); the
             // step here is the port's stand-in for scrolls the original consumes in its blocking
             // loops. sub_51211's zero-activation frame (loc_51437) also runs sub_4559F, so one
@@ -1498,7 +1542,10 @@ int CombatII::run(const std::string& scenario_param){
             // and presented as one sub_45577 frame inside handle_scroll_input. Nothing is drawn
             // when
             // no step happened (waiting for the period or a refused boundary).
-            const bool scrolled = handle_scroll_input(timer_now_us());
+            const bool pick_dest = (battle_move_phase_ == 1) || battle_target_cursor_4a483();
+            const bool scrolled = handle_scroll_input(timer_now_us(), {},
+                                                      pick_dest ? 0x18 : 0x14,
+                                                      pick_dest ? 0xB8 : 0xB4, pick_dest);
             if (frame_trace_ && scrolled) {
                 static double st_t0 = 0.0;
                 double now = timer_now_us();

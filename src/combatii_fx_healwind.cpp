@@ -10,8 +10,8 @@
 //      the age to 0. Frame = level*5 + (age >> 1) (`sar ebx,11h` on the age dword), entry =
 //      unk_F0DAA + frame*0x0C, drawn with 1FFFE(eax = x, edx = y). Each frame ends with
 //      5E9E8 + 499E4, and the routine closes with 1FFCD.
-//   4. The third argument (ebx) is the caller's level (0..2) and groups the frames in fives:
-//      sub_2B1D0 passes the target level, sub_3BDC7 passes `xor ebx,ebx` = 0.
+//   4. The third argument (ebx) groups the frames in fives (frame = ebx*5 + age/2):
+//      sub_2B1D0 passes k for Cure and k+3 for Confuse, sub_3BDC7 passes `xor ebx,ebx` = 0.
 // Port map: 1FEA4 -> battle_nsp_load, 1FFCD -> battle_nsp_release, 1FFFE -> battle_fx_blit,
 //   454B3+5E9E8 -> battle_fx_present, 499E4 -> wait_game_tick, 499BD -> combat_rand,
 //   4F4CD -> sfx, 1124A -> camera_center_on, 10971/10988 -> tile coords via TILE_ANCHOR_X/Y.
