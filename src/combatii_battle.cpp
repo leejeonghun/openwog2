@@ -9538,12 +9538,12 @@ int CombatII::battle_spell_pick_single(int unit_index, int tx, int ty, int range
     if (map_w_ == 0 || map_h_ == 0) return -1;
     if (tx < 0 || ty < 0 || tx >= (int)map_w_ || ty >= (int)map_h_) return -1;
     const auto& u = units_[(size_t)unit_index];
-    const int range = battle_lookup_184a4(u.combat_type_5b, 0x36) + range_add; // 28465
     const int caster_eff = battle_effective_army(u);
-    const int ux = (int)(int8_t)u.x, uy = (int)(int8_t)u.y;
     // 4A483 only returns a tile whose 13CBD value is >= 0. The original paints that E8F46
     // grid with sub_28540 when the handler starts (mode 0) and re-tests it here. The AI
-    // path (dword_74492 == 1) never runs 28540; it keeps its collector's own range.
+    // path (dword_74492 == 1) never runs 28540 and does not re-check the range here: its
+    // selector (41715/42A1D/...) already limits candidates to the 28465 cone and requires
+    // sub_49ADF Manhattan distance <= 0x10 before it returns a tile.
     std::vector<int16_t> reach;
     if (!battle_spell_auto_) {
         reach = battle_spell_range_grid(unit_index, range_add, mode == 0 || mode == 2);
@@ -9554,8 +9554,6 @@ int CombatII::battle_spell_pick_single(int unit_index, int tx, int ty, int range
         const auto& o = units_[i];
         if (!o.active || o.hp <= 0) continue;                  // 11DB2: live occupant only
         if ((int)(int8_t)o.x != tx || (int)(int8_t)o.y != ty) continue;
-        if (battle_spell_auto_ &&
-            std::abs((int)(int8_t)o.x - ux) + std::abs((int)(int8_t)o.y - uy) > range) continue;
         const bool hostile = battle_armies_hostile(caster_eff, battle_effective_army(o),
                                                    battle_hostility_inverted_);
         if (mode == 1 && !hostile) continue;
@@ -10330,14 +10328,12 @@ int CombatII::battle_spell_2bc3b(int unit_index, int k) {
     return 0;
 }
 
-// sub_19600: items exempt from unequip/destroy (0x16, 0x1A, 0x1D, 0x20..0x24, 0x3C, 0x46, 0x67,
-// 0x78).
+// sub_19600: items exempt from unequip/destroy (0x16, 0x19, 0x1A, 0x1D, 0x20..0x24, 0x3C, 0x46,
+// 0x67, 0x78).
 static bool battle_item_protected_19600(int id) {
     if (id == 0x16) return true;
-    if (id >= 0x19) {
-        if (id == 0x1A) return true;
-        if (id == 0x1D) return true;
-    }
+    if (id >= 0x19 && id <= 0x1A) return true;
+    if (id == 0x1D) return true;
     if (id >= 0x20 && id <= 0x24) return true;
     if (id == 0x3C) return true;
     if (id == 0x46) return true;
@@ -10345,18 +10341,26 @@ static bool battle_item_protected_19600(int id) {
     return id == 0x78;
 }
 
-// sub_2C00E (row 6 d1 Melt Item): 28982(push 1) picks one hostile; a 1/(8>>k) roll
-//   destroys one item. Check order [5Eh] -> [5Fh] -> [5Dh] -> [5Ah] -> [5Bh];
-//   [5A/5B/5D] roll back stat bonuses with 18262.
+// sub_2C00E (row 6 d1 Melt Item): 28982/42A1D picks one hostile, then announce ->
+//   4F460("assist-d.ssp",32h) -> 204E8(F0648[0] target x/y, 0Bh, repeat k+1) -> 1/(8>>k)
+//   roll -> destroys one item. Check order [5Eh] -> [5Fh] -> [5Dh] -> [5Ah] -> [5Bh];
+//   [5A/5B/5D] roll back stat bonuses with 18262. On every post-selection path, 12124
+//   resets the caster.
 int CombatII::battle_spell_2c00e(int unit_index, int k, int tx, int ty) {
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return 4;
     const int target = battle_spell_pick_single(unit_index, tx, ty, 5, 1);
     if (target < 0) return 3;
     battle_spell_announce(unit_index, battle_spell_name_);
     if (should_exit_) return 0;
+    const int r_code = 43 * 3 + k;
+    const int fx_tx = (int)(int8_t)units_[(size_t)target].x;
+    const int fx_ty = (int)(int8_t)units_[(size_t)target].y;
+    battle_spell_load_ssps(r_code);                              // 4F460("assist-d.ssp", 32h)
+    (void)battle_fx_driver(r_code, unit_index, fx_tx, fx_ty);     // sub_204E8(ebx=0Bh, repeat k+1)
+    if (should_exit_) return 0;
     auto& o = units_[(size_t)target];
     if (combat_rand(8 >> k) != 0) {                              // `mov eax,8; sar eax,cl; 499BD`
-        reset_unit_pose(o);
+        if ((size_t)unit_index < units_.size()) reset_unit_pose(units_[(size_t)unit_index]);
         return 0;
     }
     bool destroyed = false;
@@ -10393,17 +10397,24 @@ int CombatII::battle_spell_2c00e(int unit_index, int k, int tx, int ty) {
             fprintf(stderr, "COMBAT: melt unit=%d target=%d item=%d (sub_2C00E)\n",
                     units_[(size_t)unit_index].id, o.id, destroyed_item);
     }
-    if (!should_exit_ && (size_t)target < units_.size()) reset_unit_pose(units_[(size_t)target]);
+    if (!should_exit_ && (size_t)unit_index < units_.size()) reset_unit_pose(units_[(size_t)unit_index]);
     return 0;
 }
 
-// sub_2C28F (row 6 d2 Death): 28982(push 1) picks one hostile; a 1/(8>>k) roll plus
-//   sprite < 0x12C and [43h] < 32 kills it through sub_1DB1D.
+// sub_2C28F (row 6 d2 Death): 28982/42A1D picks one hostile, then announce -> death1/death2
+//   SSP -> 26C9A(target tile, k) -> 1/(8>>k) roll -> sprite < 0x12C and [43h] < 32 gate ->
+//   1DB1D death -> 12124(caster). The effect therefore plays while the target is still alive.
 int CombatII::battle_spell_2c28f(int unit_index, int k, int tx, int ty) {
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return 4;
     const int target = battle_spell_pick_single(unit_index, tx, ty, 5, 1);
     if (target < 0) return 3;
     battle_spell_announce(unit_index, battle_spell_name_);
+    if (should_exit_) return 0;
+    const int r_code = 44 * 3 + k;
+    const int fx_tx = (int)(int8_t)units_[(size_t)target].x;
+    const int fx_ty = (int)(int8_t)units_[(size_t)target].y;
+    battle_spell_load_ssps(r_code);                              // 4F460 death1.ssp/death2.ssp
+    (void)battle_fx_driver(r_code, unit_index, fx_tx, fx_ty);     // sub_26C9A
     if (should_exit_) return 0;
     const auto& o = units_[(size_t)target];
     if (combat_rand(8 >> k) == 0 && o.sprite_type >= 0 && o.sprite_type < 0x12C &&
@@ -10534,9 +10545,10 @@ int CombatII::battle_spell_2c36a(int unit_index, int k) {
     return 0;
 }
 
-// sub_2C468 (row 6 d4 DNA Change): 28982(push 1) picks one hostile. With neither
-//   status 0x20 nor 0x40 set it applies [1Eh] |= 0x40, sprite slot 64h and
-//   [25h] = word_7448C[k] (duration). 275A4(dna.nsp) is presentation only and skipped.
+// sub_2C468 (row 6 d4 DNA Change): 28982/42743 picks one hostile. Only when the gate
+//   (sprite < 0x12C, neither status 0x20 nor 0x40 set) passes does it run
+//   4F460("assist-d.ssp",32h) -> 275A4(dna.nsp) and then apply [1Eh] |= 0x40,
+//   release [60h], slot 64h and [25h] = word_7448C[k]. 12124(caster) runs either way.
 int CombatII::battle_spell_2c468(int unit_index, int k, int tx, int ty) {
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return 4;
     int target = -1;
@@ -10555,6 +10567,11 @@ int CombatII::battle_spell_2c468(int unit_index, int k, int tx, int ty) {
     auto& o = units_[(size_t)target];
     if (o.sprite_type >= 0 && o.sprite_type < 0x12C &&
         !(o.combat_flags_1e & 0x20) && !(o.combat_flags_1e & 0x40)) {
+        const int r_code = 46 * 3 + k;
+        const int fx_tx = (int)(int8_t)o.x, fx_ty = (int)(int8_t)o.y;
+        battle_spell_load_ssps(r_code);                          // 4F460("assist-d.ssp", 32h)
+        (void)battle_fx_driver(r_code, unit_index, fx_tx, fx_ty); // sub_275A4 (target still untransformed)
+        if (should_exit_) return 0;
         o.combat_flags_1e = (uint8_t)(o.combat_flags_1e | 0x40);
         // ASM 39170-39181: `or [1Eh],40h` then sub_119B6([+60h]) then `[60h] = 64h`.
         battle_image_slot_release(o.slot_hint);
@@ -11227,7 +11244,7 @@ bool CombatII::battle_fx_driver(int r_code, int unit_index, int tx, int ty) {
         // (not the level k).
         case 0: case 1: return battle_fx_projectile_2016a(unit_index, tx, ty, 0);   // sub_2016A
         case 2:         return battle_fx_blast_203cc(unit_index, tx, ty);           // sub_203CC
-        case 3: case 4: return battle_fx_204e8(unit_index, tx, ty, k) != 0;         // sub_204E8 (ebx=k+8)
+        case 3: case 4: return battle_fx_204e8(unit_index, tx, ty, k, 1) != 0;      // sub_204E8 (ebx=k+8, repeat 1)
         case 5:         return battle_fx_5637d(unit_index, tx, ty, k) != 0;         // sub_5637D
         // ---- Field (q1=2/9/16, sub_29514) ----
         case 6:         return battle_fx_20620(unit_index, tx, ty, 0) != 0;          // 29514 k0
@@ -11286,7 +11303,7 @@ bool CombatII::battle_fx_driver(int r_code, int unit_index, int tx, int ty) {
         case 99: case 100: case 101: return battle_fx_2690b(unit_index, tx, ty, k) != 0; // Barrier
         case 102: case 103: case 104: return battle_fx_26b1f(unit_index, tx, ty, k) != 0;// Curse
         // ---- Row 6: item / instant death / summon ----
-        case 129: case 130: case 131: return battle_fx_204e8(unit_index, tx, ty, 3) != 0; // Melt Item (ebx=0Bh)
+        case 129: case 130: case 131: return battle_fx_204e8(unit_index, tx, ty, 3, k + 1) != 0; // Melt Item (ebx=0Bh, repeat k+1)
         case 132: case 133: case 134: return battle_fx_26c9a(unit_index, tx, ty, k) != 0; // Death
         case 135: case 136: case 137: return battle_fx_272ad(unit_index, tx, ty, k) != 0; // Soul Recall
         case 138: case 139: case 140: return battle_fx_275a4(unit_index, tx, ty, k) != 0; // DNA Change
@@ -11923,10 +11940,11 @@ int CombatII::battle_cast_magic(int unit_index, int r_code, int tx, int ty) {
          q1_fx == 25 || q1_fx == 27 ||
          q1_fx == 28 || q1_fx == 29 || q1_fx == 30 || q1_fx == 31 ||
          q1_fx == 32 || q1_fx == 34 ||
-         q1_fx == 45 || q1_fx == 47);
+         q1_fx == 43 || q1_fx == 44 || q1_fx == 45 || q1_fx == 46 || q1_fx == 47);
     // 29273 (q1 1/8/15) loads/plays enchant.ssp and runs its driver before 2914A;
     // 2B391 (q1 28..32/34) plays its effect per target inside the handler;
-    // 2C566 loads b-hole/bolt3 and plays 26E1F in the handler.
+    // 2C00E/2C28F/2C468 (q1 43/44/46) load their SSP and run 204E8/26C9A/275A4 before
+    // their roll/state step; 2C566 loads b-hole/bolt3 and plays 26E1F in the handler.
     if (!fx_inside_handler) {
         battle_magic_fx(r_code, unit_index, fx_tx, fx_ty);
         if (should_exit_ || (size_t)unit_index >= units_.size()) return 0;

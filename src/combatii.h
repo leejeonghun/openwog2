@@ -2642,7 +2642,7 @@ private:
     int battle_fx_26672(int unit_index, int tx, int ty, int k);   // Bless effect
     int battle_fx_26810(int unit_index, int tx, int ty, int k);   // Silence effect
     int battle_fx_26b1f(int unit_index, int tx, int ty, int k);   // Curse effect
-    int battle_fx_204e8(int unit_index, int tx, int ty, int k);   // X.Blade enchant effect
+    int battle_fx_204e8(int unit_index, int tx, int ty, int k, int repeat); // enchant effect (repeat count)
     int battle_fx_5637d(int unit_index, int tx, int ty, int k);   // T.Blade effect
     int battle_fx_22767(int unit_index, int tx, int ty, int k);   // blade variant 1
     int battle_fx_229cc(int unit_index, int tx, int ty, int k);   // blade variant 2
