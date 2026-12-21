@@ -8035,10 +8035,9 @@ int CombatII::battle_spell_summon(int unit_index, int k, int row, int sprite, in
     if (should_exit_) return 0;
     battle_remove_old_summons(unit_index);
     const bool summon_nsp = battle_nsp_load("recall.nsp");             // sub_1FEA4
-    if (summon_nsp) {
-        battle_ssp_play("regen.ssp", 0x32);                            // sub_4F460(32h)
-        battle_ssp_play("summon.ssp", 0x33);                           // sub_4F460(33h)
-    }
+    // ASM 35842..35855: the two 4F460 loads are unconditional (the 1FEA4 return is ignored).
+    battle_ssp_play("regen.ssp", 0x32);                                // sub_4F460(32h)
+    battle_ssp_play("summon.ssp", 0x33);                               // sub_4F460(33h)
     int spawned = 0;
     for (int n = 0; n < count && !should_exit_; ++n) {
         if ((size_t)unit_index >= units_.size()) break;
@@ -9979,9 +9978,11 @@ int CombatII::battle_spell_29273(int unit_index, int bit, int k, int tx, int ty)
 //   kind 5 = Dark Zone / Atomic Blast / Amageddon: 30000/70/3.
 int CombatII::battle_spell_2a1c6(int unit_index, int kind, int k) {
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return 4;
-    // The q1 24 wrapper sub_2BBDB loads assist-d.ssp before calling 2A1C6, so the load must
-    // happen before the target collection / announce / early auto-return as well.
+    // The q1 24 wrapper sub_2BBDB and the q1 33 wrapper sub_2BF08 load their SSP before
+    // calling 2A1C6, so the load must happen before the target collection / announce /
+    // early auto-return as well.
     if (kind == 3) battle_spell_load_ssps(24 * 3 + k);
+    if (kind == 4) battle_spell_load_ssps(33 * 3 + k);
     const auto& u = units_[(size_t)unit_index];
     const int cx = (int)(int8_t)u.x, cy = (int)(int8_t)u.y;
     int radius = battle_lookup_184a4(u.combat_type_5b, 0x36) + (2 * k + 3); // 28465 + 2*k+3
@@ -10021,6 +10022,11 @@ int CombatII::battle_spell_2a1c6(int unit_index, int kind, int k) {
             return 0;
         }
         case 4: {                                                // Barrier
+            // ASM 36176..36196: sub_2690B plays before any target is touched, then
+            // sub_12124 resets the caster, then the status loop applies [15h]/[1Eh]/[1Ch].
+            (void)battle_fx_driver(33 * 3 + k, unit_index, cx, cy); // sub_2690B / 2690B caller
+            if (should_exit_) return 0;
+            if ((size_t)unit_index < units_.size()) reset_unit_pose(units_[(size_t)unit_index]);
             for (int ti : battle_target_list_) {
                 if (ti < 0 || (size_t)ti >= units_.size()) continue;
                 auto& o = units_[(size_t)ti];
@@ -10030,7 +10036,6 @@ int CombatII::battle_spell_2a1c6(int unit_index, int kind, int k) {
                 const int di = (k + 1 > 4) ? 4 : (k + 1);        // word_7448A[k]
                 o.buff_1c = kAilDuration[di];                    // [1Ch]
             }
-            if ((size_t)unit_index < units_.size()) reset_unit_pose(units_[(size_t)unit_index]);
             return 0;
         }
         default: battle_apply_spell_hit(unit_index, 30000, 70, 3, true, true); break;
@@ -10052,6 +10057,9 @@ int CombatII::battle_spell_2a1c6(int unit_index, int kind, int k) {
 //   is removed from the queue with 19718.
 int CombatII::battle_spell_2b1d0(int unit_index, int kind, int k, int tx, int ty) {
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return 4;
+    // sub_2BBB7 (Cure) and sub_2BFEA (Confuse) call 4F460 before sub_2B1D0, so the sample
+    // is already loaded when sub_25C88 plays 4F4CD(32h) inside the target loop.
+    battle_spell_load_ssps((kind == 0 ? 23 : 42) * 3 + k);
     const auto& c = units_[(size_t)unit_index];
     int cx = tx, cy = ty;
     // 2BBB7 (Cure, kind 0) / 2BFEA (Confuse, kind 1) -> 2B1D0 loc_2B27D:
@@ -10223,7 +10231,16 @@ int CombatII::battle_spell_2b9c8(int unit_index, int k, int tx, int ty) {
     if (target < 0) return 3;
     battle_spell_announce(unit_index, battle_spell_name_);
     if (should_exit_) return 0;
-    reset_unit_pose(units_[(size_t)unit_index]);                 // sub_12124 before 2ACCB
+    // ASM 38156..38195: 4F460(heal.ssp, 32h) -> 2476E / 25047(0/1) -> 12124(caster) ->
+    // 2ACCB. The effect runs before the caster pose reset and before the heal numbers.
+    const int r_code = 21 * 3 + k;
+    const int fx_tx = (int)(int8_t)units_[(size_t)target].x;
+    const int fx_ty = (int)(int8_t)units_[(size_t)target].y;
+    battle_spell_load_ssps(r_code);                              // 4F460("heal.ssp", 32h)
+    (void)battle_fx_driver(r_code, unit_index, fx_tx, fx_ty);     // sub_2476E / sub_25047
+    if (should_exit_) return 0;
+    if ((size_t)unit_index < units_.size())
+        reset_unit_pose(units_[(size_t)unit_index]);             // sub_12124 before 2ACCB
     battle_spell_heal_2accb(unit_index, (k + 1) * 5000, 0x1E);
     return 0;
 }
@@ -10260,6 +10277,12 @@ int CombatII::battle_spell_2ba8e(int unit_index, int k, int tx, int ty) {
         if (undead == 0) return 3;
     }
     battle_spell_announce(unit_index, battle_spell_name_);
+    if (should_exit_) return 0;
+    // ASM 38245..38278: 4F460(heal.ssp, 32h) -> 25254/253DC/25591(centre tile) ->
+    // 12124(caster) -> ally 2ACCB -> 2AFE0 undead -> undead 2ACCB.
+    const int r_code = 22 * 3 + wk;
+    battle_spell_load_ssps(r_code);                              // 4F460("heal.ssp", 32h)
+    (void)battle_fx_driver(r_code, unit_index, tx, ty);          // sub_25254/253DC/25591
     if (should_exit_) return 0;
     // ASM 38222..38233: only 3 dwords of dword_2840A are copied, and both the ally heal
     // and the undead damage use arr[k] (the original has no upper 3 values).
@@ -11276,7 +11299,9 @@ bool CombatII::battle_fx_driver(int r_code, int unit_index, int tx, int ty) {
         case 59:          return battle_fx_24466(unit_index, tx, ty, 0) != 0;
         // ---- Heal ----
         case 63:          return battle_fx_2476e(unit_index, tx, ty, k) != 0;
-        case 65:          return battle_fx_25047(unit_index, tx, ty, k) != 0;
+        // 2B9C8 calls sub_25047 with ebx=0 for k=1 and ebx=1 for k=2 (ASM 38176/38181).
+        case 64:          return battle_fx_25047(unit_index, tx, ty, 0) != 0;
+        case 65:          return battle_fx_25047(unit_index, tx, ty, 1) != 0;
         case 66:          return battle_fx_25254(unit_index, tx, ty, k) != 0;
         case 67:          return battle_fx_253dc(unit_index, tx, ty, k) != 0;
         case 68:          return battle_fx_25591(unit_index, tx, ty, k) != 0;
@@ -11925,14 +11950,19 @@ int CombatII::battle_cast_magic(int unit_index, int r_code, int tx, int ty) {
     // Turn Undead (q1 24) plays its per-target 59675 star in the handler, so it must not also
     // run the 72..74 fx_driver through battle_magic_fx.
     const bool fx_inside_handler =
-        (q1_fx == 1 || q1_fx == 3 || q1_fx == 6 || q1_fx == 8 || q1_fx == 10 ||
-         q1_fx == 13 || q1_fx == 15 || q1_fx == 17 || q1_fx == 20 || q1_fx == 24 ||
-         q1_fx == 25 || q1_fx == 27 ||
+        (q1_fx == 1 || q1_fx == 3 || q1_fx == 4 || q1_fx == 6 || q1_fx == 8 ||
+         q1_fx == 10 || q1_fx == 11 || q1_fx == 13 || q1_fx == 15 || q1_fx == 17 ||
+         q1_fx == 18 || q1_fx == 20 || q1_fx == 21 || q1_fx == 22 || q1_fx == 23 ||
+         q1_fx == 24 || q1_fx == 25 || q1_fx == 26 || q1_fx == 27 ||
          q1_fx == 28 || q1_fx == 29 || q1_fx == 30 || q1_fx == 31 ||
-         q1_fx == 32 || q1_fx == 34 ||
+         q1_fx == 32 || q1_fx == 33 || q1_fx == 34 || q1_fx == 42 ||
          q1_fx == 43 || q1_fx == 44 || q1_fx == 45 || q1_fx == 46 || q1_fx == 47);
     // 29273 (q1 1/8/15) loads/plays enchant.ssp and runs its driver before 2914A;
     // 2B391 (q1 28..32/34) plays its effect per target inside the handler;
+    // 2A1C6 kind 4 (q1 33) runs 2690B before the status loop; 2B9C8/2BA8E (q1 21/22) load
+    // heal.ssp and run 2476E/25047/25254/253DC/25591 before 12124/2ACCB; 2B1D0 (q1 23/42)
+    // loads cure/poison.ssp from its wrapper before 25C88; summon (q1 4/11/18) and Revible
+    // (q1 26) load their SSPs and run their effects inside the handler;
     // 2C00E/2C28F/2C468 (q1 43/44/46) load their SSP and run 204E8/26C9A/275A4 before
     // their roll/state step; 2C566 loads b-hole/bolt3 and plays 26E1F in the handler.
     if (!fx_inside_handler) {
