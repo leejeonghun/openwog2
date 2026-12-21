@@ -5132,6 +5132,11 @@ bool CombatII::battle_player_input() {
         battle_magic_select_ = true;
         battle_cursor_mouse_x_ = input_.get_mouse_x();   // cursor opens: 4A483 starts from the pointer
         battle_cursor_mouse_y_ = input_.get_mouse_y();
+        // Wave wrappers 2B79C/2B86C/2B95B call 4F460 before sub_29722, i.e. before the
+        // target scan and the 4A815 confirm loop. Load here so a cancel or failed selection
+        // has already stopped the SFX channels and loaded the sample (W4).
+        if (r >= 0 && (r / 3 == 3 || r / 3 == 10 || r / 3 == 17))
+            battle_spell_load_ssps(r);
         battle_magic_aim_paint(ui, r);   // 4C605 -> 28540 reach (or 2A1C6's 28A97 area)
         if (aim == MagicAimMode::ConfirmOnly) {
             // sub_2C36A checks sub_113DD before opening its 4A815 confirm (ASM 39022-3904C):
@@ -9806,8 +9811,40 @@ bool CombatII::battle_magic_aim_marks_self(int r_code) const {
     }
 }
 
+// sub_29722 range cells. ASM 35118-35175:
+//   1. start at 1A146 front_tile(caster, facing) for k != 2; k == 2 keeps the caster tile
+//   2. k != 0 adds the loc_3C98B facing offset {-1,0}/{0,-1}/{1,0}/{0,1}
+//   3. k == 0: 1A452(count 1, rows 5); k == 1: 1AF22(count 3, rows 4);
+//      k == 2: 1A452(count 3, rows 10)
+// This reproduces the original iterator order so target collection and the E8F46 paint
+// agree with sub_41E41.
+std::vector<std::pair<int,int>> CombatII::battle_spell_wave_tiles(int unit_index, int k) {
+    std::vector<std::pair<int,int>> tiles;
+    if (unit_index < 0 || (size_t)unit_index >= units_.size()) return tiles;
+    const auto& u = units_[(size_t)unit_index];
+    const int f = (int)u.facing & 3;
+    const g2range::Env env = battle_range_env_make();
+    g2range::Range r(env);
+    static constexpr int kDirOff[4][2] = { {-1, 0}, {0, -1}, {1, 0}, {0, 1} };
+    int ox = (int)(int8_t)u.x, oy = (int)(int8_t)u.y;
+    if (k != 2) {
+        const g2range::Range::Pt ft = r.front_tile(battle_range_unit(unit_index), f); // sub_1A146
+        ox = ft.x; oy = ft.y;
+    }
+    if (k != 0) { ox += kDirOff[f][0]; oy += kDirOff[f][1]; }
+    int x = 0, y = 0;
+    if (k == 1) {
+        r.cone_init(ox, oy, 3, f, 4);                       // sub_1AF22
+        while (r.cone_next(x, y)) tiles.emplace_back(x, y); // sub_1B00D
+    } else {
+        r.rect_init(ox, oy, (k == 0) ? 1 : 3, f, (k == 0) ? 5 : 10); // sub_1A452
+        while (r.rect_next(x, y)) tiles.emplace_back(x, y);          // sub_1A552
+    }
+    return tiles;
+}
+
 // The area a handler writes into E8F46 before sub_4A815 (28A97's diamond, 28C8A's 9x3
-// slab, 2AF53/2AFE0's heal area, or 2A1C6's diamond at the caster).
+// slab, 2AF53/2AFE0's heal area, 2A1C6's diamond at the caster, or 29722's wave range).
 void CombatII::battle_spell_paint_area(int unit_index, int r_code, int cx, int cy) {
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return;
     if (r_code < 0 || map_w_ == 0 || map_h_ == 0) return;
@@ -9817,7 +9854,12 @@ void CombatII::battle_spell_paint_area(int unit_index, int r_code, int cx, int c
     const g2range::Env env = battle_range_env_make();
     g2range::Range r(env);
     r.clear_grid();                                        // sub_13F8A
-    if ((q1 == 2 || q1 == 9 || q1 == 16) && k == 1) {
+    if (q1 == 3 || q1 == 10 || q1 == 17) {
+        // 29722 manual path (ASM 35177-35217): paint every wave tile via 13D02 before
+        // the 4A815 confirm. The start/iterators ignore cx/cy and use the caster tile.
+        for (const auto& cell : battle_spell_wave_tiles(unit_index, k))
+            r.grid_write(cell.first, cell.second, 1);        // sub_13D02(x, y, 1)
+    } else if ((q1 == 2 || q1 == 9 || q1 == 16) && k == 1) {
         // 28C8A loc_28DE8: 1A452(x+var_C, y+var_8, count 9, facing, 3). The offsets come
         // from off_28C7A (table indexed by [63h]): south x-4, west y-4, north x+4, east y+4.
         int dx = 0, dy = 0;
@@ -10741,39 +10783,17 @@ int CombatII::battle_spell_wave(int unit_index, int g, int k, int tx, int ty,
     const int bx = g;
     const int sel = (bx == 2) ? 4 : bx + 1;             // loc_29968/loc_299AE
     battle_target_list_.clear();                        // 29722: dword_F0B9C+2 = 0
-    {
-        int fx = 0, fy = 0;
-        switch (u.facing & 3) {
-            case 0: fy = 1; break;
-            case 1: fx = -1; break;
-            case 2: fy = -1; break;
-            default: fx = 1; break;
-        }
-        // sub_1A452(+1A552) covers k=0/2 and sub_1AF22(+1B00D) covers k=1.
-        //   k=0: push 5, ecx 1  -> 5 rows x width 1 (straight line)
-        //   k=2: push 10, ecx 3 -> 10 rows x width 3
-        //   k=1: push 4, ecx 3  -> 4 rows; 1B00D adds 2 to the width until one row is left,
-        //        then drops 2 -> widths 3,5,7,5 (half widths 1,2,3,2). Row start also shifts
-        //        by 1 with each width change to keep the cone centred.
-        static constexpr int kWaveHw1[4] = { 1, 2, 3, 2 };
-        const int len = (k == 0) ? 5 : (k == 1 ? 4 : 10);
-        for (int s = 1; s <= len; ++s) {
-            const int cx = (int)(int8_t)u.x + fx * s, cy = (int)(int8_t)u.y + fy * s;
-            const int px = -fy, py = fx;
-            const int hw = (k == 1) ? kWaveHw1[s - 1] : (k == 2 ? 1 : 0);
-            for (int w = -hw; w <= hw; ++w) {
-                const int vx = cx + px * w, vy = cy + py * w;
-                if (vx < 0 || vy < 0 || vx >= (int)map_w_ || vy >= (int)map_h_) continue;
-                const int oi = battle_unit_index_at(vx, vy);
-                if (oi < 0 || (size_t)oi >= units_.size()) continue;
-                const auto& other = units_[(size_t)oi];
-                // 29722 loc_29844: after 11DB2/1201D, append when sub_28596 passes
-                // (active + [15h]&80h + [5Ch]<7 + no duplicate).
-                if (!battle_armies_hostile(battle_effective_army(u), battle_effective_army(other),
-                                           battle_hostility_inverted_)) continue;
-                battle_spell_add_target(oi);
-            }
-        }
+    for (const auto& cell : battle_spell_wave_tiles(unit_index, k)) {
+        const int vx = cell.first, vy = cell.second;
+        if (vx < 0 || vy < 0 || vx >= (int)map_w_ || vy >= (int)map_h_) continue;
+        const int oi = battle_unit_index_at(vx, vy);
+        if (oi < 0 || (size_t)oi >= units_.size()) continue;
+        const auto& other = units_[(size_t)oi];
+        // 29722 loc_29844: after 11DB2/1201D, append when sub_28596 passes
+        // (active + [15h]&80h + [5Ch]<7 + no duplicate).
+        if (!battle_armies_hostile(battle_effective_army(u), battle_effective_army(other),
+                                   battle_hostility_inverted_)) continue;
+        battle_spell_add_target(oi);
     }
     if (out_had_targets) *out_had_targets = !battle_target_list_.empty();
     if (battle_target_list_.empty()) return 4;                    // 29722 loc_2976F -> -1
@@ -10781,9 +10801,10 @@ int CombatII::battle_spell_wave(int unit_index, int g, int k, int tx, int ty,
     if (should_exit_) return 0;
     if (play_visual) {
         // AI F13D8 has no separate battle_magic_fx call: run the original row-3 handler's
-        // 4F460 + 21114/2132B/215FE limb here, after the announcement and before damage.
+        // 21114/2132B/215FE limb here, after the announcement and before damage.
+        // The wrapper's 4F460 SSP load (2B79C/2B86C/2B95B) already ran before sub_29722
+        // started (begin_magic_aim / battle_ai_cast_spell / the 43CF0 5B call site).
         const int r_code = g * 21 + 9 + k; // wave row is d=3 (q1 3/10/17)
-        battle_spell_load_ssps(r_code);
         battle_fx_driver(r_code, unit_index, (int)(int8_t)u.x, (int)(int8_t)u.y);
         if (should_exit_) return 0;
     }

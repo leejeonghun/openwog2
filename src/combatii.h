@@ -2492,6 +2492,10 @@ private:
     bool battle_magic_aim_marks_self(int r_code) const;                // 28982 push 0 / 2AE44 / 2B031
     void battle_magic_aim_paint(int unit_index, int r_code);            // 28540 reach / 28A97 area
     void battle_spell_paint_area(int unit_index, int r_code, int cx, int cy); // 28A97/28C8A/2AF53
+    // sub_29722 range tiles: 1A146 front tile (k!=2), loc_3C98B offset (k!=0), then
+    // 1A452/1A552 rect (k=0/2) or 1AF22/1B00D cone (k=1). Shared by target collection,
+    // E8F46 paint (W1/W2/W3) and the sub_41E41 AI collector.
+    std::vector<std::pair<int,int>> battle_spell_wave_tiles(int unit_index, int k);
     int battle_spell_28ed6(int unit_index, int row, int k, int tx, int ty);        // 28ED6/28F0D/28F4C
     int battle_spell_29273(int unit_index, int bit, int k, int tx, int ty);        // 29273/29636/29675
     int battle_spell_2a1c6(int unit_index, int kind, int k);                       // 2A1C6/2A3E4/2A21A

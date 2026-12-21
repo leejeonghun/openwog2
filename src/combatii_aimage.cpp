@@ -651,34 +651,17 @@ bool CombatII::battle_ai_spell_pick_target(int unit_index, int hq1, int kind, in
         return true;
     };
 
-    // sub_41E41(k): AI collector of 29722 (wave spells). The origin is the 1A146 front tile (k==2
-    //   uses the caster tile instead) and, when k!=0, the facing offset from loc_3C98B is added
-    //   (ASM 67103..67106, 67124/67144). k==0 scans a 1x5 rectangle (sub_1A452 count 1, range 5, no
-    //   offset), k==1 a cone (sub_1AF22 cx=3, rows 4, start tile included) and anything else a 3x10
-    //   rectangle (count 3, range 10). 11EE4 removes the caster from the occupancy test.
+    // sub_41E41(k): AI collector of 29722 (wave spells). The shared sub_29722 tile helper
+    //   reproduces the 1A146 front tile (k!=2), loc_3C98B offset (k!=0) and 1A452/1AF22
+    //   iterators (ASM 67099..67155). 11EE4 removes the caster from the occupancy test.
     //   Qualifying: 1201D!=0, [15h]&80==0, [5Ch]<7 and no duplicate per sub_28596. The score uses the
     //   caster's [6Ch] table (off_41E25) and a sum of 0 fails (29722 loc_2976F `test ax,ax`).
     auto pick_41e41 = [&](int kk) -> bool {
         if (state > 6) return false;
-        // loc_3C98B bytes (EXE VA 0x3C98B = FF 00 00 FF 01 00 00 01): facing 0..3 -> (dx, dy)
-        static const int kDirOff[4][2] = { {-1, 0}, {0, -1}, {1, 0}, {0, 1} };
-        int ox = ux, oy = uy;
-        if (kk != 2) {
-            const g2range::Range::Pt ft = pick_range.front_tile(battle_range_unit(unit_index), f);
-            ox = ft.x; oy = ft.y;                                       // sub_1A146
-        }
-        if (kk != 0) { ox += kDirOff[f][0]; oy += kDirOff[f][1]; }
-        Wc5Iter cone;
-        if (kk == 0)      pick_range.rect_init(ox, oy, 1, f, 5);
-        else if (kk == 1) battle_ai_wc5_iter_init(cone, ox, oy, 3, f, 4);
-        else              pick_range.rect_init(ox, oy, 3, f, 10);
         collected.clear();
         int score = 0;
-        for (int n = 0; n < 0x10000; ++n) {
-            int x = 0, y = 0;
-            const bool more = (kk == 1) ? battle_ai_wc5_iter_next(cone, x, y)
-                                        : pick_range.rect_next(x, y);
-            if (!more) break;
+        for (const auto& cell : battle_spell_wave_tiles(unit_index, kk)) {
+            const int x = cell.first, y = cell.second;
             const CombatUnitPlacement* o = occ(x, y);
             if (!o) continue;
             const int ti = (int)(o - units_.data());
@@ -824,6 +807,9 @@ int CombatII::battle_ai_cast_spell(int unit_index, int r_code) {
                 return false;
         }
     };
+    // Wave wrappers 2B79C/2B86C/2B95B call 4F460 before sub_29722 and its sub_41E41
+    // target choice, so the sample load (and SFX channel stop) also happens on failure.
+    if (q1 == 3 || q1 == 10 || q1 == 17) battle_spell_load_ssps(r_code);
     int tx = -1, ty = -1;
     if (!battle_ai_spell_pick_target(unit_index, q1, k, tx, ty)) {
         if (needs_tile(q1)) {

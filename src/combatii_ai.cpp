@@ -3372,6 +3372,7 @@ bool CombatII::battle_ai_class_special_43cf0(int unit_index) {
         // damage and the 29437 confuse status; the Sea Mist fallback below runs only when
         // sub_29722 returns -1 (no target).
         battle_spell_name_ = kSpellNames[32];                    // off_742BC (Diamond Fist k=2)
+        battle_spell_load_ssps(32);                              // sub_2B86C 4F460 before 29722
         bool wave_hit = false;
         const int wave_rc = battle_spell_wave(unit_index, 1, 2, ax, ay, true, &wave_hit);
         if (should_exit_) return true;
