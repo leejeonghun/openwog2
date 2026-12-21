@@ -469,7 +469,7 @@ int CombatII::battle_fx_275a4(int unit_index, int tx, int ty, int k) {
     return 1;
 }
 
-// sub_272AD(eax=ty, edx=tx, ebx=?): soulreca.nsp summon landing.
+// sub_272AD(eax=x tile, edx=y tile, ebx=?): soulreca.nsp summon landing.
 //   1FEA4("soulreca.nsp", 0A0h) -> 1124A -> anchor 10971(tx)+0Ch / 10988(ty)+2 -> 1033B(3) ->
 //   fill the trail with the anchor -> 4F4CD(32h).
 //   var_C is both the radius and the countdown: 0A0h, -2 per frame, while > -2Ah (101 frames).
