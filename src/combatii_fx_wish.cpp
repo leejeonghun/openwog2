@@ -21,8 +21,9 @@
 //
 // Port mapping: 45559 -> present_cutscene_frame, 48612 -> battle_unit_label,
 // 28422 -> battle_spell_auto_, 4F460 -> battle_ssp_play, 253DC -> battle_fx_253dc
-// (wideheal.nsp), 2A75A(ebx=3/4) -> battle_item_2a75a_fx(kind 3/4). 2A75A runs the SSP
-// and the NSP driver inside itself, so this function leaves the SSP to it.
+// (wideheal.nsp), 2A75A(ebx=3/4) -> battle_item_2a75a_fx(kind 3/4). The 4F460 loads for
+// kinds 3/4 run in the caller before sub_2A75A (battle_item_3c12d / battle_item_3bdc7 or
+// the 2BC05/2BDF9 wrappers), not inside 2A75A, so this function leaves them to it.
 //
 // Notes:
 //   - [64h]=8, 45559 and 48612 ("Wish to Win!!!") are already done by the caller.

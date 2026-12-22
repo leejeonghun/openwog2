@@ -5132,12 +5132,14 @@ bool CombatII::battle_player_input() {
         battle_magic_select_ = true;
         battle_cursor_mouse_x_ = input_.get_mouse_x();   // cursor opens: 4A483 starts from the pointer
         battle_cursor_mouse_y_ = input_.get_mouse_y();
-        // Wave wrappers 2B79C/2B86C/2B95B call 4F460 before sub_29722, i.e. before the
-        // target scan and the 4A815 confirm loop. Load here so a cancel or failed selection
-        // has already stopped the SFX channels and loaded the sample (W4).
-        if (r >= 0 && (r / 3 == 3 || r / 3 == 10 || r / 3 == 17))
+        // Wave wrappers 2B79C/2B86C/2B95B and the Heal Wind/Sun Light wrappers 2BC05/2BDF9
+        // call 4F460 before sub_29722 / sub_2A75A, i.e. before the target scan or the 12x12
+        // paint and 4A815 confirm. Load here so a cancel has already stopped the SFX
+        // channels and loaded the sample before the paint.
+        const int rq1 = (r >= 0) ? (r / 3) : -1;
+        if (rq1 == 3 || rq1 == 10 || rq1 == 17 || rq1 == 25 || rq1 == 27)
             battle_spell_load_ssps(r);
-        battle_magic_aim_paint(ui, r);   // 4C605 -> 28540 reach (or 2A1C6's 28A97 area)
+        battle_magic_aim_paint(ui, r);   // 4C605 -> 28540 reach / 2A75A block / 2A1C6 area
         if (aim == MagicAimMode::ConfirmOnly) {
             // sub_2C36A checks sub_113DD before opening its 4A815 confirm (ASM 39022-3904C):
             // with an empty corpse list the original returns -1 without a cursor, so Soul
@@ -8004,21 +8006,16 @@ int CombatII::battle_spell_summon(int unit_index, int k, int row, int sprite, in
     // sub_29F4D entry: count = k+1; rows 4..6 (large) take the 2x2 footprint path (sub_29D88).
     const int count = k + 1;                                          // var_14 = dx+1
     const bool large = (row >= 4 && row <= 6);                        // var_10
-    // sub_29C5A (small) / sub_29D88 (large) fill the direction table and build the E8F46
-    // range grid used by the placement test below:
-    //   small: table[0] = facing, table[1] = (facing+1)%4, table[2] = (facing+3)%4
-    //          (each entry only when count exceeds its index), grid budget 0x0C;
-    //   large: the fixed table {1, 3} - the caster's facing is not used - grid budget 0x18.
-    // sub_13CBD reads that diffusion grid.  The original also writes 3E8 over the direction
-    // tiles (sub_13D02) and then rewrites the rest of the visible square to -1 (1AC08/1AC59);
-    // both only preserve the >= 0 predicate for the tiles tested here, and the port does not
-    // draw E8F46 during a summon.
+    // sub_29C5A (small) / sub_29D88 (large) build the direction table and the marked E8F46
+    // placement grid (see battle_summon_grid_paint): diffusion grid, 0x3E8 on valid
+    // placement tiles, then radius-3/6 diamond rewrite (0x3E8 -> 1, else -1). The grid is
+    // also assigned to battle_range_e8_ so the confirm shading matches the original.
     const int caster_facing = (int)units_[(size_t)unit_index].facing & 3;
     const int dirs[3] = { large ? 1 : caster_facing,
                           large ? 3 : ((caster_facing + 1) & 3),
                           large ? 3 : ((caster_facing + 3) & 3) };
-    std::vector<int> summon_grid =
-        battle_ai_build_diffusion(unit_index, large ? 0x18 : 0x0C);     // sub_14300/14032/143F3
+    std::vector<int> summon_grid = battle_summon_grid_paint(unit_index, large, count);
+    battle_range_e8_from_grid(summon_grid);
     const int grid_w = (int)map_w_;
     auto grid_read = [&](int x, int y) -> int {                        // sub_13CBD
         if (grid_w <= 0 || map_h_ == 0 || x < 0 || y < 0 || x >= grid_w || y >= (int)map_h_)
@@ -8492,27 +8489,43 @@ void CombatII::battle_spell_heal_2accb(int caster_index, int base, int p1) {
     }
 }
 
-// sub_2A500(caster, base, p1, p2): walks the units of every army hostile to the caster
-// (1201D) in the N=1..4 chains, and for those not in the F0648 list that pass the sub_28596
-// gate ([15h]&80 == 0 and [5Ch] < 7) subtracts sub_285E4 damage from [48h]. No presentation
-// or death handling here - the later sub_1ED90 settles deaths. Returns the damaged units.
+// sub_2A500(caster, base, p1, p2): loops army N=1..4 and uses sub_1201D (which xors the
+// byte_E518D inversion) to test hostility to the caster's army, then walks that army's
+// CC960 chain. Units not in the F0648 list that pass the sub_28596 gate ([15h]&80 == 0
+// and [5Ch] < 7) take sub_285E4 damage subtracted from [48h]. The caster itself is not
+// skipped (under a confusion inversion it can be hit with its own army), and there is no
+// hp > 0 test beyond active membership. No presentation or death handling here - the
+// later sub_1ED90 settles deaths. Returns the damaged units.
 std::vector<int> CombatII::battle_spell_2a500_extras(int caster_index, int base, int p1, int p2) {
     std::vector<int> extra;
     if (caster_index < 0 || (size_t)caster_index >= units_.size()) return extra;
     const int caster_army = battle_effective_army(units_[(size_t)caster_index]);
-    for (size_t i = 0; i < units_.size(); ++i) {
-        auto& o = units_[i];
-        if ((int)i == caster_index || !o.active || o.hp <= 0) continue;
-        if ((o.combat_flags_15 & 0x80) || o.code_b >= 7) continue;                 // sub_28596 gate
-        if (!battle_armies_hostile(caster_army, battle_effective_army(o))) continue;   // sub_1201D (raw army, N)
-        if (std::find(battle_target_list_.begin(), battle_target_list_.end(), (int)i) !=
-            battle_target_list_.end()) continue; // list members are handled by 28728
-        const int dmg = battle_spell_damage(units_[(size_t)caster_index], o, base, p1, p2);
-        const int new_raw = battle_hp_raw(o) - dmg;
-        const int new_hp = new_raw <= 0 ? 0 : (new_raw + 99) / 100;
-        o.hp_deficit = new_hp > 0 ? new_hp * 100 - new_raw : -new_raw;
-        o.hp = new_hp;
-        extra.push_back((int)i);
+    for (int army = 1; army <= 4; ++army) {
+        if (!battle_armies_hostile(caster_army, army, battle_hostility_inverted_)) continue; // sub_1201D
+        std::vector<int> chain;
+        for (size_t i = 0; i < units_.size(); ++i) {
+            const auto& o = units_[i];
+            if (!o.active) continue;
+            if (battle_effective_army(o) != army) continue;
+            chain.push_back((int)i);
+        }
+        std::sort(chain.begin(), chain.end(), [&](int a, int b) {
+            const uint32_t sa = units_[(size_t)a].list_seq, sb = units_[(size_t)b].list_seq;
+            return sa != sb ? sa < sb : a < b;
+        });
+        for (int i : chain) {
+            auto& o = units_[(size_t)i];
+            if (!o.active) continue;
+            if ((o.combat_flags_15 & 0x80) || o.code_b >= 7) continue;                 // sub_28596 gate
+            if (std::find(battle_target_list_.begin(), battle_target_list_.end(), i) !=
+                battle_target_list_.end()) continue; // list members are handled by 28728
+            const int dmg = battle_spell_damage(units_[(size_t)caster_index], o, base, p1, p2);
+            const int new_raw = battle_hp_raw(o) - dmg;
+            const int new_hp = new_raw <= 0 ? 0 : (new_raw + 99) / 100;
+            o.hp_deficit = new_hp > 0 ? new_hp * 100 - new_raw : -new_raw;
+            o.hp = new_hp;
+            extra.push_back(i);
+        }
     }
     return extra;
 }
@@ -8630,10 +8643,14 @@ void CombatII::battle_spell_1ed90_settle(int caster_index) {
 //     (status 1<<kind, 30, edi = k) -> 2A500 (off-list) -> 1ED90. No allied heal.
 //   kind 3: allies (armies 1 and 2 when the caster's army < 3, otherwise its own side) with
 //     [0Dh] != 2 -> 2ACCB(table[k], 50).
-//   kind 4: 12x12 hostile list -> 28728(9000, 70, -1) -> 2A500 -> 1ED90; with k >= 1 an
-//     allied heal of table[k-1].
+//   kind 4: 12x12 hostile list -> 5A267/5A566 -> 12124 -> 28728(9000, 70, -1) -> 287AF ->
+//     2A500 -> 1ED90; with k >= 1 an allied heal of table[k-1].
+//   Entry (ASM 36541-36566): paints 1 over the 12x12 block at the camera tile via 13D02
+//   with no 13F8A clear, before the manual confirm and sub_28889 announce. Kinds 0..2 end
+//   with sub_45559 (present one frame); kinds 3/4 return without it.
 void CombatII::battle_item_2a75a(int unit_index, int kind, int sub) {
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return;
+    battle_paint_2a75a_block();                                            // ASM 36541-36566
     static constexpr int kSpellBase[3] = {2000, 4000, 7000};               // dword_283FE
     const int k = (sub < 0) ? 0 : (sub > 2 ? 2 : sub);
     const int caster_army = battle_effective_army(units_[(size_t)unit_index]);
@@ -8698,9 +8715,9 @@ void CombatII::battle_item_2a75a(int unit_index, int kind, int sub) {
         // loc_2AB8E: 5A267/5A566 -> 12124 -> 28728 -> 287AF -> 2A500 -> 1ED90.
         battle_item_2a75a_fx(unit_index, 4, k, x0 + 6, y0 + 6);
         if (should_exit_) return;
+        reset_unit_pose(units_[(size_t)unit_index]);                       // sub_12124
         battle_apply_spell_hit(unit_index, 9000, 70, -1, true); // sub_28728 (deferred)
         if (should_exit_) return;
-        reset_unit_pose(units_[(size_t)unit_index]);                       // sub_12124
         battle_spell_pace_287af();                                         // sub_287AF
         if (should_exit_) return;
         battle_spell_2a500_extras(unit_index, 9000, 70, -1);               // sub_2A500
@@ -8786,6 +8803,7 @@ void CombatII::battle_item_2a75a(int unit_index, int kind, int sub) {
     // 2A500: the same damage to every off-list hostile unit, then 1ED90 settles.
     battle_spell_2a500_extras(unit_index, base, 70, kind);                  // sub_2A500
     battle_spell_1ed90_settle(unit_index);                                  // sub_1ED90
+    if (!should_exit_) present_cutscene_frame();                            // loc_2ACB9: sub_45559 (kinds 0..2)
 }
 // sub_3BDC7 (dx 8): heal / Sun Light / MP +20. Pose 8, delay 0x5A, then it fires when
 // rand(10) < (5 for class 0x25, else 3). rand(10) >= 4 gives "MP +20!" (MP += 20, clamped to
@@ -8802,12 +8820,19 @@ void CombatII::battle_item_3bdc7(int unit_index) {
             const bool auto_saved = battle_spell_auto_;
             battle_spell_auto_ = true;                   // sub_28422(1)
             const int kind = (combat_rand(10) < 5) ? 4 : 3;
-            // loc_3BE70/3BE98: sub_28883 (eax = name) only fills dword_F13AC; the on-screen
-            // announcement is sub_28889 inside sub_2A75A. (Loading sun/heal/cure.ssp via
-            // sub_4F460 is skipped because the effect sprite engine is not ported.)
+            // loc_3BE70/3BE98: the 4F460 loads for the chosen kind run before sub_28883
+            // (only dword_F13AC is filled) and sub_2A75A (whose sub_28889 announces).
+            if (kind == 4) {
+                battle_ssp_play("sun1.ssp", 0x32);       // 4F460(32h)
+                battle_ssp_play("sun2.ssp", 0x33);       // 4F460(33h)
+                battle_ssp_play("sun.ssp", 0x34);        // 4F460(34h)
+            } else {
+                battle_ssp_play("heal.ssp", 0x32);       // 4F460(32h)
+                battle_ssp_play("cure.ssp", 0x33);       // 4F460(33h)
+            }
             battle_spell_name_ = (kind == 4) ? "Sun Light!" : "Heal Wind!";   // sub_28883
             battle_item_2a75a(unit_index, kind, 0);                           // sub_2A75A(edx=0, ebx=kind)
-            // 2A75A now runs its own 4F460 + NSP driver and 287AF pace.
+            // 2A75A runs the NSP driver and 287AF pace (kinds 3/4 load SSPs in the caller).
             battle_spell_auto_ = auto_saved;             // sub_28422(0)
             if (should_exit_ || (size_t)unit_index >= units_.size()) return;
         } else {
@@ -9405,7 +9430,8 @@ void CombatII::play_unit_effect(const VmEvent& ev) {
             battle_spell_name_ = "Oh! My Lord!";                         // sub_28883(eax = "Oh! My Lord!"); the announcement is sub_28889 in 2A75A
             const int kind = combat_rand(2) != 0 ? 3 : 4;
             battle_item_2a75a(ui, kind, 0);                              // sub_2A75A(edx=0, ebx=kind)
-            // 2A75A now runs its own 4F460 + NSP driver and 287AF pace.
+            // ASM 89324-89344: this event path has no 4F460 call; the kind 3/4 SSPs are
+            // loaded only by the spell wrappers and item paths (2BC05/2BDF9/3BDC7/3C12D).
             battle_spell_auto_ = auto_saved;                             // sub_28422(0)
             break;
         }
@@ -9426,7 +9452,8 @@ void CombatII::play_unit_effect(const VmEvent& ev) {
 // radius-5 diamond by 10000 (x100); when HP exceeds max-200 (nearly full) it also casts Heal
 // Wind (sub 2), and Sun Light (sub 1) when level [2Bh] > 0x3C. It then removes the caster
 // from the field (occupancy, image slot, morale +10, queue/list removal, then the
-// morale/region/wipe triggers). The 253DC wideheal presentation is replaced by trace output.
+// morale/region/wipe triggers and a final sub_44DF3/sub_45559 frame). The 253DC wideheal
+// presentation runs in battle_fx_3c12d.
 void CombatII::battle_item_3c12d(int unit_index) {
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return;
     units_[(size_t)unit_index].anim_frame = 8;           // mov byte [eax+64h],8
@@ -9469,11 +9496,16 @@ void CombatII::battle_item_3c12d(int unit_index) {
     if (should_exit_) { battle_spell_auto_ = auto_saved; return; }
     if (di > 0) {
         battle_spell_name_ = "Heal Wind!";                                   // sub_28883(eax="Heal Wind!")
+        battle_ssp_play("heal.ssp", 0x32);                                   // 4F460("heal.ssp", 32h)
+        battle_ssp_play("cure.ssp", 0x33);                                   // 4F460("cure.ssp", 33h)
         battle_item_2a75a(unit_index, 3, 2);                                 // sub_2A75A(edx=2, ebx=3)
         if (should_exit_) { battle_spell_auto_ = auto_saved; return; }
     }
     if (di > 1) {
         battle_spell_name_ = "Sun Light!";                                   // sub_28883(eax="Sun Light!")
+        battle_ssp_play("sun1.ssp", 0x32);                                   // 4F460("sun1.ssp", 32h)
+        battle_ssp_play("sun2.ssp", 0x33);                                   // 4F460("sun2.ssp", 33h)
+        battle_ssp_play("sun.ssp", 0x34);                                    // 4F460("sun.ssp", 34h)
         battle_item_2a75a(unit_index, 4, 1);                                 // sub_2A75A(edx=1, ebx=4)
         if (should_exit_) { battle_spell_auto_ = auto_saved; return; }
     }
@@ -9495,19 +9527,19 @@ void CombatII::battle_item_3c12d(int unit_index) {
     u.active = false;                                    // sub_11EE4 + sub_1137A + sub_1134F(D6620) + 119B6
     battle_wc1_occupancy_preserve_or_close("wish to win removal");
     battle_roster_copy_113e4(u);                         // sub_113E4 (after 1137A/1134F)
-    present_cutscene_frame();
     run_morale_trigger();                                // sub_53E0F
     if (should_exit_) return;
     if (group >= 0 && battle_group_alive_count(group) == 0) run_army_wiped_trigger(group); // sub_53F94
     if (should_exit_) return;
     run_region_count_trigger();                          // sub_53C12
+    if (!should_exit_) present_cutscene_frame();         // sub_44DF3 after the triggers
 }
 
 // ==== F13B0 spell handlers (dword_F13B0[q1], q1 = g*7+d) ====
-// Target collection (28982/28A97/28B24/2AE44/2B031/4258C/42743) and the bodies
-// (28ED6/29273/2A1C6/2B1D0/2B391/2B9C8/2BA8E/2BC3B/2C00E/2C28F/2C36A/2C468/2C566) are
-// ported. SSP/NSP/camera/wait presentation is skipped as elsewhere, and the gameplay
-// (targets, damage, healing, status, summon, death) matches the original.
+// Target collection (28982/28A97/28B24/2AE44/2B031/4258C/42743), the handler bodies, and the
+// shared presentation paths (2A75A's 12x12 camera paint and kind drivers, the summon
+// confirm grids, 253DC wide-heal, 287AF pacing) are ported; any remaining per-effect
+// visual differences are documented at each handler.
 
 // Combined live-unit + sub_28596 gate for collectors that iterate units_ directly.
 // sub_28596 itself checks only [15h]&0x80, [5Ch]>=7 and duplicates (battle_spell_add_target).
@@ -9843,13 +9875,114 @@ std::vector<std::pair<int,int>> CombatII::battle_spell_wave_tiles(int unit_index
     return tiles;
 }
 
-// The area a handler writes into E8F46 before sub_4A815 (28A97's diamond, 28C8A's 9x3
-// slab, 2AF53/2AFE0's heal area, 2A1C6's diamond at the caster, or 29722's wave range).
+// sub_2A75A entry (ASM 36541-36566): writes 1 over the 12x12 block at the camera
+// tile (dword_BA83C low word = x, high word = y) via sub_13D02, without sub_13F8A.
+// Cells of the previous E8F46 grid outside the block stay as they were.
+void CombatII::battle_paint_2a75a_block() {
+    if (map_w_ == 0 || map_h_ == 0) return;
+    g2range::Range r(battle_range_env_make());
+    if (battle_range_e8_.size() == (size_t)map_w_ * (size_t)map_h_)
+        r.e8 = battle_range_e8_;
+    else
+        r.clear_grid();
+    for (int y = cam_tile_y_; y < cam_tile_y_ + 12; ++y)
+        for (int x = cam_tile_x_; x < cam_tile_x_ + 12; ++x)
+            r.grid_write(x, y, 1);                         // sub_13D02(x, y, 1)
+    battle_range_e8_ = std::move(r.e8);
+}
+
+void CombatII::battle_range_e8_from_grid(const std::vector<int>& grid) {
+    if (map_w_ == 0 || map_h_ == 0) return;
+    g2range::Range r(battle_range_env_make());
+    r.clear_grid();                                        // sub_13F8A
+    if (grid.size() == (size_t)map_w_ * (size_t)map_h_) {
+        for (size_t i = 0; i < grid.size(); ++i) r.e8[i] = (int16_t)grid[i];
+    }
+    battle_range_e8_ = std::move(r.e8);
+}
+
+// sub_29C5A (small) / sub_29D88 (large) through sub_29F4D / sub_2C36A:
+//   sub_14300(budget 0x0C/0x18) -> sub_14032 -> sub_143F3 diffusion grid,
+//   0x3E8 on the valid placement tiles (sub_13CBD >= 0) via sub_13D02,
+//   then sub_1AC08/sub_1AC59 diamond radius 3/6 rewrites 0x3E8 -> 1 and all
+//   other diamond tiles -> -1 (cells outside the diamond keep the diffusion value).
+std::vector<int> CombatII::battle_summon_grid_paint(int unit_index, bool large, int count) {
+    std::vector<int> grid;
+    if (unit_index < 0 || (size_t)unit_index >= units_.size()) return grid;
+    if (map_w_ == 0 || map_h_ == 0) return grid;
+    const auto& caster = units_[(size_t)unit_index];
+    grid = battle_ai_build_diffusion(unit_index, large ? 0x18 : 0x0C); // sub_14300/14032/143F3
+    if (grid.size() != (size_t)map_w_ * (size_t)map_h_) return grid;
+    auto step_tile = [](int& x, int& y, int dir) {              // sub_49ABC
+        switch (dir & 3) {
+            case 0: ++y; break;                                // south
+            case 1: --x; break;                                // west
+            case 2: --y; break;                                // north
+            default: ++x; break;                               // east
+        }
+    };
+    const int ux = (int)(int8_t)caster.x, uy = (int)(int8_t)caster.y;
+    if (!large) {
+        const int facing = (int)caster.facing & 3;
+        const int dirs[3] = { facing, (facing + 1) & 3, (facing + 3) & 3 };
+        const int n = count < 1 ? 1 : (count > 3 ? 3 : count);
+        for (int i = 0; i < n; ++i) {                          // 29CC5..29D1A
+            int tx = ux, ty = uy;
+            step_tile(tx, ty, dirs[i]);
+            if (battle_ai_wc5_diff_read(grid, tx, ty) >= 0)    // sub_13CBD
+                battle_ai_wc5_diff_write(grid, tx, ty, 0x3E8); // sub_13D02
+        }
+    } else {
+        static constexpr int kDirs[2] = { 1, 3 };              // sub_29D88 table {1, 3}
+        const int n = (count >= 3) ? 2 : 1;                    // `cmp count,3; jl` exits after di=0
+        for (int di = 0; di < n; ++di) {                       // loc_29DBD..loc_29E77
+            int x1 = ux, y1 = uy;
+            step_tile(x1, y1, kDirs[di]);
+            if (battle_ai_wc5_diff_read(grid, x1, y1) < 0) continue;
+            int x2 = x1, y2 = y1;
+            step_tile(x2, y2, kDirs[di]);
+            if (battle_ai_wc5_diff_read(grid, x2, y2) < 0) continue;
+            battle_ai_wc5_diff_write(grid, x1, y1, 0x3E8);
+            battle_ai_wc5_diff_write(grid, x2, y2, 0x3E8);
+        }
+    }
+    g2range::Range r(battle_range_env_make());
+    r.dia_init(ux, uy, large ? 6 : 3);                         // sub_1AC08
+    int rx = 0, ry = 0;
+    for (int guard = 0; guard < 0x10000 && r.dia_next(rx, ry); ++guard) { // sub_1AC59
+        const int v = (battle_ai_wc5_diff_read(grid, rx, ry) == 0x3E8) ? 1 : -1;
+        battle_ai_wc5_diff_write(grid, rx, ry, v);             // sub_13D02
+    }
+    return grid;
+}
+
+// The area a handler writes into E8F46 before sub_4A815: 2A75A's 12x12 camera block,
+// 29C5A/29D88's summon placement grid, 28A97's diamond, 28C8A's 9x3 slab,
+// 2AF53/2AFE0's heal area, 2A1C6's diamond at the caster, or 29722's wave range.
 void CombatII::battle_spell_paint_area(int unit_index, int r_code, int cx, int cy) {
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return;
     if (r_code < 0 || map_w_ == 0 || map_h_ == 0) return;
     const auto& u = units_[(size_t)unit_index];
     const int q1 = r_code / 3, k = r_code % 3;
+    if (q1 == 6 || q1 == 13 || q1 == 20 || q1 == 25 || q1 == 27) {
+        // sub_2A75A entry: 12x12 camera block, no 13F8A clear.
+        battle_paint_2a75a_block();
+        return;
+    }
+    if (q1 == 4 || q1 == 11 || q1 == 18 || q1 == 45 ||
+        (q1 >= 35 && q1 <= 41)) {
+        // sub_29C5A (small) / sub_29D88 (large) via sub_29F4D / sub_2C36A.
+        bool large = false;
+        if (q1 >= 35 && q1 <= 41) {
+            const int row = q1 - 35;
+            large = (row >= 4 && row <= 6);
+        }
+        int count = k + 1;
+        if (count < 1) count = 1;
+        if (count > 3) count = 3;
+        battle_range_e8_from_grid(battle_summon_grid_paint(unit_index, large, count));
+        return;
+    }
     const int base = battle_lookup_184a4(u.combat_type_5b, 0x36);
     const g2range::Env env = battle_range_env_make();
     g2range::Range r(env);
@@ -9894,7 +10027,8 @@ void CombatII::battle_spell_paint_area(int unit_index, int r_code, int cx, int c
 }
 
 // Paint what the handler puts on screen while its cursor/confirm is up: the 28540 reach for
-// the 4A483 handlers, or 2A1C6's area for the 4A815-only spells.
+// the 4A483 handlers, or the 2A75A camera block / summon grid / 2A1C6 area for the
+// 4A815-only spells.
 void CombatII::battle_magic_aim_paint(int unit_index, int r_code) {
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return;
     const int add = battle_magic_aim_range_add(r_code);
@@ -10503,36 +10637,14 @@ int CombatII::battle_spell_2c36a(int unit_index, int k) {
     }
     const int count = std::min(std::max(k + 1, 1), 3);           // 29C5A count = edx+1
     const int facing = (int)units_[(size_t)unit_index].facing & 3;
-    const int ux0 = (int)(int8_t)units_[(size_t)unit_index].x;
-    const int uy0 = (int)(int8_t)units_[(size_t)unit_index].y;
-    // sub_29C5A (ASM 35546-35623): writes dirs[0..count-1] only, marks those valid direction
-    // tiles in E8F46 with 0x3E8, then scans the radius-3 diamond (sub_1AC08/sub_1AC59) and
-    // converts 0x3E8 -> 1 and every other cell -> -1. Because all non-selected adjacent tiles
-    // become -1 in E8F46, sub_2C36A's 3-iteration loop only raises at most `count` corpses.
+    // sub_29C5A (ASM 35546-35623): build the marked E8F46 placement grid (see
+    // battle_summon_grid_paint): 0x3E8 on the valid direction tiles, then the radius-3
+    // diamond rewrites 0x3E8 -> 1 and all other diamond tiles -> -1. sub_2C36A's
+    // 3-iteration loop therefore only raises at most `count` corpses. The grid is also
+    // assigned to battle_range_e8_ (the manual confirm shows the same marked grid).
     int dirs[3] = {facing, (facing + 1) & 3, (facing + 3) & 3};  // 29C5A var_C[0..2]
-    // sub_29C5A: sub_14300(0x0C) -> sub_14032 -> sub_143F3 diffusion (budget 12).
-    std::vector<int> grid = battle_ai_build_diffusion(unit_index, 0x0C);
-    for (int i = 0; i < count; ++i) {
-        int tx = ux0, ty = uy0;
-        switch (dirs[i]) {                                       // sub_49ABC
-            case 0: ++ty; break;
-            case 1: --tx; break;
-            case 2: --ty; break;
-            default: ++tx; break;
-        }
-        if (battle_ai_wc5_diff_read(grid, tx, ty) >= 0)
-            battle_ai_wc5_diff_write(grid, tx, ty, 0x3E8);
-    }
-    {
-        const g2range::Env env = battle_range_env_make();
-        g2range::Range rg(env);
-        rg.dia_init(ux0, uy0, 3);                                // sub_1AC08(cx, cy, 3)
-        int rx = 0, ry = 0;
-        for (int guard = 0; guard < 0x10000 && rg.dia_next(rx, ry); ++guard) {
-            const int v = (battle_ai_wc5_diff_read(grid, rx, ry) == 0x3E8) ? 1 : -1;
-            battle_ai_wc5_diff_write(grid, rx, ry, v);
-        }
-    }
+    std::vector<int> grid = battle_summon_grid_paint(unit_index, false, count);
+    battle_range_e8_from_grid(grid);
     battle_spell_announce(unit_index, battle_spell_name_);
     if (should_exit_) return 0;
     battle_remove_old_summons(unit_index);                       // sub_29EE4
@@ -11207,16 +11319,15 @@ bool CombatII::battle_fx_blast_203cc(int unit_index, int tx, int ty) {
 //   A driver that returns 0 (missing file and so on) makes the caller fall back to the
 //   shared player.
 //
-// sub_2A75A's kind branch (off_2A746) runs 4F460 + the driver inside the routine itself.
-// The port separates gameplay handlers from presentation, so this function runs those
-// five arms instead:
+// sub_2A75A's kind branch (off_2A746) dispatch:
 //   kind 0 Meteor      : k<=1 -> 21E16(meteo)   / k==2 -> 570A1(promi)
 //   kind 1 Star Tearer : k<=1 -> 23074(i-star)  / k==2 -> 58619(moon)
 //   kind 2 Mega Thunder: 58C87 / 58E95 / 592B0
 //   kind 3 Heal Wind   : 25DFE(k)
 //   kind 4 Sun Light   : k==0 -> 5A267(sunl)    / else -> 5A566(sunl2)
-// This function also plays the SSP at the original 4F460 spot (battle_magic_fx skips the
-// SSP for these codes).
+// Kinds 0..2 run their 4F460 loads here, inside sub_2A75A's kind branch. The kind 3/4
+// loads are in the wrappers/items (2BC05, 2BDF9, 3BDC7, 3C12D) before sub_2A75A.
+// battle_magic_fx skips the SSP for these codes.
 bool CombatII::battle_item_2a75a_fx(int unit_index, int kind, int k, int tx, int ty) {
     const int lv = (k < 0) ? 0 : (k > 2 ? 2 : k);
     // sub_2A75A loc_2AAFA/2AB1A/2AB44 load ebx = [unit+0Bh] sar 18h (the caster army) for all
@@ -11257,13 +11368,8 @@ bool CombatII::battle_item_2a75a_fx(int unit_index, int kind, int k, int tx, int
             battle_ssp_play("thunder1.ssp", 0x34);                      // 4F460(34h)
             return battle_fx_592b0(unit_index, tx, ty, caster_army) != 0; // sub_592B0
         case 3:
-            battle_ssp_play("heal.ssp", 0x32);                          // 2BC05: 4F460(32h)
-            battle_ssp_play("cure.ssp", 0x33);                          // 2BC05: 4F460(33h)
             return battle_fx_25dfe(unit_index, lv) != 0;                // sub_25DFE
         case 4:
-            battle_ssp_play("sun1.ssp", 0x32);                          // 2BDF9: 4F460(32h)
-            battle_ssp_play("sun2.ssp", 0x33);                          // 2BDF9: 4F460(33h)
-            battle_ssp_play("sun.ssp", 0x34);                           // 2BDF9: 4F460(34h)
             if (lv == 0) return battle_fx_5a267(unit_index, tx, ty, lv) != 0;  // sub_5A267
             return battle_fx_5a566(unit_index, tx, ty, lv) != 0;               // sub_5A566
         default: return false;
@@ -11455,10 +11561,11 @@ void CombatII::battle_spell_2c8a4(int effect) {
 void CombatII::battle_magic_fx(int r_code, int unit_index, int tx, int ty) {
     if (r_code < 0 || r_code >= 147) return;
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return;
-    // For the sub_2A75A family (kind 0..4, the original calls 4F460 inside the routine)
-    // the driver plays the SSP too.
+    // For the sub_2A75A kinds 0..2 (the original calls 4F460 inside those kind branches)
+    // the driver plays the SSP too. Kind 3/4 are loaded by their wrappers/callers before
+    // sub_2A75A (2BC05/2BDF9/3BDC7/3C12D), and every other handler loads before its driver.
     const int q0 = r_code / 3;
-    const bool ssp_in_driver = (q0 == 6 || q0 == 13 || q0 == 20 || q0 == 25 || q0 == 27);
+    const bool ssp_in_driver = (q0 == 6 || q0 == 13 || q0 == 20);
     if (!ssp_in_driver) battle_spell_load_ssps(r_code);  // sub_4F460
     // Only the hit handlers (28ED6/29514/29722/2A1C6/2A75A/2C00E/2C28F/2C566) call 287AF.
     const int q1 = r_code / 3, k = r_code % 3;
@@ -11889,6 +11996,10 @@ int CombatII::battle_cast_magic(int unit_index, int r_code, int tx, int ty) {
     }
     battle_spell_name_ = kSpellNames[r_code];   // sub_28883: dword_F13AC = off_7423C[R]
     if (battle_trace_) fprintf(stderr, "COMBAT: magic cast unit=%d R=%d %s\n", u.id, r_code, kSpellNames[r_code]);
+    // Wrappers 2BC05 (Heal Wind) and 2BDF9 (Sun Light) load their SSPs before the
+    // sub_2A75A call. Manual casts load in begin_magic_aim; an AI cast reaches the
+    // handler directly, so load the kind 3/4 SSPs here for the AI path.
+    if (ai && (q1 == 25 || q1 == 27)) battle_spell_load_ssps(r_code);
     int rc = 4;
     // Effect target coordinates (the handler's tile once chosen, otherwise the click = -1)
     const int fx_tx = tx, fx_ty = ty;

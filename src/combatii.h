@@ -2390,9 +2390,10 @@ private:
     void battle_spell_status_29437(int caster_index, int status, int chance, int edi); // sub_29437 (walks F0648)
     void battle_heal_462a7(int unit_index, int amount_raw);                          // sub_462A7
     void battle_spell_heal_2accb(int caster_index, int base, int p1); // sub_2ACCB (walks F0648)
-    void battle_item_2a75a(int unit_index, int kind, int sub);                       // sub_2A75A kind 3/4
-    // sub_2A75A off_2A746 dispatch: per kind, a 4F460 (SSP) plus NSP driver (Meteor, Star Tearer,
-    // Mega Thunder, Heal Wind, Sun Light). Shared by battle_fx_driver and the 3BDC7 item path.
+    void battle_item_2a75a(int unit_index, int kind, int sub);                       // sub_2A75A (all kinds)
+    // sub_2A75A off_2A746 dispatch: per-kind NSP driver (Meteor, Star Tearer,
+    // Mega Thunder, Heal Wind, Sun Light). Kinds 0..2 load their 4F460 SSPs here;
+    // kinds 3/4 SSPs are loaded by the wrappers/items before sub_2A75A.
     bool battle_item_2a75a_fx(int unit_index, int kind, int k, int tx, int ty);
     std::vector<int> battle_spell_2a500_extras(int caster_index, int base, int p1, int p2); // sub_2A500
     void battle_spell_1ed45_targets(int caster_index); // sub_1ED45 loop over F0648
@@ -2491,7 +2492,14 @@ private:
     int  battle_magic_aim_range_add(int r_code) const;                 // sub_28465's ecx per handler
     bool battle_magic_aim_marks_self(int r_code) const;                // 28982 push 0 / 2AE44 / 2B031
     void battle_magic_aim_paint(int unit_index, int r_code);            // 28540 reach / 28A97 area
-    void battle_spell_paint_area(int unit_index, int r_code, int cx, int cy); // 28A97/28C8A/2AF53
+    void battle_spell_paint_area(int unit_index, int r_code, int cx, int cy); // 2A75A/29C5A/29D88/28A97/28C8A/2AF53
+    // sub_2A75A entry (ASM 36541-36566): write 1 into the 12x12 block at the camera
+    // tile via 13D02 without 13F8A; old E8F46 cells outside the block stay.
+    void battle_paint_2a75a_block();
+    void battle_range_e8_from_grid(const std::vector<int>& grid);
+    // sub_29C5A (small) / sub_29D88 (large): build the marked summon E8F46 grid
+    // (14300 diffusion, 3E8 placement tiles, radius-3/6 diamond 3E8 -> 1 / else -1).
+    std::vector<int> battle_summon_grid_paint(int unit_index, bool large, int count);
     // sub_29722 range tiles: 1A146 front tile (k!=2), loc_3C98B offset (k!=0), then
     // 1A452/1A552 rect (k=0/2) or 1AF22/1B00D cone (k=1). Shared by target collection,
     // E8F46 paint (W1/W2/W3) and the sub_41E41 AI collector.
