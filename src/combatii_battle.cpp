@@ -3666,27 +3666,12 @@ void CombatII::play_unit_death(int unit_index, int killer_index) {
             if (should_exit_) return;
             run_region_count_trigger();                         // sub_53C12
             if (should_exit_) return;
-            // sub_29EE4: remove the dead unit's summons ([+12h] == id+0Ah) from the same army list.
-            // The original also runs the camera/death animation (sub_463FB) for each summon.
-            const uint8_t tag = (uint8_t)((unsigned)units_[(size_t)unit_index].id + 10u);
-            const int dead_army = battle_effective_army(units_[(size_t)unit_index]);
-            std::vector<int> summons;
-            for (size_t i = 0; i < units_.size(); ++i) {
-                if ((int)i == unit_index) continue;
-                const auto& o = units_[i];
-                if (o.active && o.item_use_12 == tag && battle_effective_army(o) == dead_army)
-                    summons.push_back((int)i);
-            }
-            for (int si : summons) {
-                if (si < 0 || (size_t)si >= units_.size()) continue;
-                battle_remove_from_ready_queue(si);             // sub_197AD
-                for (auto& o : units_)
-                    if (o.ai_target_unit == si) o.ai_target_unit = -1; // sub_1DAEE
-                if (!units_[(size_t)si].active) continue;
-                camera_center_on(units_[(size_t)si].x, units_[(size_t)si].y); // sub_1124A
-                play_unit_death_anim(si);                       // sub_463FB
-                if (should_exit_) return;
-            }
+            // sub_29EE4: remove the dead unit's summons ([+12h] == id+0Ah) from the same army list
+            // (1124A camera -> 197AD queue -> 463FB death anim -> 119B6 slot -> 1DAEE refs ->
+            // 113CC list removal). The original runs it after the morale/region triggers and
+            // before the army-wiped check.
+            battle_remove_old_summons(unit_index);
+            if (should_exit_) return;
         }
     }
     if (!is_summon && group >= 0 && battle_group_alive_count(group) == 0) // cmp dword_CC968[(army-1)*8],0
@@ -3932,7 +3917,8 @@ void CombatII::battle_fx_468BC(int unit_index) {
 // Presentation only: inside sub_1DB1D(0, U), class 0 uses sub_463FB (16-frame rotation plus
 // 30 frames of sprite-pixel debris), classes 0x86..0x91 use sub_46B2C and other large units
 // use sub_46A11. Tile occupancy release (sub_11EE4), army-list removal and the morale
-// (dword_F0BA0) adjustment are covered by removing the unit.
+// (dword_F0BA0) adjustment are covered by removing the unit. sub_29EE4 always calls
+// sub_463FB directly, even for large sprites (play_unit_death_463fb).
 void CombatII::play_unit_death_anim(int unit_index) {
     if (unit_index < 0 || unit_index >= (int)units_.size()) return;
     auto& U = units_[(size_t)unit_index];
@@ -3999,7 +3985,15 @@ void CombatII::play_unit_death_anim(int unit_index) {
         present_cutscene_frame();                           // sub_45559
         return;
     }
-    // ---- sub_463FB ----
+    play_unit_death_463fb(unit_index);
+}
+
+// sub_463FB only: sub_1DB1D uses it when the sprite type is below 0x12C, and sub_29EE4 calls
+// it unconditionally for each old summon. It does not touch HP; the removal caller does.
+void CombatII::play_unit_death_463fb(int unit_index) {
+    if (unit_index < 0 || unit_index >= (int)units_.size()) return;
+    auto& U = units_[(size_t)unit_index];
+    if (!U.active) return;
     // sub_10194 decodes dword_D66B1[slot*572], the unit slot's facing-0/pose-0 sprite, so a
     // recoloured slot feeds LUT page 2 colours into unk_F8A88 as well.
     const NC2Frame* f0 = nc2_frame_for_slot(U.sprite_type, 0, 0, U.slot_hint);
@@ -7537,14 +7531,18 @@ void CombatII::battle_apply_1ebfe(int attacker_index, int target_index, int hit_
 }
 
 // ---- summon (sub_29F4D / sub_299DA / sub_29EE4) ----
-// Used by dword_F13B0 rows 0..2 d4 and row 5. Arguments: eax = caster, edx = k (low level),
-// ebx = template row (0..9), stack = monster sprite ([61h]). sub_29F4D picks an empty tile
-// with 29C5A/29D88 (the presentation and facing table are skipped), removes summons holding
-// the same [12h] = caster id+10 through sub_29EE4, then creates them with sub_299DA.
-// sub_299DA copies the dword_28359 template (15 bytes x 10 rows) and fills [0Fh]=0xFF,
-// [12h]=caster id+10, [0Eh]=caster army, [61h]=stack argument, [64h]=0, [63h]=caster facing,
-// [48h]=[4Ch], [50h]=[52h]; the stats come from the row (the port reads [0]=str, [1]=mag,
-// [2]=[42h] low, [3]=[43h], [4]=max HP/1000, [5]=max MP/10 - the byte offsets of 299DA).
+// Used by dword_F13B0 rows 0..2 d4 and row 5. Arguments (29F4D): eax = caster, edx = k (low
+// level), ebx = combat class (from the wrapper, e.g. 5Ah), ecx = template row (0..0Ah),
+// stack = monster sprite ([61h]). sub_29F4D picks an empty tile with 29C5A/29D88 (which also
+// build the direction table it uses for placement), removes summons holding the same
+// [12h] = caster id+10 through sub_29EE4, then creates them with sub_299DA.
+// sub_299DA copies the caster's 0x88 record and the dword_28359 template (41 dwords + 1 byte =
+// 165 bytes = 11 rows x 15 bytes; the row 0x0A byte at +14 is never read and is 0 in the EXE,
+// so kSummonTemplate[41] carrying the first 164 bytes is equivalent). It sets [0Dh]=1
+// (row 0x0A -> 2), keeps the copied caster [0Fh], writes [12h]=caster id+10, [0Eh]=caster
+// army, [61h]=stack sprite, [64h]=0, [63h]=[64h]=0, [48h]=[4Ch], [50h]=[52h]; the stats come
+// from the row ([0]=str, [1]=mag, [2]=[42h] low, [3]=[43h], [4]=max HP/1000 raw,
+// [5]=max MP/10, [6..11]->[2Eh..33h] - the byte offsets of 299DA).
 // The summon count is low level + 1 (1..3).
 namespace {
 // Reads dword_28359 as 15-byte rows (sub_299DA: `mov eax,[esp+0C6h]; sar 16; imul 0Fh`).
@@ -7984,18 +7982,45 @@ void CombatII::battle_battle_cleanup_4ec51() {
     battle_target_list_.clear();
 }
 
-// sub_29EE4: drops existing summons with [12h] == id+10 (army list, occupancy, queue).
+// sub_29EE4: drops existing summons with [12h] == id+10 from the same army list.
+// Per matching entry the original runs: 1124A camera -> 197AD ready queue -> 463FB death
+// animation -> 119B6([+60h]) image slot -> 1DAEE clear [+73h] references -> 113CC list removal.
+// Only sub_463FB is used here (no 46A11/46B2C large-sprite dispatch).
 void CombatII::battle_remove_old_summons(int unit_index) {
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return;
     const int caster_army = battle_effective_army(units_[(size_t)unit_index]);
-    const uint8_t tag = (uint8_t)((unsigned)units_[(size_t)unit_index].id + 10u);
-    for (auto& o : units_) {
-        if (!o.active || o.item_use_12 != tag) continue;
+    // Callers pass caster id+10 as a 16-bit value (29F4D/2C36A/1DB1D: mov al,[id]; add eax,0Ah),
+    // so keep the full value instead of truncating it to a byte.
+    const int tag = (int)units_[(size_t)unit_index].id + 10;
+    std::vector<int> summons;
+    for (size_t i = 0; i < units_.size(); ++i) {
+        const auto& o = units_[i];
+        if (!o.active || (int)o.item_use_12 != tag) continue;
         if (battle_effective_army(o) != caster_army) continue; // sub_29EE4 walks dword_CC968[army*8]
-        // sub_29EE4 -> 1124A -> 197AD -> 463FB -> sub_119B6([+60h]) -> 1DAEE -> 113CC.
-        battle_image_slot_release(o.slot_hint);
-        o.hp = 0;
-        o.active = false;
+        summons.push_back((int)i);
+    }
+    // sub_29EE4 walks the CC968 chain head to tail; list_seq is the port's chain order.
+    std::sort(summons.begin(), summons.end(), [&](int a, int b) {
+        const auto& ua = units_[(size_t)a];
+        const auto& ub = units_[(size_t)b];
+        if (ua.list_seq != ub.list_seq) return ua.list_seq < ub.list_seq;
+        return a < b;
+    });
+    for (int si : summons) {
+        if (si < 0 || (size_t)si >= units_.size()) continue;
+        if (!units_[(size_t)si].active) continue;
+        const int sx = units_[(size_t)si].x;
+        const int sy = units_[(size_t)si].y;
+        camera_center_on(sx, sy);                         // sub_1124A
+        battle_remove_from_ready_queue(si);               // sub_197AD
+        play_unit_death_463fb(si);                        // sub_463FB (before the slot release)
+        if (should_exit_) break;
+        battle_image_slot_release(units_[(size_t)si].slot_hint); // sub_119B6([+60h])
+        for (auto& other : units_)
+            if (other.ai_target_unit == si) other.ai_target_unit = -1; // sub_1DAEE
+        units_[(size_t)si].hp = 0;
+        units_[(size_t)si].hp_deficit = 0;
+        units_[(size_t)si].active = false;                // sub_113CC
     }
     battle_wc1_occupancy_preserve_or_close("summon replaced");
 }
@@ -8036,6 +8061,7 @@ int CombatII::battle_spell_summon(int unit_index, int k, int row, int sprite, in
     battle_spell_announce(unit_index, (battle_spell_name_ && *battle_spell_name_) ? battle_spell_name_ : "Summon");
     if (should_exit_) return 0;
     battle_remove_old_summons(unit_index);
+    if (should_exit_) return 0;
     const bool summon_nsp = battle_nsp_load("recall.nsp");             // sub_1FEA4
     // ASM 35842..35855: the two 4F460 loads are unconditional (the 1FEA4 return is ignored).
     battle_ssp_play("regen.ssp", 0x32);                                // sub_4F460(32h)
@@ -8087,8 +8113,7 @@ int CombatII::battle_spell_summon(int unit_index, int k, int row, int sprite, in
         nu.flying = (row == 6);
         nu.anim_frame = 0;                                            // [64h]=0
         nu.facing = 0;                                                // [63h] = [64h]
-        nu.hit_seq_2c = 0;                                            // [67h] = [77h]
-        nu.hit_seq_2d = 0;
+        nu.attacking = false;                                         // [6Bh]=0 ([67h] dword zeroed too; not modelled, pack writes 0)
         nu.ai_field_81 = 0;                                           // [81h]=0
         nu.ai_field_7f = 0;                                           // [7Fh] = [81h]
         nu.ai_mode = (int8_t)0xFF;                                    // [82h]=0FFh
@@ -8098,12 +8123,12 @@ int CombatII::battle_spell_summon(int unit_index, int k, int row, int sprite, in
         nu.ai_decision_state = 0;                                     // [6Ch]
         nu.ai_watch_sel = (uint8_t)0xFF;                              // [71h]=0FFh
         nu.ai_home_x = 0xFF;                                          // [6Fh] = [71h]
-        nu.ai_home_y = 0xFF;
+        // [70h] is not written by 299DA: it keeps the copied caster value (ai_home_y).
         nu.ai_target_unit = -1;                                       // [73h]=0
         nu.battle_gauge = 0;                                          // [56h]=0
         nu.combat_acc57 = 0;                                          // [57h]=0
-        // 15-byte template row: [0]=[40h] [1]=[41h] [2]=[42h] [3]=[43h] [4]=HP/100
-        //   [5]=MP/10 [6..11] -> [2Eh..33h] (spell charges)
+        // 15-byte template row: [0]=[40h] [1]=[41h] [2]=[42h] [3]=[43h]
+        //   [4]=max HP*10 (raw [4Ch]=tmpl[4]*1000) [5]=MP/10 [6..11] -> [2Eh..33h] (spell charges)
         nu.combat_str_40 = (uint8_t)summon_tbyte(row, 0);
         nu.combat_mag41 = (uint8_t)summon_tbyte(row, 1);
         nu.combat_value_42 = (int16_t)summon_tbyte(row, 2);
@@ -8131,7 +8156,10 @@ int CombatII::battle_spell_summon(int unit_index, int k, int row, int sprite, in
         // sub_11E04 registers the occupancy only after 21944, so the new unit must stay out of
         // the grid-derived render set while the camera moves onto its tile.
         nu.fx_sprite_hidden = true;
-        reset_unit_pose(nu);
+        // sub_299DA never calls sub_12124: [64h]=0 above is the pose the summoned unit first
+        // appears with. [65h]/[66h] (walk_off_x/y) stay as copied from the caster's record;
+        // only the port-only knock offsets are cleared.
+        nu.knock_dx = nu.knock_dy = 0;
         nu.list_seq = battle_next_list_seq();                          // [7Bh]
         units_.push_back(nu);
         battle_wc1_occupancy_preserve_or_close("summon");

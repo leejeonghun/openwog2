@@ -2024,6 +2024,7 @@ private:
     void battle_apply_death_morale(const CombatUnitPlacement& dead); // sub_1DB1D loc_1DC0D
     void play_unit_death(int unit_index, int killer_index = -1);     // full sub_1DB1D sequence
     void play_unit_death_anim(int unit_index);                        // sub_463FB / sub_46A11 / sub_46B2C
+    void play_unit_death_463fb(int unit_index);                       // sub_463FB only (also called from sub_29EE4)
     void play_unit_death_46b2c(int unit_index);                       // sub_46B2C (large classes 0x86..0x91)
     void put_pixel(int x, int y, uint8_t col);
 
