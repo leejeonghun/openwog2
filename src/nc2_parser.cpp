@@ -28,6 +28,8 @@ bool decode_strip(const uint8_t* data, size_t size, NC2Frame& fr) {
     const size_t total = (size_t)fr.w * (size_t)fr.h;
     const uint16_t runs = (uint16_t)(data[0] | (data[1] << 8));
     fr.pixels.assign(total, 0xFF);
+    fr.spans.clear();
+    fr.payload.clear();
     size_t p = 2, out = 0;
     int cursor = 0;
     for (uint16_t r = 0; r < runs; r++) {
@@ -38,6 +40,8 @@ bool decode_strip(const uint8_t* data, size_t size, NC2Frame& fr) {
         p += 4;
         const size_t len = (size_t)n_dw * 4 + (size_t)n_tail;
         if (p + len > size) return false;
+        fr.spans.push_back(NC2Span{(uint8_t)n_dw, (uint8_t)n_tail});
+        fr.payload.insert(fr.payload.end(), data + p, data + p + len);
         cursor += delta;
         int fill = delta;
         if (cursor >= kWrap) {

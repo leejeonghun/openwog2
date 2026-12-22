@@ -292,7 +292,9 @@ const NC2Frame* CombatII::nc2_frame_for_slot(int type_code, int dir, int pose, i
     if (it == battle_recolored_frames_.end()) {
         NC2Frame copy = *base;
         for (uint8_t& px : copy.pixels)
-            if (px != 0xFF) px = battle_lut2_[px];             // sub_100F2
+            if (px != 0xFF) px = battle_lut2_[px];             // sub_100F2 (fill kept transparent)
+        for (uint8_t& px : copy.payload)
+            px = battle_lut2_[px];                             // sub_100F2 remaps every span byte
         it = battle_recolored_frames_.emplace(key, std::move(copy)).first;
     }
     return &it->second;

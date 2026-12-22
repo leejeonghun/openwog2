@@ -3780,7 +3780,8 @@ void CombatII::play_unit_death_46b2c(int unit_index) {
 void CombatII::battle_fx_46a11(int unit_index) {
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return;
     auto& U = units_[(size_t)unit_index];
-    const NC2Frame* f0 = nc2_frame_for(U.sprite_type, U.facing & 3, 0);
+    // D66A8 entry uses the unit's image slot (recoloured copy) and its facing, pose 0.
+    const NC2Frame* f0 = nc2_frame_for_slot(U.sprite_type, U.facing & 3, 0, U.slot_hint);
     if (!f0 || f0->pixels.empty()) return;
     const int strip_w = f0->w, strip_h = f0->h;
     const long total = (long)strip_w * (long)strip_h;
@@ -3818,7 +3819,8 @@ void CombatII::battle_fx_46a11(int unit_index) {
 void CombatII::battle_fx_46710(int unit_index) {
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return;
     auto& U = units_[(size_t)unit_index];
-    const NC2Frame* f0 = nc2_frame_for(U.sprite_type, U.facing & 3, 0);
+    // D66A8 entry uses the unit's image slot (recoloured copy) and its facing, pose 0.
+    const NC2Frame* f0 = nc2_frame_for_slot(U.sprite_type, U.facing & 3, 0, U.slot_hint);
     if (!f0 || f0->pixels.empty()) return;
     const int w = f0->w, h = f0->h;
     const long total = (long)w * (long)h;
@@ -3882,7 +3884,8 @@ void CombatII::battle_fx_46710(int unit_index) {
 void CombatII::battle_fx_468BC(int unit_index) {
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return;
     auto& U = units_[(size_t)unit_index];
-    const NC2Frame* f0 = nc2_frame_for(U.sprite_type, U.facing & 3, 0);
+    // D66A8 entry uses the unit's image slot (recoloured copy) and its facing, pose 0.
+    const NC2Frame* f0 = nc2_frame_for_slot(U.sprite_type, U.facing & 3, 0, U.slot_hint);
     if (!f0 || f0->pixels.empty()) return;
     const int W = f0->w, H = f0->h;
     if (W <= 0 || H <= 0) return;
@@ -3896,17 +3899,20 @@ void CombatII::battle_fx_468BC(int unit_index) {
     U.active = false;                                    // sub_11EE4
     const int W1 = W - (W & 1) + 1;                      // idiv 2; sub remainder; inc
     game_timer_set(9);                                   // sub_1033B(9)
-    int scale = 1;                                       // [esp+10h]
+    int scale = 1;                                       // [esp+10h] word
     int si = 1;
-    int di = 1;
-    int y = sy;                                          // [esp+8]
+    uint32_t di = 1;                                     // edi; only di (low 16 bits) is subtracted
+    int16_t y16 = (int16_t)sy;                           // [esp+8] is a word (var_C), 16-bit wrap
     const int limit = W1 + 4;                            // [esp]
     while (si < limit && !should_exit_) {
         battle_fx_world();                               // sub_454B3
         if (si < W1) scale += 2;
-        if (si > 4) { y -= di; di += di; }
-        if (y > -0x64)                                   // cmp ebp,-64h; jle skip
-            blit_scale_shrink(sx + scale / 2, y, strip.data(), scale, 1); // sub_5F611
+        if (si > 4) {                                    // sub [esp+8], di / add edi, edi
+            y16 = (int16_t)((uint16_t)y16 - (uint16_t)di);
+            di += di;
+        }
+        if (y16 > -0x64)                                 // cmp ebp,-64h; jle skip (signed word)
+            blit_scale_shrink(sx + scale / 2, y16, strip.data(), scale, 1); // sub_5F611
         video_.present();                                // sub_5E9E8
         wait_game_tick();                                // sub_499E4
         si += 2;
@@ -3997,38 +4003,51 @@ void CombatII::play_unit_death_463fb(int unit_index) {
     // sub_10194 decodes dword_D66B1[slot*572], the unit slot's facing-0/pose-0 sprite, so a
     // recoloured slot feeds LUT page 2 colours into unk_F8A88 as well.
     const NC2Frame* f0 = nc2_frame_for_slot(U.sprite_type, 0, 0, U.slot_hint);
-    // sub_10194(unk_F8A88, dword_D66B1[slot*572] = the facing-0/pose-0 sprite) decodes the RLE,
-    // counts the PIXELS and stores each decoded pixel value in order in unk_F8A88. When the total
-    // would pass 0x100 it rewinds that run and stops (hence the 255 cap). The returned di is the
-    // particle count, and particle i's colour is unk_F8A88[i] (loc_465CD: `mov al,
-    // unk_F8A88[ecx]`).
+    // sub_10194(unk_F8A88, dword_D66B1[slot*572] = the facing-0/pose-0 sprite) walks the span
+    // headers and copies the span payload bytes into unk_F8A88 in stream order. The running count
+    // dx (word) is checked after each run (4*n_dword via repe movsd, then n_tail via repe movsb):
+    // when a run would reach 0x100 it is dropped and the copy ends, so the count stops at a span
+    // boundary (<= 255) instead of always filling 255 pixels. The returned di is the particle
+    // count, and particle i's colour is unk_F8A88[i] (loc_465CD: `mov al, unk_F8A88[ecx]`).
     // The `cmp ax,100h / jg loc_46708` particle-skip branch is unreachable because of that clamp.
     std::vector<uint8_t> colors;
     if (f0) {
-        for (uint8_t c : f0->pixels) {
-            if (c == 0xFF) continue;              // 0xFF = transparent in the decoded strip
-            if (colors.size() >= 0xFF) break;     // the sub_10194 0x100 accumulation clamp
-            colors.push_back(c);
+        uint16_t dx = 0;                               // xor dx, dx
+        for (const NC2Span& sp : f0->spans) {
+            const uint16_t dw = (uint16_t)((uint16_t)sp.dwords * 4u);
+            if ((uint16_t)(dx + dw) >= 0x100) break;   // add dx,cx; cmp dx,100h; jl ok
+            dx = (uint16_t)(dx + dw);                  // dword run copied (repe movsd)
+            const uint16_t tl = sp.tail;
+            if ((uint16_t)(dx + tl) >= 0x100) break;   // add dx,cx; cmp dx,100h; jl ok
+            dx = (uint16_t)(dx + tl);                  // tail run copied (repe movsb)
         }
+        const size_t n = std::min<size_t>(dx, f0->payload.size());
+        colors.assign(f0->payload.begin(), f0->payload.begin() + (std::ptrdiff_t)n);
     }
     const bool particles = !colors.empty();
-    fprintf(stderr, "COMBAT: play death: unit %d (type %d) particles=%zu\n",
-            U.id, U.sprite_type, colors.size());
-    struct P { int x, y, vx, vy, g; uint8_t bg; };
+    if (battle_trace_)
+        fprintf(stderr, "COMBAT: play death: unit %d (type %d) particles=%zu\n",
+                U.id, U.sprite_type, colors.size());
+    // word_F8D88/F8B88/F8F88/F8328/F8528 are 16-bit in the original.
+    struct P { uint16_t x = 0, y = 0, vx = 0, vy = 0, g = 0; uint8_t bg = 0; };
     std::vector<P> ps;
     if (particles) {
         int cx, cy; unit_screen_center(U, cx, cy);        // sub_135EB
-        cx += f0->x_off; cy += f0->y_off;                  // byte_D66AC/D66AD[slot*572]
+        const uint16_t base_x = (uint16_t)(cx + f0->x_off); // byte_D66AC[slot*572]
+        const uint16_t base_y = (uint16_t)(cy + f0->y_off); // byte_D66AD[slot*572]
         ps.resize(colors.size());
         for (size_t i = 0; i < ps.size(); i++) {
             P& p = ps[i];
-            p.vx = combat_rand(6); p.vy = combat_rand(12);
+            p.vx = (uint16_t)combat_rand(6);              // word_F8D88 = rand(6)
+            p.vy = (uint16_t)combat_rand(12);             // word_F8B88 = rand(0Ch)
             const int r = combat_rand(4);
-            if (r == 0) p.vx += 4; else if (r == 2) p.vy += 8;
-            if (combat_rand(2) == 0) { p.vx = -p.vx; p.g = 1; }   // loc_464DE sets the sign flip and
-            else p.g = 0;                                          // gravity 1 in the same branch
-            p.x = combat_rand(0x18) + cx; p.y = combat_rand(0x18) + cy;
-            p.bg = 0;
+            if (r == 0) p.vx = (uint16_t)(p.vx + 4);      // add word_F8D88, 4
+            else if (r == 2) p.vy = (uint16_t)(p.vy + 8); // add word_F8B88, 8
+            if (combat_rand(2) == 0)                      // loc_464DE: conditional sign flip only
+                p.vx = (uint16_t)(0u - (uint32_t)p.vx);
+            p.g = 1;                                      // loc_46502: word_F8F88 = 1 (both paths)
+            p.x = (uint16_t)(base_x + combat_rand(0x18));
+            p.y = (uint16_t)(base_y + combat_rand(0x18));
         }
     }
     game_timer_set(5);
@@ -4061,30 +4080,47 @@ void CombatII::play_unit_death_463fb(int unit_index) {
     battle_highlight_pop();
     U.active = false;
     battle_wc1_occupancy_preserve_or_close("unit death/removal");
-    present_cutscene_frame();
-    if (!particles) return;
-    game_timer_set(3);
+    present_cutscene_frame();                               // sub_45559 (static background)
+    game_timer_set(3);                                      // sub_1033B(3)
+    uint8_t* bb = video_.get_backbuffer();
     for (int step = 0; step < 0x1E && !should_exit_ && !skip_cutscene_; step++) {
-        render_battle_frame();
-        uint8_t* bb = video_.get_backbuffer();
+        // 30-frame debris loop: the original does not redraw the world here. It saves each
+        // covered background pixel (sub_5EB27), writes the particle colour (sub_5EB1F), presents
+        // (sub_5E9E8), waits (sub_499E4), restores the saved pixels in reverse, then advances
+        // the 16-bit particle state.
         int drawn = 0;
         for (size_t i = 0; i < ps.size(); i++) {
             P& p = ps[i];
-            if (p.x - 0x10 < 0 || p.x - 0x10 >= 0x120 || p.y - 5 < 0 || p.y - 5 >= 0xB2) continue;
-            bb[p.y * SCREEN_W + p.x] = colors[i];          // sub_5EB1F(x, y, unk_F8A88[i])
+            // mov ax,[x]; sub eax,10h; cmp ax,120h; jnb / same for y-5 < 0B2h
+            if ((uint16_t)(p.x - 0x10) >= 0x120) continue;
+            if ((uint16_t)(p.y - 5) >= 0xB2) continue;
+            if (bb) {
+                const size_t off = (size_t)p.y * SCREEN_W + p.x;
+                p.bg = bb[off];                             // sub_5EB27(x, y) -> unk_F81E0[i]
+                bb[off] = colors[i];                        // sub_5EB1F(x, y, unk_F8A88[i])
+            }
             drawn++;
         }
         if (step == 0) {
-            fprintf(stderr, "COMBAT: death particles on screen: %d/%zu\n", drawn, ps.size());
+            if (battle_trace_)
+                fprintf(stderr, "COMBAT: death particles on screen: %d/%zu\n", drawn, ps.size());
             dump_death_frame("parts");
         }
-        render_overlay();
-        video_.present();
-        wait_game_tick();
-        for (P& p : ps) { p.x += p.vx; p.y -= p.vy; p.vy -= p.g; }
+        video_.present();                                   // sub_5E9E8
+        if (step == 0x1D) dump_death_frame("after");        // last displayed debris frame
+        wait_game_tick();                                   // sub_499E4
+        for (int i = (int)ps.size() - 1; i >= 0; --i) {     // restore saved pixels in reverse order
+            P& p = ps[(size_t)i];
+            if ((uint16_t)(p.x - 0x10) >= 0x120) continue;
+            if ((uint16_t)(p.y - 5) >= 0xB2) continue;
+            if (bb) bb[(size_t)p.y * SCREEN_W + p.x] = p.bg; // sub_5EB1F(x, y, saved bg)
+        }
+        for (P& p : ps) {                                   // x+=vx; y-=vy(old); vy-=g (16-bit)
+            p.x = (uint16_t)(p.x + p.vx);
+            p.y = (uint16_t)(p.y - p.vy);
+            p.vy = (uint16_t)(p.vy - p.g);
+        }
     }
-    present_cutscene_frame();
-    dump_death_frame("after");
 }
 
 // ==== Battle tick engine: sub_19652 / sub_19D53 / sub_19F5D / sub_197CA ====

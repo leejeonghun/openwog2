@@ -37,6 +37,13 @@
 //   cursor += x_delta; when cursor >= 320 (0x140), cursor -= 320 and fill becomes
 //   cursor. Fill is 0xFF (transparent) and the pixel data follows it, so the result is a
 //   row-major w*h strip with 0xFF transparent.
+// One span's run counts from the raw sprite stream: sub_10194 copies it as
+// n_dword*4 bytes (repe movsd) then n_tail bytes (repe movsb).
+struct NC2Span {
+    uint8_t dwords = 0;   // n_dword: 4-pixel runs
+    uint8_t tail = 0;     // n_tail: single-byte runs
+};
+
 struct NC2Frame {
     int w = 0, h = 0;
     int8_t x_off = 0, y_off = 0;   // entry[4]/[5] - sprite top-left relative to the unit
@@ -46,6 +53,8 @@ struct NC2Frame {
     int tile_w = 1, tile_h = 1;    // entry[0]/[1] - foot decal repeat count (class 1: file
                                    //   +0x0F/0x10; class 0: hardcoded 1)
     std::vector<uint8_t> pixels;   // w*h, 0xFF = transparent
+    std::vector<NC2Span> spans;    // span run list in stream order (sub_10194)
+    std::vector<uint8_t> payload;  // raw span payload bytes in stream order (unk_F8A88 source)
 };
 
 class NC2Parser {
