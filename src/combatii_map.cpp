@@ -2453,7 +2453,7 @@ void CombatII::render_battle_map_pass(bool magic_pass, bool overlay_only, bool s
             if (u.drop_wait > 0) continue;
             // sub_11EE4 released this unit's CC998 footprint for an effect that draws the unit
             // itself (3AEE8's io.nsp poses); sub_12567 queues only grid occupants.
-            if (u.fx_sprite_hidden) continue;
+            if (u.fx_sprite_hidden || u.fx_base_cell_cleared) continue;
             // sub_122C4/sub_12567 window: columns [camX-min(5,camX), camX+13+E4FC6) and rows
             // camY..camY+16. The original applies it for every caller (sub_12BEE and sub_12E01),
             // not only the 12E01 pass.

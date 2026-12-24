@@ -2031,6 +2031,8 @@ void CombatII::battle_roster_apply_50105(CombatUnitPlacement& spawn, const Comba
         old_77->drop_ghost_x = keep.drop_ghost_x; old_77->drop_ghost_y = keep.drop_ghost_y;
         old_77->drop_ghost_facing = keep.drop_ghost_facing;
         old_77->fx_sprite_hidden = keep.fx_sprite_hidden;
+        old_77->fx_base_cell_cleared = keep.fx_base_cell_cleared;
+        old_77->fx_base_clear_x = keep.fx_base_clear_x; old_77->fx_base_clear_y = keep.fx_base_clear_y;
         old_77->death_dissolve = keep.death_dissolve; old_77->death_mask = keep.death_mask;
         old_77->death_w = keep.death_w; old_77->death_h = keep.death_h;
         old_77->walk_single_cell = keep.walk_single_cell;

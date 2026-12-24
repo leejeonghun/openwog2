@@ -341,7 +341,7 @@ bool CombatII::battle_ai_spell_pick_target(int unit_index, int hq1, int kind, in
         return s16((int)(int8_t)battle_lookup_184a4(u.combat_type_5b, 0x36) + add);
     };
     auto gate = [&](const CombatUnitPlacement& o) {                      // [15h]&80 / [5Ch]<7 (sub_28596 gate)
-        return o.active && o.hp > 0 && !(o.combat_flags_15 & 0x80) && o.code_b < 7;
+        return !(o.combat_flags_15 & 0x80) && o.code_b < 7;
     };
     auto hostile = [&](const CombatUnitPlacement& o) {                   // sub_1201D(caster, target) != 0
         return battle_armies_hostile(caster_army, battle_effective_army(o), battle_hostility_inverted_);

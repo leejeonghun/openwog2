@@ -150,6 +150,7 @@ static int e8_at(const std::vector<int16_t>& e8, int w, int h, int x, int y) {  
 
 void CombatII::battle_attack_cancel() {
     const bool cursor_froze_weather = battle_atk_phase_ >= 1 && battle_atk_phase_ <= 3;
+    battle_1f19c_clear();
     battle_atk_phase_ = 0;
     battle_attack_select_ = false;
     battle_range_e8_.clear();
@@ -158,13 +159,25 @@ void CombatII::battle_attack_cancel() {
     if (cursor_froze_weather) weather_tick_enabled_ = true; // sub_103A0 (1F19C/1F466 exit)
 }
 
+void CombatII::battle_1f19c_clear() {
+    battle_1f19c_active_ = false;
+    battle_1f19c_mode_ = 0;
+    battle_1f19c_tx_ = battle_1f19c_ty_ = -1;
+    battle_1f19c_hover_ = -1;
+    battle_1f19c_marker_ = 0;                            // sub_4A321 clears dword_FB1BC
+    battle_1f19c_weapon_grid_ = false;
+}
+
 // sub_1F19C entry (edx=1/0): sub_103A8 (weather/tile/idle freeze), sub_49E4E marker init
-// (the port renders the marker from the cursor state), sub_44D67(1) shading (phase render),
-// sub_45559 present, then sub_1F179: for class 15h..18h sub_1033B(20h) -> pose 5 ->
-// sub_45559 -> sub_499E4 -> pose 6 -> sub_45559.
-void CombatII::battle_1f19c_cursor_enter(int unit_index) {
+// (owner = caster, 24x16), sub_5CEE3 -> sub_109A3/sub_109CE initial var_8/var_4 tile from the
+// current mouse position, sub_44D67(1) shading (phase render), sub_45559 present, then
+// sub_1F179: for class 15h..18h sub_1033B(20h) -> pose 5 -> sub_45559 -> sub_499E4 -> pose 6
+// -> sub_45559. edi (hover) stays 0, so loc_1F225 draws the tile marker at the initial mouse
+// tile until the first mouse-move/scroll event.
+void CombatII::battle_1f19c_cursor_enter(int unit_index, int mode, bool weapon_grid) {
     if (unit_index < 0 || (size_t)unit_index >= units_.size()) return;
     auto& u = units_[(size_t)unit_index];
+    battle_1f19c_clear();
     weather_tick_enabled_ = false;                       // sub_103A8 (byte_70006 = 0)
     battle_fx_present_454b3();                           // sub_45559
     if (u.combat_class >= 0x15 && u.combat_class <= 0x18) { // sub_1F179 == 0
@@ -174,6 +187,65 @@ void CombatII::battle_1f19c_cursor_enter(int unit_index) {
         wait_game_tick();                                // sub_499E4
         u.anim_frame = 6;
         battle_fx_present_454b3();                       // sub_45559
+    }
+    // sub_49E4E(caster, dl=5) + sub_5CEE3 (initial tile from the current mouse position).
+    const int mx = input_.get_mouse_x(), my = input_.get_mouse_y();
+    int tx = 0, ty = 0;
+    mouse_tile(mx, my, cam_tile_x_, cam_tile_y_, cam_fine_x_, cam_fine_y_, tx, ty);
+    battle_1f19c_active_ = true;
+    battle_1f19c_weapon_grid_ = weapon_grid;
+    battle_1f19c_mode_ = mode;
+    battle_1f19c_tx_ = tx;
+    battle_1f19c_ty_ = ty;
+    battle_1f19c_hover_ = -1;
+    battle_1f19c_marker_ = 1;                            // owner = caster (49E4E dl=5)
+    battle_1f19c_mouse_x_ = mx;
+    battle_1f19c_mouse_y_ = my;
+    battle_1f19c_cam_x_ = cam_tile_x_;
+    battle_1f19c_cam_y_ = cam_tile_y_;
+}
+
+// One sub_1F19C mouse-move/scroll event: 4A321 -> 13CBD -> 11DB2 -> 1201D -> 49FE1/49E4E.
+void CombatII::battle_1f19c_poll_move(int unit_index) {
+    if (!battle_1f19c_active_ || unit_index < 0 || (size_t)unit_index >= units_.size()) return;
+    const MouseState& m = input_.get_mouse();
+    if (!m.moved && cam_tile_x_ == battle_1f19c_cam_x_ && cam_tile_y_ == battle_1f19c_cam_y_)
+        return;
+    battle_1f19c_mouse_x_ = m.x;
+    battle_1f19c_mouse_y_ = m.y;
+    battle_1f19c_cam_x_ = cam_tile_x_;
+    battle_1f19c_cam_y_ = cam_tile_y_;
+    int tx = 0, ty = 0;
+    mouse_tile(m.x, m.y, cam_tile_x_, cam_tile_y_, cam_fine_x_, cam_fine_y_, tx, ty);
+    battle_1f19c_tx_ = tx;                               // mov [var_8], ax
+    battle_1f19c_ty_ = ty;                               // mov [var_4], ax
+    const int prev_hover = battle_1f19c_hover_;
+    battle_1f19c_hover_ = -1;
+    battle_1f19c_marker_ = 0;                            // 4A321 clears dword_FB1BC
+    const int w = (int)map_w_, h = (int)map_h_;
+    int e8v = -128;
+    if (w > 0 && h > 0 && tx >= 0 && ty >= 0 && tx < w && ty < h) {
+        if (battle_1f19c_weapon_grid_) {
+            if (battle_e8_grid_.size() == (size_t)w * (size_t)h)
+                e8v = battle_ai_wc5_diff_read(battle_e8_grid_, tx, ty); // sub_13CBD
+        } else {
+            e8v = e8_at(battle_range_e8_, w, h, tx, ty);                // sub_13CBD
+        }
+    }
+    if (e8v < 0) return;                                 // xor edi,edi; owner stays 0
+    const int occ = battle_unit_index_at(tx, ty);        // sub_11DB2
+    if (occ != prev_hover) battle_fx_present_454b3();    // sub_45559 when the occupant changed
+    const auto& caster = units_[(size_t)unit_index];
+    const bool hostile = occ >= 0 && (size_t)occ < units_.size() &&
+        battle_armies_hostile(battle_effective_army(caster),
+                              battle_effective_army(units_[(size_t)occ]),
+                              battle_hostility_inverted_);       // sub_1201D
+    if (hostile) {
+        battle_1f19c_hover_ = occ;                       // mov edi, esi
+        battle_1f19c_marker_ = 2;                        // sub_49FE1 (unit frame)
+    } else {
+        battle_1f19c_hover_ = -1;                        // xor edi, edi
+        battle_1f19c_marker_ = 1;                        // sub_49E4E(caster, 5)
     }
 }
 
@@ -231,7 +303,7 @@ void CombatII::battle_attack_begin(int unit_index) {
     if (battle_atk_phase_ != 0) {
         battle_attack_select_ = true;
         if (battle_atk_phase_ == 1 || battle_atk_phase_ == 2) {
-            battle_1f19c_cursor_enter(unit_index);       // sub_1F19C (sub_103A8/44D67(1)/aim pose)
+            battle_1f19c_cursor_enter(unit_index, battle_atk_phase_ == 1 ? 1 : 0, false); // sub_1F19C
         } else if (battle_atk_phase_ == 3) {
             weather_tick_enabled_ = false;               // sub_103A8 (1F466)
             battle_fx_present_454b3();                   // sub_45559
@@ -272,7 +344,7 @@ bool CombatII::battle_attack_input(int unit_index) {
             if (battle_target_list_.empty()) {      // cmp word ptr dword_F0B9C+2,0 ; jz loc_1F789
                 battle_range_mark(unit_index);
                 battle_atk_phase_ = 2;
-                battle_1f19c_cursor_enter(unit_index); // loc_1F789 -> sub_1CC09 + sub_1F19C
+                battle_1f19c_cursor_enter(unit_index, 0, false); // loc_1F789 -> sub_1CC09 + sub_1F19C
                 return true;
             }
             battle_atk_phase_ = 0;
@@ -289,35 +361,31 @@ bool CombatII::battle_attack_input(int unit_index) {
                 battle_attack_finish(unit_index, 0);
                 return true;
             }
+            // sub_1F19C processes mouse-move (and arrow-scroll) events before the next click;
+            // the marker/hover state only changes on those events.
+            battle_1f19c_poll_move(unit_index);
             if (!left) return false;
-            // Hover: target only when the occupant of an E8>=0 tile is hostile (edi); otherwise edi
-            // = 0.
-            int hover = -1;
-            if (e8_at(battle_range_e8_, w, h, tx, ty) >= 0) {
-                const int occ = battle_unit_index_at(tx, ty);
-                // sub_11DB2 returns 0 outside the guard.
-                const bool in_guard = (unsigned)(tx - 2) < (unsigned)(w - 4) && (unsigned)(ty - 4) < (unsigned)(h - 8);
-                if (in_guard && occ >= 0 &&
-                    battle_armies_hostile(battle_effective_army(units_[(size_t)unit_index]),
-                                          battle_effective_army(units_[(size_t)occ]), battle_hostility_inverted_))
-                    hover = occ;
-            }
+            // sub_1F19C click (loc_1F3FA): the accept decision uses the last hovered unit
+            // (edi, mode 1 only), while dword_FA8B0/FA8B4 take the click event's tile (46E19).
             if (battle_atk_phase_ == 1) {
-                if (hover < 0) return true;           // test edi,edi ; jnz / cmp var_C,0 ; jnz -> keep looping
-                battle_target_list_.assign(1, hover); // dword_F0B9C+2 = 1 ; F0648[0] = edi
-                battle_atk_tx_ = tx;                  // sub_46E19
+                if (battle_1f19c_mode_ != 0 && battle_1f19c_hover_ < 0) return true; // test edi,edi ; jz ; cmp var_C,0 ; jnz -> keep looping
+                battle_target_list_.assign(1, battle_1f19c_hover_); // dword_F0B9C+2 = 1 ; F0648[0] = edi
+                battle_atk_tx_ = tx;                  // sub_46E19 (click tile)
                 battle_atk_ty_ = ty;
                 battle_atk_phase_ = 0;
                 battle_attack_select_ = false;
                 battle_range_e8_.clear();              // sub_44D67(0) (1F19C accept)
                 weather_tick_enabled_ = true;          // sub_103A0 (1F19C accept)
+                battle_1f19c_clear();
                 battle_attack_finish(unit_index, battle_attack_execute(unit_index));
                 return true;
             }
-            // 11h/12h: accept any tile, but a negative grid value starts the pick over.
+            // 11h/12h (mode 0): accept any tile, then sub_1F738 checks 13CBD(FA8B0) and
+            // loops back to sub_1F19C(edx=0) at loc_1F790 when it is negative.
             battle_atk_tx_ = tx;
             battle_atk_ty_ = ty;
             if (e8_at(battle_range_e8_, w, h, tx, ty) < 0) {   // sub_13CBD ; jl loc_1F790
+                battle_1f19c_cursor_enter(unit_index, 0, false); // re-enter sub_1F19C fresh
                 return true;
             }
             const g2range::Env env = battle_range_env_make();
@@ -326,6 +394,7 @@ bool CombatII::battle_attack_input(int unit_index) {
             battle_target_list_ = r.list;
             battle_range_e8_ = r.e8;                  // the diamond stays in E8F46 and is visible during sub_4A815
             weather_tick_enabled_ = true;             // sub_103A0 (1F19C edx=0 accept)
+            battle_1f19c_clear();
             battle_atk_phase_ = 4;
             return true;
         }
@@ -371,6 +440,7 @@ bool CombatII::battle_attack_input(int unit_index) {
 
 // Where sub_4D442 id 0 handles the sub_1F738 return value (same settlement as around loc_4D95A).
 void CombatII::battle_attack_finish(int unit_index, int ret) {
+    battle_1f19c_clear();
     battle_range_e8_.clear();
     battle_line_valid_ = false;
     battle_line_marker_on_ = false;

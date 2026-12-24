@@ -363,9 +363,12 @@ int CombatII::battle_fx_2cc3a_anim(int unit_index, int variant, int sfx_id) {
     auto& A = units_[(size_t)unit_index];
     // (1) Register every target; the original inserts F0648 in order, duplicates included.
     for (int ti : battle_target_list_) battle_highlight_add(ti);
-    // (2) sub_11F74 releases the caster footprint. The port's CC998 model skips a unit with
-    // fx_sprite_hidden; the direct swing/current-pose blits below still draw the caster.
-    A.fx_sprite_hidden = true;
+    // (2) sub_11F74 releases only the caster's base CC998 cell (not the whole footprint).
+    // The map pass still skips the caster sprite; the direct swing/current-pose blits below
+    // still draw it.
+    A.fx_base_cell_cleared = true;
+    A.fx_base_clear_x = (int)(int8_t)A.x;
+    A.fx_base_clear_y = (int)(int8_t)A.y;
     A.anim_frame = 5;
     // (3) Coordinates of the five swing poses.
     const int sx = (A.x - cam_tile_x_) * TOWN_TILE_W + cam_fine_x_ + UNIT_ANCHOR_X;
@@ -521,7 +524,7 @@ int CombatII::battle_fx_2cc3a_anim(int unit_index, int variant, int sfx_id) {
     // 72396-72398); units outside the target list keep their offsets.
     const int pose = frames % 5 + 5;                             // [64h] = var_10 + 5 (var_10 = frames%5)
     A.anim_frame = (uint8_t)pose;
-    A.fx_sprite_hidden = false;                                  // sub_11E04 restores occupancy
+    A.fx_base_cell_cleared = false;                              // sub_11E04 restores occupancy
     if (battle_trace_)
         fprintf(stderr, "COMBAT: 2CC3A unit=%d variant=%d trail-frames=%d pose=%d\n",
                 A.id, variant, frames, pose);

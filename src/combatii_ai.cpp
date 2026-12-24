@@ -3374,7 +3374,10 @@ bool CombatII::battle_ai_class_special_43cf0(int unit_index) {
         battle_spell_name_ = kSpellNames[32];                    // off_742BC (Diamond Fist k=2)
         battle_spell_load_ssps(32);                              // sub_2B86C 4F460 before 29722
         bool wave_hit = false;
+        const bool auto_saved = battle_spell_auto_;
+        battle_spell_auto_ = true;                               // sub_28422(1)
         const int wave_rc = battle_spell_wave(unit_index, 1, 2, ax, ay, true, &wave_hit);
+        battle_spell_auto_ = auto_saved;                         // sub_28422(0)
         if (should_exit_) return true;
         if (!wave_hit || wave_rc != 0) {
             battle_unit_label(unit_index, "Sea Mist");           // 48612

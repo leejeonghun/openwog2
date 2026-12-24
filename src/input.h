@@ -10,6 +10,7 @@ struct MouseState {
     bool right_button;
     bool left_clicked;   // Single click event
     bool right_clicked;
+    bool moved;          // SDL_MOUSEMOTION arrived in this pump (test_inject_click also sets it)
     // INT 33h BX at the last button-down (bit0 left, bit1 right). The DOS event handler reads the
     // button state *when the press arrives*, so a press+release inside one pump still reports the
     // button that was down. Reading left_button/right_button after the pump would report 0.
@@ -74,6 +75,7 @@ public:
     }
     void test_inject_click(int x, int y) {
         mouse_.x = x; mouse_.y = y;
+        mouse_.moved = true;   // the script harness has no separate move op
         mouse_.left_button = true; mouse_.left_clicked = true;
         mouse_.press_mask = 1;
         mouse_.left_press_seq = ++mouse_.press_event_seq;

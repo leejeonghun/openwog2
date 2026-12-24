@@ -195,6 +195,11 @@ struct CombatUnitPlacement {
     // animation and re-occupies it with sub_11E04 in the tail. The NSP frames draw her casting
     // pose in place of the unit sprite, so the unit pass and the grid queries skip her meanwhile.
     bool fx_sprite_hidden = false;
+    // sub_11F74(x,y,0) clears only the single CC998 cell at the unit's base tile (not the
+    // whole footprint). The map pass still skips the sprite, but other footprint cells keep
+    // reporting this unit to sub_11DB2.
+    bool fx_base_cell_cleared = false;
+    int fx_base_clear_x = 0, fx_base_clear_y = 0;
     // sub_50216+82: solid colour is cl = 9-dx = 2+counter. This mirror is kept for
     // state/trace output; the drop renderer computes the colour directly. 0 = no drop.
     int drop_sil = 0;
@@ -2174,6 +2179,15 @@ private:
     int battle_line_cx_ = 0, battle_line_cy_ = 0; // sub_1F466 var_10/var_C (2x2 cursor origin)
     bool battle_line_valid_ = false;              // sub_1F466 var_4 (a valid hover has been seen)
     bool battle_line_marker_on_ = false;          // sub_1F466 marker owner: 49E4E set, 4A321 cleared (hidden when 13CBD < 0)
+    // ---- sub_1F19C cursor state (sub_1F738 phases 1/2 and sub_2FD03 kind 6) ----
+    bool battle_1f19c_active_ = false;
+    bool battle_1f19c_weapon_grid_ = false;       // 13CBD reads battle_e8_grid_ (2FD03) instead of battle_range_e8_
+    int  battle_1f19c_mode_ = 0;                  // var_C: 1 (phase 1 / 2FD03) needs hover on accept, 0 accepts any
+    int  battle_1f19c_tx_ = -1, battle_1f19c_ty_ = -1; // var_8/var_4 last hover tile (49EEE marker position)
+    int  battle_1f19c_hover_ = -1;                // edi: last hostile hovered unit (-1 = none)
+    int  battle_1f19c_marker_ = 0;                // FB1BC owner kind: 0 none (4A321), 1 caster tile (49E4E), 2 unit frame (49FE1)
+    int  battle_1f19c_mouse_x_ = -1, battle_1f19c_mouse_y_ = -1;
+    int  battle_1f19c_cam_x_ = 0, battle_1f19c_cam_y_ = 0;
     // ---- Player turn state (sub_4D674 locals) ----
     //   The var_18 budget is recomputed from TP on every diffusion call, so it is not stored.
     int16_t battle_turn_start_tp_ = 0;       // dword_F042A (snapshot taken by sub_19FAB, compared by sub_1A0AD)
@@ -2336,7 +2350,9 @@ private:
     void battle_range_mark(int unit_index);                  // sub_1CC09 -> battle_range_e8_
     bool battle_player_can_attack(int unit_index);           // sub_1D124 gate (count > 0)
     void battle_attack_begin(int unit_index);                // sub_4D442 id 0 -> start sub_1F738
-    void battle_1f19c_cursor_enter(int unit_index);          // sub_1F19C entry (103A8/44D67(1)/45559/aim pose)
+    void battle_1f19c_cursor_enter(int unit_index, int mode, bool weapon_grid = false); // sub_1F19C entry
+    void battle_1f19c_poll_move(int unit_index);              // mouse move / scroll event: 4A321/13CBD/11DB2/1201D
+    void battle_1f19c_clear();
     bool battle_attack_input(int unit_index);                // target-phase input (true = input handled)
     void battle_attack_cancel();                             // 1F738 returned 0 (the caller returns to the ring)
     int  battle_attack_execute(int unit_index);              // late sub_1F738 -> 0/1/2

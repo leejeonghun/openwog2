@@ -1067,6 +1067,9 @@ int CombatII::battle_cc998_occupant(int x, int y, bool apply_guard,
         if (ignore && i < ignore->size() && (*ignore)[i]) continue;   // sub_11EE4 already cleared this unit
         if (!u.active || u.hp <= 0 || u.fx_sprite_hidden) continue;   // sub_11EE4 cleared the cell
         const int ux = (int)(int8_t)u.x, uy = (int)(int8_t)u.y;
+        // sub_11F74(x, y, 0) clears only the single CC998 cell at the unit's base tile; the
+        // rest of a multi-tile footprint stays occupied.
+        if (u.fx_base_cell_cleared && x == u.fx_base_clear_x && y == u.fx_base_clear_y) continue;
         if (ux < 2 || ux >= (int)map_w_ - 2 || uy < 4 || uy >= (int)map_h_ - 4) continue;
         // sub_15EB5 holds a walking unit in the one cell sub_11F74 wrote (no footprint until
         // sub_11E04 on arrival).
@@ -5099,6 +5102,8 @@ bool CombatII::battle_player_input() {
     CombatUnitPlacement& u = units_[(size_t)battle_player_unit_];
     if (!u.active) { battle_player_end_turn(false); return true; }
     const int ui = battle_player_unit_;
+    if (battle_weapon_pending_si_ >= 0 && battle_weapon_pending_kind_ == 6)
+        battle_1f19c_poll_move(ui);
 
     auto has_menu = [&](int id) {
         return std::find(battle_menu_ids_.begin(), battle_menu_ids_.end(), id) != battle_menu_ids_.end();
@@ -5679,6 +5684,7 @@ bool CombatII::battle_player_input() {
             battle_range_e8_.clear();                    // sub_44D67(0) (1F19C cancel)
             weather_tick_enabled_ = true;                // sub_103A0 (1F19C cancel)
             reset_unit_pose(u);                          // sub_12124 (1F19C cancel)
+            battle_1f19c_clear();
         }
         battle_weapon_pending_si_ = -1;
         battle_weapon_pending_kind_ = 0;
@@ -5877,19 +5883,27 @@ bool CombatII::battle_player_input() {
             const int kind = battle_weapon_pending_kind_;
             battle_pick_tx_ = tx;
             battle_pick_ty_ = ty;
-            if (!battle_weapon_pick_valid(ui, kind, si)) {
+            if (kind == 6) {
+                // sub_1F19C(edx=1) accept (loc_1F3FA): mode 1 needs the last hovered unit
+                // (F0648[0] = edi, count 1); the click tile only goes to 46E19 (FA8B0/FA8B4).
+                if (!battle_weapon_pick_valid(ui, kind, si)) {
+                    battle_pick_tx_ = battle_pick_ty_ = -1;
+                    if (battle_trace_)
+                        fprintf(stderr, "COMBAT: 1F19C kind=6 click ignored (no hovered hostile) unit=%d\n", u.id);
+                    return false;   // keep the 1F19C cursor
+                }
+                battle_target_list_.assign(1, battle_1f19c_hover_); // F0B9C+2 = 1 ; F0648[0] = edi
+                battle_atk_tx_ = tx;                               // sub_46E19 (click tile)
+                battle_atk_ty_ = ty;
+                battle_range_e8_.clear();                         // sub_44D67(0)
+                weather_tick_enabled_ = true;                     // sub_103A0
+                battle_1f19c_clear();
+            } else if (!battle_weapon_pick_valid(ui, kind, si)) {
                 battle_pick_tx_ = battle_pick_ty_ = -1;
                 if (battle_trace_)
                     fprintf(stderr, "COMBAT: warning: weapon si=%d kind=%d cursor tile=(%d,%d) invalid, wait\n",
                             si, kind, tx, ty);
                 return false;   // keep the 4A483 cursor
-            }
-            if (kind == 6) {
-                // sub_1F19C accept: sub_46E19(tile) -> sub_44D67(0) -> sub_103A0 -> return 1.
-                battle_atk_tx_ = tx;
-                battle_atk_ty_ = ty;
-                battle_range_e8_.clear();                     // sub_44D67(0)
-                weather_tick_enabled_ = true;                 // sub_103A0
             }
             battle_weapon_pending_si_ = -1;
             battle_weapon_pending_kind_ = 0;
@@ -6237,22 +6251,15 @@ void CombatII::render_player_move_overlay() {
     //   owner, 13CBD < 0 leaves it cleared (49EEE draws nothing), a valid tile takes 11DB2
     //   and 1201D: hostile occupant -> 49FE1 + 4A106 (unit frame + HP), otherwise
     //   49E4E(caster, 5) -> 49EEE draws the 24x16 marker on the mouse tile.
-    auto draw_1f19c_hover = [&](const auto& e8) {
-        const int mx = input_.get_mouse_x(), my = input_.get_mouse_y();
-        if (mx < 0 || my < 0) return;
-        // sub_109A3: X uses idiv (truncate toward zero); sub_109CE: Y uses sar 4 (floor).
-        const int htx = cam_tile_x_ + (mx - cam_fine_x_ - TILE_ANCHOR_X) / TOWN_TILE_W;
-        const int hty = cam_tile_y_ + (my - cam_fine_y_ - TILE_ANCHOR_Y + 16 * 64) / TOWN_TILE_H - 64;
-        if (htx < 0 || hty < 0 || htx >= (int)map_w_ || hty >= (int)map_h_) return;
-        if (e8.size() != (size_t)map_w_ * (size_t)map_h_) return;
-        if (e8[(size_t)hty * map_w_ + (size_t)htx] < 0) return; // sub_13CBD < 0
-        const int occ = battle_unit_index_at(htx, hty);         // sub_11DB2 (includes its guard)
-        if (occ >= 0 && (size_t)occ < units_.size() &&
-            battle_armies_hostile(battle_effective_army(u),
-                                  battle_effective_army(units_[(size_t)occ]), battle_hostility_inverted_)) {
-            draw_speaker_frame(occ);                            // sub_49FE1 + sub_4A106 + sub_13498
-        } else {
-            battle_draw_tile_marker(htx, hty);                  // sub_49E4E(caster,5) + sub_49EEE 24x16
+    // sub_1F19C loop render (loc_1F225): edi != 0 draws the 49FE1 hovered-unit frame +
+    // 4A106/13498; otherwise 49EEE draws the 49E4E(caster,5) 24x16 tile marker at var_8/var_4.
+    // Both the hover and the tile come from the event-driven cursor state, not live input.
+    auto draw_1f19c_hover = [&]() {
+        if (battle_1f19c_marker_ == 2 && battle_1f19c_hover_ >= 0 &&
+            (size_t)battle_1f19c_hover_ < units_.size()) {
+            draw_speaker_frame(battle_1f19c_hover_);            // sub_4A106 (owner = 49FE1 unit)
+        } else if (battle_1f19c_marker_ == 1) {
+            battle_draw_tile_marker(battle_1f19c_tx_, battle_1f19c_ty_); // sub_49EEE 24x16
         }
     };
     if (battle_atk_phase_ != 0) {
@@ -6267,13 +6274,13 @@ void CombatII::render_player_move_overlay() {
             battle_draw_tile_marker(battle_atk_tx_, battle_atk_ty_);
         } else if (battle_atk_phase_ == 1 || battle_atk_phase_ == 2) {
             // sub_1F19C(edx=1) and sub_1F19C(edx=0) share the same marker/hover branch.
-            draw_1f19c_hover(battle_range_e8_);
+            draw_1f19c_hover();
         }
         return;
     }
     // sub_2FD03 idx 18 uses sub_1F19C(edx=1), not sub_4A483.
     if (battle_weapon_pending_si_ >= 0 && battle_weapon_pending_kind_ == 6) {
-        draw_1f19c_hover(battle_e8_grid_);
+        draw_1f19c_hover();
         return;
     }
     // sub_4A483 target cursor: the loop paints the 24x16 tile marker (sub_49E4E dl=5 -> sub_49EEE)
@@ -10972,7 +10979,9 @@ int CombatII::battle_spell_wave(int unit_index, int g, int k, int tx, int ty,
         battle_spell_add_target(oi);
     }
     if (out_had_targets) *out_had_targets = !battle_target_list_.empty();
-    if (battle_target_list_.empty()) return 4;                    // 29722 loc_2976F -> -1
+    // sub_29722 only fails on an empty list in the auto branch (dword_74492 == 1); the
+    // manual branch fails only on a sub_4A815 cancel, so an empty list still casts.
+    if (battle_target_list_.empty() && battle_spell_auto_) return 4; // 29722 loc_2976F -> -1
     battle_spell_announce(unit_index, battle_spell_name_);       // 29722 -> sub_28889
     if (should_exit_) return 0;
     if (play_visual) {
@@ -12726,7 +12735,10 @@ int CombatII::battle_weapon_f1474(int unit_index, int idx, int dx) {
         }
         battle_highlight_clear();                                 // sub_44D75
         for (int ti : targets) battle_highlight_add(ti);          // sub_44D89 per target
-        u.fx_sprite_hidden = true;                                // sub_11F74(unit.x, unit.y, 0)
+        // sub_11F74(unit.x, unit.y, 0): clear only the base cell of the CC998 footprint.
+        u.fx_base_cell_cleared = true;
+        u.fx_base_clear_x = (int)(int8_t)u.x;
+        u.fx_base_clear_y = (int)(int8_t)u.y;
 
         // loc_2E54D..loc_2E69D: 12-frame caster NC2 trail (poses 5..9). Each step moves
         // var_20/var_18 (the caster) by (target - caster)/5, so index 11 is the first
@@ -12813,7 +12825,7 @@ int CombatII::battle_weapon_f1474(int unit_index, int idx, int dx) {
             M.x = nx;
             M.y = ny;
             M.anim_frame = 6;                                     // [ebp+64h] = 6
-            M.fx_sprite_hidden = false;                           // sub_11E04 re-occupies the landing tile
+            M.fx_base_cell_cleared = false;                       // sub_11E04 re-occupies the landing tile
         }
 
         // loc_2E6FD/loc_2E726: 44D75 -> 2CBA1 -> 1214F targets, then 1033B(9), sfx(33)
@@ -13184,10 +13196,11 @@ bool CombatII::battle_weapon_pick_valid(int unit_index, int kind, int si) {
     const int tx = battle_pick_tx_, ty = battle_pick_ty_;
     if (tx >= (int)map_w_ || ty >= (int)map_h_) return false;
     if (kind == 6) {
-        // sub_1F19C(edx=1): 13CBD >= 0, 11DB2 (guard + occupant), 1201D hostile.
-        if (battle_e8_grid_.size() != (size_t)map_w_ * (size_t)map_h_) return false;
-        if (battle_ai_wc5_diff_read(battle_e8_grid_, tx, ty) < 0) return false; // sub_13CBD
-        return battle_weapon_pick_target(unit_index, true) >= 0;
+        // sub_1F19C(edx=1) accept (loc_1F3FA): only the last hovered hostile unit (edi)
+        // decides; the click tile is not re-validated with 13CBD/11DB2 here.
+        if (!battle_1f19c_active_ || battle_1f19c_hover_ < 0 ||
+            (size_t)battle_1f19c_hover_ >= units_.size()) return false;
+        return true;
     }
     const auto& A = units_[(size_t)unit_index];
     const int ax = (int)(int8_t)A.x, ay = (int)(int8_t)A.y;
@@ -13990,13 +14003,15 @@ int CombatII::battle_weapon_f1474_ext(int unit_index, int idx, int dx) {
                 if (battle_trace_) fprintf(stderr, "COMBAT: f1474[18]=2FD03 unit=%d dx=%d auto(no target) -> -1\n", u.id, dx);
                 return -1;
             }
-            const int picked = battle_weapon_pick_target(unit_index, true);
-            if (picked < 0) {
+            // sub_1F19C(edx=1) already set F0B9C+2=1 and F0648[0]=edi (the last hovered
+            // hostile unit), while 46E19 stored the click tile in FA8B0/FA8B4.
+            const int picked = battle_target_list_.empty() ? -1 : battle_target_list_[0];
+            if (picked < 0 || (size_t)picked >= units_.size()) {
                 if (battle_trace_) fprintf(stderr, "COMBAT: f1474[18]=2FD03 unit=%d dx=%d no hostile cursor target -> -1\n", u.id, dx);
                 return -1;
             }
             battle_target_list_.assign(1, picked);
-            battle_atk_tx_ = battle_pick_tx_;                     // sub_46E19
+            battle_atk_tx_ = battle_pick_tx_;                     // sub_46E19 (click tile)
             battle_atk_ty_ = battle_pick_ty_;
             if (battle_trace_)
                 fprintf(stderr, "COMBAT: f1474[18]=2FD03 unit=%d dx=%d player cursor tile=(%d,%d) target=%d\n",
@@ -14743,7 +14758,7 @@ int CombatII::battle_use_weapon(int unit_index, int si) {
         } else if (kind == 6) {
             // sub_2FD03: sub_13F08(2,2,W-4,H-4,1) then sub_1F19C(edx=1).
             battle_weapon_cursor_grid_init(unit_index, si);
-            battle_1f19c_cursor_enter(unit_index);
+            battle_1f19c_cursor_enter(unit_index, 1, true);
             if (should_exit_) return 0;
         }
         if (battle_trace_)
@@ -15274,7 +15289,7 @@ void CombatII::render_ai_ready_markers() {
     const int first_visible_y = (cam_fine_y_ + 6 < -4) ? 1 : 0;
     for (const CombatUnitPlacement& u : units_) {
         // sub_12161 scans CC998; sub_11EE4 removed hidden units from that grid.
-        if (!u.active || u.fx_sprite_hidden || u.battle_gauge != 0xFF) continue;
+        if (!u.active || u.fx_sprite_hidden || u.fx_base_cell_cleared || u.battle_gauge != 0xFF) continue;
 
         const int tile_x = u.x - cam_tile_x_;
         const int tile_y = u.y - cam_tile_y_;

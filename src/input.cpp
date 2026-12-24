@@ -17,6 +17,7 @@ bool Input::init() {
 void Input::update() {
     mouse_.left_clicked = false;
     mouse_.right_clicked = false;
+    mouse_.moved = false;
     click_injected_ = false;
     last_key_pressed_ = SDLK_UNKNOWN;
     injected_key_ = SDLK_UNKNOWN;
@@ -30,6 +31,7 @@ void Input::update() {
             case SDL_MOUSEMOTION:
                 mouse_.x = event.motion.x;
                 mouse_.y = event.motion.y;
+                mouse_.moved = true;
                 if (mtrace && (mmotion++ % 60 == 0))
                     std::fprintf(stderr, "INPUT: motion=(%d,%d)\n",
                                  event.motion.x, event.motion.y);
