@@ -224,6 +224,7 @@ void CombatII::battle_1f19c_poll_move(int unit_index) {
     battle_1f19c_cam_y_ = cam_tile_y_;
     int tx = 0, ty = 0;
     mouse_tile(m.x, m.y, cam_tile_x_, cam_tile_y_, cam_fine_x_, cam_fine_y_, tx, ty);
+    const int prev_tx = battle_1f19c_tx_, prev_ty = battle_1f19c_ty_;
     battle_1f19c_tx_ = tx;                               // mov [var_8], ax
     battle_1f19c_ty_ = ty;                               // mov [var_4], ax
     const int prev_hover = battle_1f19c_hover_;
@@ -254,11 +255,12 @@ void CombatII::battle_1f19c_poll_move(int unit_index) {
         battle_1f19c_marker_ = 1;                        // sub_49E4E(caster, 5)
     }
     // sub_45559 + loc_1F225: sub_45559 alone presents a frame without the marker, and the
-    // original then redraws the 49EEE/4A106 marker and presents again at loc_1F225. Present the
-    // complete frame once so a hover change does not overwrite the marker with a marker-less
-    // frame; when only an arrow key is held at the map edge (moved == false) the recomputed
-    // state is shown on the next frame tick instead of re-presenting every loop.
-    if (moved && occ != prev_hover) present_cutscene_frame();
+    // original then redraws the 49EEE/4A106 marker and presents again at loc_1F225 on every
+    // input event. Present the complete frame once when the tile or the hovered unit changes so
+    // the marker follows immediately, even between empty tiles; when only an arrow key is held
+    // at the map edge (moved == false) the recomputed state is shown on the next frame tick
+    // instead of re-presenting every loop.
+    if (moved && (occ != prev_hover || tx != prev_tx || ty != prev_ty)) present_cutscene_frame();
 }
 
 // sub_4D442 id 0 -> first half of sub_1F738. Weapons without a prompt are executed immediately.
