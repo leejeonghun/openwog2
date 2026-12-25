@@ -215,9 +215,9 @@ void CombatII::battle_1f19c_poll_move(int unit_index) {
     const uint8_t* keys = SDL_GetKeyboardState(nullptr);
     const bool arrow_key = keys[SDL_SCANCODE_LEFT] || keys[SDL_SCANCODE_RIGHT] ||
                            keys[SDL_SCANCODE_UP] || keys[SDL_SCANCODE_DOWN];
-    if (!m.moved && !arrow_key &&
-        cam_tile_x_ == battle_1f19c_cam_x_ && cam_tile_y_ == battle_1f19c_cam_y_)
-        return;
+    const bool moved = m.moved || cam_tile_x_ != battle_1f19c_cam_x_ ||
+                       cam_tile_y_ != battle_1f19c_cam_y_;
+    if (!moved && !arrow_key) return;
     battle_1f19c_mouse_x_ = m.x;
     battle_1f19c_mouse_y_ = m.y;
     battle_1f19c_cam_x_ = cam_tile_x_;
@@ -241,7 +241,6 @@ void CombatII::battle_1f19c_poll_move(int unit_index) {
     }
     if (e8v < 0) return;                                 // xor edi,edi; owner stays 0
     const int occ = battle_unit_index_at(tx, ty);        // sub_11DB2
-    if (occ != prev_hover) battle_fx_present_454b3();    // sub_45559 when the occupant changed
     const auto& caster = units_[(size_t)unit_index];
     const bool hostile = occ >= 0 && (size_t)occ < units_.size() &&
         battle_armies_hostile(battle_effective_army(caster),
@@ -254,6 +253,12 @@ void CombatII::battle_1f19c_poll_move(int unit_index) {
         battle_1f19c_hover_ = -1;                        // xor edi, edi
         battle_1f19c_marker_ = 1;                        // sub_49E4E(caster, 5)
     }
+    // sub_45559 + loc_1F225: sub_45559 alone presents a frame without the marker, and the
+    // original then redraws the 49EEE/4A106 marker and presents again at loc_1F225. Present the
+    // complete frame once so a hover change does not overwrite the marker with a marker-less
+    // frame; when only an arrow key is held at the map edge (moved == false) the recomputed
+    // state is shown on the next frame tick instead of re-presenting every loop.
+    if (moved && occ != prev_hover) present_cutscene_frame();
 }
 
 // sub_4D442 id 0 -> first half of sub_1F738. Weapons without a prompt are executed immediately.
