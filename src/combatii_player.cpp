@@ -240,7 +240,12 @@ void CombatII::battle_1f19c_poll_move(int unit_index) {
             e8v = e8_at(battle_range_e8_, w, h, tx, ty);                // sub_13CBD
         }
     }
-    if (e8v < 0) return;                                 // xor edi,edi; owner stays 0
+    if (e8v < 0) {                                       // loc_1F3C8 -> loc_1F3CA -> loc_1F225
+        // The original still falls through to loc_1F225 and presents the cleared-marker frame
+        // right away when the pointer moves out of range.
+        if (moved && (tx != prev_tx || ty != prev_ty)) present_cutscene_frame();
+        return;
+    }
     const int occ = battle_unit_index_at(tx, ty);        // sub_11DB2
     const auto& caster = units_[(size_t)unit_index];
     const bool hostile = occ >= 0 && (size_t)occ < units_.size() &&
