@@ -209,7 +209,14 @@ void CombatII::battle_1f19c_cursor_enter(int unit_index, int mode, bool weapon_g
 void CombatII::battle_1f19c_poll_move(int unit_index) {
     if (!battle_1f19c_active_ || unit_index < 0 || (size_t)unit_index >= units_.size()) return;
     const MouseState& m = input_.get_mouse();
-    if (!m.moved && cam_tile_x_ == battle_1f19c_cam_x_ && cam_tile_y_ == battle_1f19c_cam_y_)
+    // sub_1F19C arrow-key branch: loc_1F2CC calls sub_4A3FF and falls through to loc_1F32C
+    // (tile/13CBD/11DB2/1201D/49FE1/49E4E) even when the camera is blocked at the map edge
+    // and did not move, so any held arrow key must recompute the hover/marker state.
+    const uint8_t* keys = SDL_GetKeyboardState(nullptr);
+    const bool arrow_key = keys[SDL_SCANCODE_LEFT] || keys[SDL_SCANCODE_RIGHT] ||
+                           keys[SDL_SCANCODE_UP] || keys[SDL_SCANCODE_DOWN];
+    if (!m.moved && !arrow_key &&
+        cam_tile_x_ == battle_1f19c_cam_x_ && cam_tile_y_ == battle_1f19c_cam_y_)
         return;
     battle_1f19c_mouse_x_ = m.x;
     battle_1f19c_mouse_y_ = m.y;

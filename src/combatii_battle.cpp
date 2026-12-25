@@ -12299,8 +12299,8 @@ int CombatII::battle_weapon_2cc3a(int unit_index, int variant, int sfx_id, int a
     // the screen position to draw at. There is no camera call inside this routine; that is
     // the caller's job (AI: sub_3FFD4 calls sub_1124A right before the handler; player:
     // sub_4C98A does not, because entering the ring already centred the unit).
-    // The port models the cleared CC998 footprint with fx_sprite_hidden; the presentation
-    // sets it after registering the targets and restores it at the end.
+    // The port models the cleared CC998 base cell (sub_11F74) with fx_base_cell_cleared;
+    // the presentation sets it after registering the targets and clears it at the end.
     // The presentation (44D89 all targets -> [+64h]=5 -> 5 swing poses -> dim -> afterimage,
     // shake, cleanup) lives in combatii_fx_weapon.cpp; the damage loop follows it.
     battle_fx_2cc3a_anim(unit_index, variant, sfx_id);
@@ -12811,8 +12811,8 @@ int CombatII::battle_weapon_f1474(int unit_index, int idx, int dx) {
 
         // loc_2E6B5: after the last trail frame the caster lands on the var_1C/var_8
         // endpoint tile (the 2E0F0 E8 cell or the 4A483 landing cell): sub_109A3(var_1C),
-        // sub_109CE(var_8+4), then sub_11E04 occupies the new tile (clears fx_sprite_hidden,
-        // which modelled sub_11F74 releasing the start tile). The original has no
+        // sub_109CE(var_8+4), then sub_11E04 occupies the new tile (clears
+        // fx_base_cell_cleared, which modelled sub_11F74 releasing the start tile). The original has no
         // target-count gate here, so an empty list still lands on the picked cell.
         // var_1C/var_8 are the fixed endpoints ex/ey; var_20/var_18 are only the
         // interpolated trail positions and never reach the endpoint exactly.
